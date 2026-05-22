@@ -87,7 +87,9 @@ export default () => ({
       process.env.SPOT_TAKER_FEE_PERCENT ?? '0.1',
     ),
     /** Риск на сделку как % от эквити (для сайзинга: notional = risk / SL%). */
-    riskPerTradePercent: parseFloat(process.env.RISK_PER_TRADE_PERCENT ?? '1'),
+    riskPerTradePercent: parseFloat(
+      process.env.RISK_PER_TRADE_PERCENT ?? '1.5',
+    ),
     /** Минимальная чистая прибыль TP сверх 2× комиссии (%). */
     minNetTpPercent: parseFloat(process.env.MIN_NET_TP_PERCENT ?? '0.3'),
     /** Минимальный notional ордера (USDT). Дополнительная защита к min notional биржи. */
@@ -98,14 +100,18 @@ export default () => ({
     atrPeriod: parseInt(process.env.ATR_PERIOD ?? '14', 10),
     /** Множитель ATR для стоп-лосса (SL = entry − multSL × ATR). */
     atrSlMult: parseFloat(process.env.ATR_SL_MULT ?? '1.0'),
-    /** Множитель ATR для тейк-профита (TP = entry + multTP × ATR). */
-    atrTpMult: parseFloat(process.env.ATR_TP_MULT ?? '2.0'),
+    /** Ближний тейк (TP1) — частичная фиксация ~50% позиции. */
+    atrTp1Mult: parseFloat(process.env.ATR_TP1_MULT ?? '1.0'),
+    /** Дальний тейк (TP2) — закрытие остатка после TP1. */
+    atrTp2Mult: parseFloat(process.env.ATR_TP2_MULT ?? '2.5'),
+    /** Доля позиции, которую закрываем на TP1 (0.1..0.9). */
+    tp1SellFraction: parseFloat(process.env.TP1_SELL_FRACTION ?? '0.5'),
     /** После какого профита в ATR включаем трейлинг-стоп. */
     atrTrailActivationMult: parseFloat(
-      process.env.ATR_TRAIL_ACTIVATION_MULT ?? '1.0',
+      process.env.ATR_TRAIL_ACTIVATION_MULT ?? '0.7',
     ),
-    /** Минимальный ADX(14) для входа (boковик = skip). */
-    adxMin: parseFloat(process.env.ADX_MIN ?? '20'),
+    /** Минимальный ADX(14) — нижний floor; основной отбор делает скоринг. */
+    adxMin: parseFloat(process.env.ADX_MIN ?? '14'),
     /** Период быстрой EMA (1h). */
     emaFast: parseInt(process.env.EMA_FAST ?? '20', 10),
     /** Период средней EMA (1h) — основной фильтр тренда. */
@@ -142,6 +148,19 @@ export default () => ({
     liquidityVol1hCapPct: parseFloat(
       process.env.LIQUIDITY_VOL1H_CAP_PCT ?? '5',
     ),
+    /** Свечей 4h назад для оценки наклона EMA50(4h). */
+    ema50Slope4hLookback: parseInt(
+      process.env.EMA50_4H_SLOPE_LOOKBACK ?? '6',
+      10,
+    ),
+    /** Буфер «зоны касания» EMA20(1h) для триггера отката (%). */
+    pullbackEmaBufferPct: parseFloat(
+      process.env.PULLBACK_EMA_BUFFER_PCT ?? '0.25',
+    ),
+    /** Потолок ширины ATR-стопа в %. Шире — skip (сайзинг по риску ломается). */
+    maxSlPercent: parseFloat(process.env.MAX_SL_PERCENT ?? '3.0'),
+    /** Минимальный скор для входа (0..~100). */
+    minScore: parseFloat(process.env.STRATEGY_MIN_SCORE ?? '55'),
   },
   ai: {
     provider: 'gigachat',
@@ -165,8 +184,8 @@ export default () => ({
       insecureTls: (process.env.GIGA_INSECURE_TLS ?? 'true') === 'true',
       /** Минимальная уверенность для подтверждения BUY (0..100). */
       minConfidence: parseFloat(process.env.GIGA_MIN_CONFIDENCE ?? '60'),
-      /** TTL кэша решений (мс). */
-      cacheMs: parseInt(process.env.GIGA_CACHE_MS ?? '600000', 10),
+      /** TTL кэша решений (мс). При тике 3 мин и pullback-стратегии 5 мин достаточно. */
+      cacheMs: parseInt(process.env.GIGA_CACHE_MS ?? '300000', 10),
     },
   },
   autoTrade: {

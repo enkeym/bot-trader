@@ -33,6 +33,7 @@ import {
 
 export type SpotExitKind =
   | 'take_profit'
+  | 'take_profit_partial'
   | 'stop_loss'
   | 'emergency_drawdown'
   | 'trailing_stop';
@@ -58,6 +59,8 @@ export type SpotLivePayload = {
     takeProfitPercent: number;
     markPrice: number;
     tpPriceUsdt?: number;
+    tp1PriceUsdt?: number;
+    tp2PriceUsdt?: number;
     slPriceUsdt?: number;
     trailingStopUsdt?: number;
     realizedPnlUsdtEstimate?: number | null;
@@ -174,6 +177,10 @@ export class SimulationService {
     const prevTrail = Number(st?.spotTrailingStopUsdt ?? 0);
     const prevTp = Number(st?.spotTpPriceUsdt ?? 0);
     const prevSl = Number(st?.spotSlPriceUsdt ?? 0);
+    const prevTp1 = Number(st?.spotTp1PriceUsdt ?? 0);
+    const prevTp2 = Number(st?.spotTp2PriceUsdt ?? 0);
+    const prevTp1Done = Boolean(st?.spotTp1Done ?? false);
+    const prevInitialStopDist = Number(st?.spotInitialStopDistUsdt ?? 0);
     const lastSellAt = st?.spotRoundtripLastSellAt ?? null;
 
     const peakMark = computePeakMarkPrice({
@@ -194,6 +201,10 @@ export class SimulationService {
         avgEntry,
         tpPrice: prevTp,
         slPrice: prevSl,
+        tp1Price: prevTp1,
+        tp2Price: prevTp2,
+        tp1Done: prevTp1Done,
+        initialStopDist: prevInitialStopDist,
         trailStop: prevTrail,
         baseAsset,
         quoteAsset,
@@ -227,6 +238,10 @@ export class SimulationService {
     avgEntry: number;
     tpPrice: number;
     slPrice: number;
+    tp1Price: number;
+    tp2Price: number;
+    tp1Done: boolean;
+    initialStopDist: number;
     trailStop: number;
     baseAsset: string;
     quoteAsset: string;
@@ -244,6 +259,10 @@ export class SimulationService {
       avgEntry,
       tpPrice,
       slPrice,
+      tp1Price,
+      tp2Price,
+      tp1Done,
+      initialStopDist,
       trailStop,
       baseAsset,
       quoteAsset,
@@ -257,20 +276,43 @@ export class SimulationService {
     const feePct = this.config.get<number>('strategy.spotTakerFeePercent') ?? 0;
     const minNetTpPct =
       this.config.get<number>('strategy.minNetTpPercent') ?? 0;
-    const tpPctCfg =
-      tpPrice > 0 && avgEntry > 0 ? ((tpPrice - avgEntry) / avgEntry) * 100 : 0;
     const slPctCfg =
       slPrice > 0 && avgEntry > 0 ? ((avgEntry - slPrice) / avgEntry) * 100 : 0;
-    // Эффективный TP считаем только если позиция открыта с явным уровнем TP.
-    // На legacy-позициях без TP/SL (tpPrice=0) полагаемся на emergency-drawdown.
-    const effectiveTpPct =
-      tpPctCfg > 0
+    const tp1PctCfg =
+      tp1Price > 0 && avgEntry > 0
+        ? ((tp1Price - avgEntry) / avgEntry) * 100
+        : 0;
+    const tp2PctCfg =
+      tp2Price > 0 && avgEntry > 0
+        ? ((tp2Price - avgEntry) / avgEntry) * 100
+        : 0;
+    // Legacy: позиция, открытая до миграции (нет tp1/tp2) — полагаемся на единый tpPrice.
+    const legacyTpPctCfg =
+      tp1PctCfg === 0 && tp2PctCfg === 0 && tpPrice > 0 && avgEntry > 0
+        ? ((tpPrice - avgEntry) / avgEntry) * 100
+        : 0;
+    const effectiveTp1Pct =
+      tp1PctCfg > 0
         ? effectiveTakeProfitPercent({
-            configuredPercent: tpPctCfg,
+            configuredPercent: tp1PctCfg,
             minPercent: minNetTpPct,
             assumedRoundtripFeePercent: 2 * feePct,
           })
         : 0;
+    const effectiveTp2Pct =
+      tp2PctCfg > 0
+        ? effectiveTakeProfitPercent({
+            configuredPercent: tp2PctCfg,
+            minPercent: minNetTpPct,
+            assumedRoundtripFeePercent: 2 * feePct,
+          })
+        : legacyTpPctCfg > 0
+          ? effectiveTakeProfitPercent({
+              configuredPercent: legacyTpPctCfg,
+              minPercent: minNetTpPct,
+              assumedRoundtripFeePercent: 2 * feePct,
+            })
+          : 0;
 
     const slHit =
       slPrice > 0 &&
@@ -287,23 +329,32 @@ export class SimulationService {
         drawdownPercent: emergencyPct,
       });
     const trailingHit = trailStop > 0 && markPrice <= trailStop;
-    const tpHit =
-      effectiveTpPct > 0 &&
+    const tp2Hit =
+      effectiveTp2Pct > 0 &&
       priceHitsTakeProfit({
         markPrice,
         avgEntryUsdt: avgEntry,
-        takeProfitPercent: effectiveTpPct,
+        takeProfitPercent: effectiveTp2Pct,
+      });
+    const tp1Hit =
+      !tp1Done &&
+      effectiveTp1Pct > 0 &&
+      priceHitsTakeProfit({
+        markPrice,
+        avgEntryUsdt: avgEntry,
+        takeProfitPercent: effectiveTp1Pct,
       });
 
-    const exitKind: SpotExitKind | null = slHit
-      ? 'stop_loss'
-      : emergencyHit
-        ? 'emergency_drawdown'
-        : trailingHit
-          ? 'trailing_stop'
-          : tpHit
-            ? 'take_profit'
-            : null;
+    let exitKind: SpotExitKind | null = null;
+    let isPartial = false;
+    if (slHit) exitKind = 'stop_loss';
+    else if (emergencyHit) exitKind = 'emergency_drawdown';
+    else if (trailingHit) exitKind = 'trailing_stop';
+    else if (tp2Hit) exitKind = 'take_profit';
+    else if (tp1Hit) {
+      exitKind = 'take_profit_partial';
+      isPartial = true;
+    }
 
     if (exitKind == null) {
       const divMaxPct =
@@ -334,13 +385,17 @@ export class SimulationService {
       }
 
       const activationMult =
-        this.config.get<number>('strategy.atrTrailActivationMult') ?? 1.0;
-      const riskDist = avgEntry - slPrice;
-      const activationAbs = riskDist * activationMult;
+        this.config.get<number>('strategy.atrTrailActivationMult') ?? 0.7;
+      // Базовая дистанция риска — зафиксирована при входе; иначе fallback на текущую SL-разницу.
+      const baseRiskDist =
+        initialStopDist > 0 ? initialStopDist : Math.max(0, avgEntry - slPrice);
+      // После TP1 трейл ужимается, чтобы фиксировать прибыль на остатке.
+      const trailDist = tp1Done ? baseRiskDist * 0.6 : baseRiskDist;
+      const activationAbs = baseRiskDist * activationMult;
       const profitAbs = markPrice - avgEntry;
       let newTrail = trailStop;
-      if (profitAbs >= activationAbs && riskDist > 0) {
-        const candidate = markPrice - riskDist;
+      if (profitAbs >= activationAbs && trailDist > 0) {
+        const candidate = markPrice - trailDist;
         newTrail = Math.max(trailStop, candidate, slPrice);
       }
 
@@ -351,6 +406,10 @@ export class SimulationService {
         trailStop: newTrail,
         tpPrice,
         slPrice,
+        tp1Price,
+        tp2Price,
+        tp1Done,
+        initialStopDist,
         recordSellCooldown: false,
       });
       await this.audit.log('info', 'tick_hold_position', {
@@ -358,9 +417,12 @@ export class SimulationService {
         markPrice,
         avgEntry,
         tpPrice,
+        tp1Price,
+        tp2Price,
         slPrice,
         trailStop: newTrail,
         peakMark,
+        tp1Done: tp1Done ? 1 : 0,
       });
       return {
         ok: true,
@@ -387,16 +449,41 @@ export class SimulationService {
     }
     const row = bal.balances.find((b) => b.asset === baseAsset);
     const freeBase = row != null ? parseFloat(row.free) : 0;
-    const { quantity, skipReason, belowMinNotional } =
-      computeSellQuantityRespectingMinNotional({
+
+    const tp1SellFraction = Math.max(
+      0.1,
+      Math.min(0.9, this.config.get<number>('strategy.tp1SellFraction') ?? 0.5),
+    );
+    let desiredTracked = isPartial ? tracked * tp1SellFraction : tracked;
+    let sellCheck = computeSellQuantityRespectingMinNotional({
+      freeBtc: freeBase,
+      trackedBtc: desiredTracked,
+      lot,
+      markPriceQuote: markPrice,
+      minNotionalQuote,
+    });
+
+    // Половина < minNotional → закрываем позицию целиком как обычный TP.
+    if (
+      isPartial &&
+      sellCheck.quantity <= 0 &&
+      sellCheck.belowMinNotional === true
+    ) {
+      isPartial = false;
+      exitKind = 'take_profit';
+      desiredTracked = tracked;
+      sellCheck = computeSellQuantityRespectingMinNotional({
         freeBtc: freeBase,
-        trackedBtc: tracked,
+        trackedBtc: desiredTracked,
         lot,
         markPriceQuote: markPrice,
         minNotionalQuote,
       });
+    }
+
+    const { quantity, skipReason, belowMinNotional } = sellCheck;
     if (quantity <= 0) {
-      if (belowMinNotional) {
+      if (belowMinNotional && !isPartial) {
         await this.audit.log('warn', 'roundtrip_dust_below_min_notional', {
           reason: 'dust',
           skipReason,
@@ -413,12 +500,17 @@ export class SimulationService {
           trailStop: 0,
           tpPrice: 0,
           slPrice: 0,
+          tp1Price: 0,
+          tp2Price: 0,
+          tp1Done: false,
+          initialStopDist: 0,
           recordSellCooldown: false,
         });
       } else {
         await this.audit.log('info', 'tick_skip', {
           reason: 'sell_qty_unavailable',
           skipReason,
+          isPartial: isPartial ? 1 : 0,
           symbol,
         });
       }
@@ -463,13 +555,40 @@ export class SimulationService {
       soldBtc: executedQty,
     });
 
+    const partialKept = isPartial && after.trackedBtc > 0;
+    // После TP1: SL переезжает в безубыток + покрытие комиссий круга.
+    const newSlPrice = partialKept
+      ? avgEntry * (1 + (2 * feePct) / 100)
+      : after.trackedBtc > 0
+        ? slPrice
+        : 0;
+    const newPeak = partialKept
+      ? Math.max(peakMark, markPrice)
+      : after.trackedBtc > 0
+        ? peakMark
+        : 0;
+    const newTp1Price = after.trackedBtc > 0 ? tp1Price : 0;
+    const newTp2Price = after.trackedBtc > 0 ? tp2Price : 0;
+    const newTpPrice = after.trackedBtc > 0 ? tpPrice : 0;
+    const newTp1Done = partialKept
+      ? true
+      : after.trackedBtc > 0
+        ? tp1Done
+        : false;
+    const newInitialStopDist = after.trackedBtc > 0 ? initialStopDist : 0;
+    const newTrail = after.trackedBtc > 0 ? trailStop : 0;
+
     await this.persistState({
       tracked: after.trackedBtc,
       avgEntry: after.avgEntryUsdt,
-      peakMark: after.trackedBtc > 0 ? Math.max(peakMark, markPrice) : 0,
-      trailStop: after.trackedBtc > 0 ? trailStop : 0,
-      tpPrice: after.trackedBtc > 0 ? tpPrice : 0,
-      slPrice: after.trackedBtc > 0 ? slPrice : 0,
+      peakMark: newPeak,
+      trailStop: newTrail,
+      tpPrice: newTpPrice,
+      slPrice: newSlPrice,
+      tp1Price: newTp1Price,
+      tp2Price: newTp2Price,
+      tp1Done: newTp1Done,
+      initialStopDist: newInitialStopDist,
       recordSellCooldown: after.trackedBtc <= 1e-12,
     });
 
@@ -486,9 +605,11 @@ export class SimulationService {
       roundtrip: {
         trackedBtcAfter: after.trackedBtc,
         avgEntryUsdtAfter: after.avgEntryUsdt,
-        takeProfitPercent: effectiveTpPct,
+        takeProfitPercent: isPartial ? effectiveTp1Pct : effectiveTp2Pct,
         markPrice,
-        tpPriceUsdt: tpPrice,
+        tpPriceUsdt: tp2Price > 0 ? tp2Price : tpPrice,
+        tp1PriceUsdt: tp1Price,
+        tp2PriceUsdt: tp2Price,
         slPriceUsdt: slPrice,
         trailingStopUsdt: trailStop,
         realizedPnlUsdtEstimate: realizedEst,
@@ -511,6 +632,7 @@ export class SimulationService {
       orderId: placed.data['orderId'],
       side: 'SELL',
       exitKind,
+      isPartial: isPartial ? 1 : 0,
     });
 
     return {
@@ -589,18 +711,24 @@ export class SimulationService {
       ema20: regime.ema20,
       ema50: regime.ema50,
       ema200: regime.ema200,
+      ema20_4h: regime.ema20_4h,
       ema50_4h: regime.ema50_4h,
+      ema50Slope4h: regime.ema50Slope4h,
       rsi14: regime.rsi14,
+      rsi14Prev: regime.rsi14Prev,
       adx14: regime.adx14,
       atr14: regime.atr,
       atrPercent: regime.atrPercent,
       slPercent: regime.slPercent,
-      tpPercent: regime.tpPercent,
+      tp1Percent: regime.tp1Percent,
+      tp2Percent: regime.tp2Percent,
+      score: regime.score,
+      pullbackDepthAtr: regime.pullbackDepthAtr,
+      trend4hUp: regime.trend4hUp,
       recentCloses1h: regime.recentCloses1h,
       recentCloses4h: regime.recentCloses4h,
     });
-    const minConf =
-      this.config.get<number>('ai.gigachat.minConfidence') ?? 60;
+    const minConf = this.config.get<number>('ai.gigachat.minConfidence') ?? 60;
     if (
       aiDecision.consulted &&
       (aiDecision.action === 'SKIP' || (aiDecision.confidence ?? 0) < minConf)
@@ -746,15 +874,22 @@ export class SimulationService {
 
     const entry = fill.avgEntryUsdt;
     const slPrice = entry * (1 - regime.slPercent / 100);
-    const tpPrice = entry * (1 + regime.tpPercent / 100);
+    const tp1Price = entry * (1 + regime.tp1Percent / 100);
+    const tp2Price = entry * (1 + regime.tp2Percent / 100);
+    const initialStopDist = Math.max(0, entry - slPrice);
 
     await this.persistState({
       tracked: fill.trackedBtc,
       avgEntry: entry,
       peakMark: entry,
       trailStop: 0,
-      tpPrice,
+      // legacy tpPrice заполняем дальней целью — для отображения и AuditLog.
+      tpPrice: tp2Price,
       slPrice,
+      tp1Price,
+      tp2Price,
+      tp1Done: false,
+      initialStopDist,
       recordSellCooldown: false,
     });
 
@@ -771,9 +906,11 @@ export class SimulationService {
       roundtrip: {
         trackedBtcAfter: fill.trackedBtc,
         avgEntryUsdtAfter: entry,
-        takeProfitPercent: regime.tpPercent,
+        takeProfitPercent: regime.tp2Percent,
         markPrice: regime.markPrice,
-        tpPriceUsdt: tpPrice,
+        tpPriceUsdt: tp2Price,
+        tp1PriceUsdt: tp1Price,
+        tp2PriceUsdt: tp2Price,
         slPriceUsdt: slPrice,
         trailingStopUsdt: 0,
       },
@@ -879,6 +1016,10 @@ export class SimulationService {
     trailStop: number;
     tpPrice: number;
     slPrice: number;
+    tp1Price: number;
+    tp2Price: number;
+    tp1Done: boolean;
+    initialStopDist: number;
     recordSellCooldown: boolean;
   }) {
     const t = Number(s.tracked.toFixed(8));
@@ -887,6 +1028,9 @@ export class SimulationService {
     const tr = Number(s.trailStop.toFixed(8));
     const tp = Number(s.tpPrice.toFixed(8));
     const sl = Number(s.slPrice.toFixed(8));
+    const tp1 = Number(s.tp1Price.toFixed(8));
+    const tp2 = Number(s.tp2Price.toFixed(8));
+    const isd = Number(s.initialStopDist.toFixed(8));
     await this.prisma.botState.upsert({
       where: { id: BOT_STATE_ID },
       create: {
@@ -897,6 +1041,10 @@ export class SimulationService {
         spotTrailingStopUsdt: new Prisma.Decimal(String(tr)),
         spotTpPriceUsdt: new Prisma.Decimal(String(tp)),
         spotSlPriceUsdt: new Prisma.Decimal(String(sl)),
+        spotTp1PriceUsdt: new Prisma.Decimal(String(tp1)),
+        spotTp2PriceUsdt: new Prisma.Decimal(String(tp2)),
+        spotTp1Done: s.tp1Done,
+        spotInitialStopDistUsdt: new Prisma.Decimal(String(isd)),
         spotRoundtripLastSellAt: s.recordSellCooldown ? new Date() : null,
       },
       update: {
@@ -906,6 +1054,10 @@ export class SimulationService {
         spotTrailingStopUsdt: new Prisma.Decimal(String(tr)),
         spotTpPriceUsdt: new Prisma.Decimal(String(tp)),
         spotSlPriceUsdt: new Prisma.Decimal(String(sl)),
+        spotTp1PriceUsdt: new Prisma.Decimal(String(tp1)),
+        spotTp2PriceUsdt: new Prisma.Decimal(String(tp2)),
+        spotTp1Done: s.tp1Done,
+        spotInitialStopDistUsdt: new Prisma.Decimal(String(isd)),
         ...(s.recordSellCooldown
           ? { spotRoundtripLastSellAt: new Date() }
           : {}),
@@ -989,6 +1141,11 @@ export class SimulationService {
       st?.spotSlPriceUsdt != null ? Number(st.spotSlPriceUsdt) : 0;
     const trail =
       st?.spotTrailingStopUsdt != null ? Number(st.spotTrailingStopUsdt) : 0;
+    const tp1Price =
+      st?.spotTp1PriceUsdt != null ? Number(st.spotTp1PriceUsdt) : 0;
+    const tp2Price =
+      st?.spotTp2PriceUsdt != null ? Number(st.spotTp2PriceUsdt) : 0;
+    const tp1Done = Boolean(st?.spotTp1Done ?? false);
 
     const spotAsc = await this.loadSpotExecutedAsc();
     const detail = this.computeSpotTradeAnalytics(spotAsc);
@@ -1059,8 +1216,17 @@ export class SimulationService {
       out.push(
         `🎯 Позиция: ${fmtQty(tracked)} ${baseAsset} @ ${fmtMoney(avgE)} · ${fmtSignedPct(unreal, unrealPct)}`,
       );
-      if (tpPrice > 0) out.push(`🟢 TP: ${fmtMoney(tpPrice)}`);
-      if (slPrice > 0) out.push(`🔴 SL: ${fmtMoney(slPrice)}`);
+      if (tp1Price > 0) {
+        out.push(`🟢 TP1: ${fmtMoney(tp1Price)}${tp1Done ? ' ✅' : ''}`);
+      }
+      if (tp2Price > 0) {
+        out.push(`🟢 TP2: ${fmtMoney(tp2Price)}`);
+      } else if (tpPrice > 0 && tp1Price === 0) {
+        out.push(`🟢 TP: ${fmtMoney(tpPrice)}`);
+      }
+      if (slPrice > 0) {
+        out.push(`🔴 SL: ${fmtMoney(slPrice)}${tp1Done ? ' (БУ)' : ''}`);
+      }
       if (trail > 0) out.push(`📉 Трейл: ${fmtMoney(trail)}`);
     } else {
       out.push('📍 Нет позиции');

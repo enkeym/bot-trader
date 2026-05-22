@@ -55,6 +55,7 @@ export function fmtDurationShort(ms: number): string {
 
 export type ExitKind =
   | 'take_profit'
+  | 'take_profit_partial'
   | 'stop_loss'
   | 'emergency_drawdown'
   | 'trailing_stop';
@@ -63,6 +64,8 @@ export function exitKindShort(k: string | null | undefined): string {
   switch (k) {
     case 'take_profit':
       return '🎯';
+    case 'take_profit_partial':
+      return '🎯½';
     case 'stop_loss':
       return '🛑';
     case 'emergency_drawdown':
