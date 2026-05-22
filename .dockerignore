@@ -11,4 +11,3 @@ coverage
 .idea
 test
 *.log
-pnpm-lock.yaml

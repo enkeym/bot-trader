@@ -56,7 +56,6 @@ Node.js + NestJS + TypeScript. Торгует **Spot SOL/USDT** по страт�
 ```bash
 cp .env.example .env   # заполните секреты
 docker compose up -d postgres redis
-npx prisma migrate deploy
 npm install
 npm run start:prod
 ```
@@ -145,12 +144,12 @@ docker compose up -d --build
 ## Команды для разработки
 
 ```bash
-npm run lint           # eslint --fix
-npm test               # jest
-npm run build          # компиляция в dist/
-npm run start:prod     # запуск из dist/
-npx prisma migrate dev
-npx prisma studio
+npm run lint                # eslint --fix
+npm test                    # jest
+npm run build               # компиляция в dist/
+npm run start:prod          # запуск из dist/
+npm run drizzle:generate    # сгенерировать новую миграцию после изменения схемы
+npm run drizzle:migrate     # применить миграции
 ```
 
 ---

@@ -1,12 +1,14 @@
 import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { and, count, desc, gte, lt, like } from 'drizzle-orm';
 import {
   isWithinTradingScheduleUtc,
   parseTradingDaysUtc,
   parseTradingWindowUtc,
 } from '../config/trading-schedule.util';
 import { BinanceSpotService } from '../binance/binance-spot.service';
-import { PrismaService } from '../prisma/prisma.service';
+import { DrizzleService } from '../drizzle/drizzle.service';
+import { orderIntent } from '../drizzle/schema';
 
 export type AutotradeCircuitReason = 'equity_drawdown_vs_baseline';
 
@@ -15,7 +17,6 @@ export interface AutotradeCircuitBlocked {
   reason: AutotradeCircuitReason;
 }
 
-/** Payload фрагмент для подсчёта дневного убытка по SELL Spot */
 type SpotPayloadForLoss = {
   roundtrip?: { realizedPnlUsdtEstimate?: number | null };
 };
@@ -33,7 +34,7 @@ function utcDayBounds(d: Date): { start: Date; end: Date } {
 export class RiskService {
   constructor(
     private readonly config: ConfigService,
-    private readonly prisma: PrismaService,
+    private readonly drizzle: DrizzleService,
     private readonly binanceSpot: BinanceSpotService,
   ) {}
 
@@ -53,10 +54,6 @@ export class RiskService {
     return this.config.get<number>('strategy.minOrderNotionalUsdt') ?? 10;
   }
 
-  /**
-   * Размер ордера по риску: риск = RISK% от equity, делённый на SL% расстояние.
-   * Ограничивается сверху maxNotionalUsdt.
-   */
   riskBasedNotional(params: { equityUsdt: number; slPercent: number }): number {
     const { equityUsdt, slPercent } = params;
     const riskPct =
@@ -101,32 +98,39 @@ export class RiskService {
   > {
     const maxTrades = this.maxDailySpotTrades;
     const maxLoss = this.dailyMaxLossUsdt;
-
     const { start, end } = utcDayBounds(now);
+    const db = this.drizzle.db;
 
     if (maxTrades > 0) {
-      const count = await this.prisma.orderIntent.count({
-        where: {
-          provider: 'binance_spot',
-          status: 'EXECUTED',
-          createdAt: { gte: start, lt: end },
-        },
-      });
-      if (count >= maxTrades) {
+      const [row] = await db
+        .select({ value: count() })
+        .from(orderIntent)
+        .where(
+          and(
+            like(orderIntent.provider, 'binance_spot'),
+            like(orderIntent.status, 'EXECUTED'),
+            gte(orderIntent.createdAt, start),
+            lt(orderIntent.createdAt, end),
+          ),
+        );
+      if ((row?.value ?? 0) >= maxTrades) {
         return { ok: false, reason: 'max_daily_spot_trades' };
       }
     }
 
     if (maxLoss > 0) {
-      const sells = await this.prisma.orderIntent.findMany({
-        where: {
-          provider: 'binance_spot',
-          status: 'EXECUTED',
-          side: { contains: 'SELL' },
-          createdAt: { gte: start, lt: end },
-        },
-        select: { payload: true },
-      });
+      const sells = await db
+        .select({ payload: orderIntent.payload })
+        .from(orderIntent)
+        .where(
+          and(
+            like(orderIntent.provider, 'binance_spot'),
+            like(orderIntent.status, 'EXECUTED'),
+            like(orderIntent.side, '%SELL%'),
+            gte(orderIntent.createdAt, start),
+            lt(orderIntent.createdAt, end),
+          ),
+        );
       let lossSum = 0;
       for (const row of sells) {
         const p = row.payload as SpotPayloadForLoss | null;
@@ -149,10 +153,6 @@ export class RiskService {
     return this.checkEquityDrawdownVsBaseline();
   }
 
-  /**
-   * N последних SELL подряд с убытком. fingerprint — id ордеров в порядке от нового к старому;
-   * пустая строка, если серии нет (нужен для autotrade: не блокировать вечно после кулдауна).
-   */
   async getConsecutiveLossStreakInfo(): Promise<{
     active: boolean;
     fingerprint: string;
@@ -160,16 +160,18 @@ export class RiskService {
     const n = this.config.get<number>('strategy.maxConsecutiveLossSells') ?? 0;
     if (!(n > 0)) return { active: false, fingerprint: '' };
 
-    const rows = await this.prisma.orderIntent.findMany({
-      where: {
-        provider: 'binance_spot',
-        status: 'EXECUTED',
-        side: { contains: 'SELL' },
-      },
-      orderBy: { createdAt: 'desc' },
-      take: n,
-      select: { id: true, payload: true },
-    });
+    const rows = await this.drizzle.db
+      .select({ id: orderIntent.id, payload: orderIntent.payload })
+      .from(orderIntent)
+      .where(
+        and(
+          like(orderIntent.provider, 'binance_spot'),
+          like(orderIntent.status, 'EXECUTED'),
+          like(orderIntent.side, '%SELL%'),
+        ),
+      )
+      .orderBy(desc(orderIntent.createdAt))
+      .limit(n);
 
     if (rows.length < n) return { active: false, fingerprint: '' };
 

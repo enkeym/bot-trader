@@ -1,2 +1,0 @@
-ALTER TABLE "BotState" ADD COLUMN IF NOT EXISTS "lossStreakAckFingerprint" TEXT;
-ALTER TABLE "BotState" ADD COLUMN IF NOT EXISTS "lossStreakPauseUntilAt" TIMESTAMP(3);

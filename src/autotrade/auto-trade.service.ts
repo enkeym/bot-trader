@@ -4,10 +4,12 @@ import {
   OnModuleDestroy,
   OnModuleInit,
 } from '@nestjs/common';
-import type { BotState } from '@prisma/client';
 import { ConfigService } from '@nestjs/config';
 import axios from 'axios';
+import { eq } from 'drizzle-orm';
 import { AuditService } from '../audit/audit.service';
+import { DrizzleService } from '../drizzle/drizzle.service';
+import { botState, BotStateRow } from '../drizzle/schema';
 import { parseSpotExchangeFill } from '../order/balance-telegram.format';
 import {
   SimulationService,
@@ -19,7 +21,6 @@ import {
   fmtStatsNumber,
   fmtStatsQtyBase,
 } from '../order/telegram-trading-report.format';
-import { PrismaService } from '../prisma/prisma.service';
 import { AutotradeCircuitBlocked, RiskService } from '../risk/risk.service';
 
 const BOT_STATE_ID = 'default';
@@ -39,18 +40,18 @@ export class AutoTradeService implements OnModuleInit, OnModuleDestroy {
 
   constructor(
     private readonly config: ConfigService,
-    private readonly prisma: PrismaService,
+    private readonly drizzle: DrizzleService,
     private readonly simulation: SimulationService,
     private readonly audit: AuditService,
     private readonly risk: RiskService,
   ) {}
 
   async onModuleInit() {
-    await this.prisma.botState.upsert({
-      where: { id: BOT_STATE_ID },
-      create: { id: BOT_STATE_ID, autoTradeEnabled: false },
-      update: {},
-    });
+    const now = new Date();
+    await this.drizzle.db
+      .insert(botState)
+      .values({ id: BOT_STATE_ID, autoTradeEnabled: false, updatedAt: now })
+      .onConflictDoNothing();
     const ms = this.config.get<number>('autoTrade.intervalMs') ?? 180_000;
     this.intervalRef = setInterval(() => void this.tick(), ms);
     this.logger.log(
@@ -65,20 +66,26 @@ export class AutoTradeService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  async getState() {
-    return this.prisma.botState.findUniqueOrThrow({
-      where: { id: BOT_STATE_ID },
-    });
+  async getState(): Promise<BotStateRow> {
+    const row = await this.drizzle.db
+      .select()
+      .from(botState)
+      .where(eq(botState.id, BOT_STATE_ID))
+      .limit(1)
+      .then((r) => r[0] ?? null);
+    if (!row) throw new Error(`BotState '${BOT_STATE_ID}' not found`);
+    return row;
   }
 
   async setEnabled(enabled: boolean, notifyChatId?: string) {
-    return this.prisma.botState.update({
-      where: { id: BOT_STATE_ID },
-      data: {
+    await this.drizzle.db
+      .update(botState)
+      .set({
         autoTradeEnabled: enabled,
         ...(notifyChatId != null ? { notifyChatId } : {}),
-      },
-    });
+        updatedAt: new Date(),
+      })
+      .where(eq(botState.id, BOT_STATE_ID));
   }
 
   private async tick() {
@@ -95,7 +102,7 @@ export class AutoTradeService implements OnModuleInit, OnModuleDestroy {
   }
 
   private async runTick() {
-    let st: BotState;
+    let st: BotStateRow;
     try {
       st = await this.getState();
     } catch (e) {
@@ -147,13 +154,14 @@ export class AutoTradeService implements OnModuleInit, OnModuleDestroy {
           this.config.get<number>('strategy.lossStreakCooldownMs') ?? 0;
         const effectiveCooldown = cooldownMs > 0 ? cooldownMs : 30 * 60_000;
         const resume = new Date(Date.now() + effectiveCooldown);
-        await this.prisma.botState.update({
-          where: { id: BOT_STATE_ID },
-          data: {
+        await this.drizzle.db
+          .update(botState)
+          .set({
             lossStreakAckFingerprint: fingerprint,
             lossStreakPauseUntilAt: resume,
-          },
-        });
+            updatedAt: new Date(),
+          })
+          .where(eq(botState.id, BOT_STATE_ID));
         void this.audit.log('info', 'autotrade_paused_loss_streak', {
           maxConsecutiveLossSells: n,
           cooldownMs: effectiveCooldown,
@@ -166,13 +174,14 @@ export class AutoTradeService implements OnModuleInit, OnModuleDestroy {
       st.lossStreakAckFingerprint != null ||
       st.lossStreakPauseUntilAt != null
     ) {
-      await this.prisma.botState.update({
-        where: { id: BOT_STATE_ID },
-        data: {
+      await this.drizzle.db
+        .update(botState)
+        .set({
           lossStreakAckFingerprint: null,
           lossStreakPauseUntilAt: null,
-        },
-      });
+          updatedAt: new Date(),
+        })
+        .where(eq(botState.id, BOT_STATE_ID));
     }
 
     const circuit = await this.risk.checkAutotradeCircuitBreakers();
