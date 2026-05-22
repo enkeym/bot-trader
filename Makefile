@@ -35,7 +35,7 @@ help:
 	@echo "    make build       — nest build"
 	@echo ""
 	@echo "  База (Drizzle):"
-	@echo "    make migrate           — drizzle-kit migrate (нужны postgres + образ bot-trader)"
+	@echo "    make migrate           — node dist/src/migrate.js в контейнере (postgres + образ bot-trader)"
 	@echo "    make migrate-dev       — drizzle-kit generate (новая миграция, локально)"
 	@echo "    make migrate-dev name=xxx — то же с именем"
 	@echo ""
@@ -51,7 +51,7 @@ help:
 up:
 	@$(COMPOSE) up -d --build postgres redis
 	@$(SLEEP_DB)
-	@$(COMPOSE) run --rm bot-trader pnpm run migrate
+	@$(COMPOSE) run --rm bot-trader node dist/src/migrate.js
 	@$(COMPOSE) up -d bot-trader
 
 infra:
@@ -95,18 +95,19 @@ prod: build
 start: infra
 	@echo "Ожидание Postgres..."
 	@$(SLEEP_DB)
-	@pnpm run migrate
+	@npm run build
+	@npm run migrate
 	@npm run start:dev
 
 # Без Docker: PostgreSQL (и при необходимости Redis) вы поднимаете сами; строки в .env
-app:
-	@pnpm run migrate
+app: build
+	@npm run migrate
 	@npm run start:dev
 
 migrate:
 	@$(COMPOSE) up -d postgres
 	@$(SLEEP_DB)
-	@$(COMPOSE) run --rm bot-trader pnpm run migrate
+	@$(COMPOSE) run --rm bot-trader node dist/src/migrate.js
 
 migrate-dev:
 	@pnpm run generate -- $(if $(name),--name=$(name),)
