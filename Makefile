@@ -35,9 +35,10 @@ help:
 	@echo "    make build       — nest build"
 	@echo ""
 	@echo "  База (Prisma):"
-	@echo "    make migrate     — prisma migrate deploy (применить миграции, CI/прод)"
-	@echo "    make migrate-dev — prisma migrate dev (разработка, создание миграций)"
-	@echo "    make prisma-generate — только сгенерировать клиент"
+	@echo "    make migrate           — prisma migrate deploy через контейнер bot-trader"
+	@echo "    make migrate-dev       — prisma migrate dev (создать миграцию, только локально)"
+	@echo "    make migrate-dev name=xxx — то же, но с именем миграции"
+	@echo "    make prisma-generate   — только сгенерировать клиент"
 	@echo ""
 	@echo "  Прочее:"
 	@echo "    make clean       — dist/, образ сервиса bot-trader проекта, docker image prune, builder prune (кеш сборки)"
@@ -101,10 +102,10 @@ app:
 	@npm run start:dev
 
 migrate:
-	@npx prisma migrate deploy
+	@$(COMPOSE) exec bot-trader npx prisma migrate deploy
 
 migrate-dev:
-	@npx prisma migrate dev
+	@$(COMPOSE) exec bot-trader npx prisma migrate dev $(if $(name),--name $(name),)
 
 prisma-generate:
 	@npm run prisma:generate
