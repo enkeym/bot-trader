@@ -21,8 +21,8 @@ help:
 	@echo "    make infra       — только Postgres + Redis (локально под npm run start:dev)"
 	@echo "    make down        — остановить контейнеры (данные в volume сохраняются)"
 	@echo "    make restart     — перезапустить контейнеры"
-	@echo "    make rebuild     — по очереди: down → clean → up (чистая пересборка образа)"
-	@echo "    make destroy     — остановить и УДАЛИТЬ volumes (БД будет пустой!)"
+	@echo "    make rebuild     — down -v → clean → up (образ + пустая БД)"
+	@echo "    make destroy     — остановить и УДАЛИТЬ volumes (то же для БД, без пересборки)"
 	@echo "    make logs        — логи контейнеров (follow)"
 	@echo "    make ps          — статус контейнеров"
 	@echo ""
@@ -63,9 +63,9 @@ down:
 restart:
 	@$(COMPOSE) restart
 
-# Порядок: остановка стека → dist + prune Docker → подъём с --build (после prune сборка без кеша)
+# Порядок: стек + volumes → prune Docker → up (иначе миграции падают: таблицы есть, журнал drizzle пуст)
 rebuild:
-	@$(MAKE) down
+	@$(MAKE) destroy
 	@$(MAKE) clean
 	@$(MAKE) up
 
