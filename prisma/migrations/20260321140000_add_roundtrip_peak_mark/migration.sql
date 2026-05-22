@@ -1,0 +1,2 @@
+-- AlterTable
+ALTER TABLE "BotState" ADD COLUMN IF NOT EXISTS "spotRoundtripPeakMarkUsdt" DECIMAL(18,8) NOT NULL DEFAULT 0;
