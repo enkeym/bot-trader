@@ -8,7 +8,10 @@ import { ConfigService } from '@nestjs/config';
 import { Bot, Context, InputFile, Keyboard } from 'grammy';
 import { AutoTradeService } from '../autotrade/auto-trade.service';
 import { MarketStatsService } from '../market/market-stats.service';
-import { PrismaService } from '../prisma/prisma.service';
+import { eq } from 'drizzle-orm';
+import { randomUUID } from 'crypto';
+import { DrizzleService } from '../drizzle/drizzle.service';
+import { botState, telegramUser } from '../drizzle/schema';
 import { RedisService } from '../redis/redis.service';
 import { SimulationService } from '../order/simulation.service';
 import { TradeExportService } from '../order/trade-export.service';
@@ -32,7 +35,7 @@ export class TelegramService
   constructor(
     private readonly config: ConfigService,
     private readonly simulation: SimulationService,
-    private readonly prisma: PrismaService,
+    private readonly drizzle: DrizzleService,
     private readonly autoTrade: AutoTradeService,
     private readonly redis: RedisService,
     private readonly marketStats: MarketStatsService,
@@ -245,9 +248,12 @@ export class TelegramService
         .resized()
         .persistent();
     }
-    const st = await this.prisma.botState.findUnique({
-      where: { id: 'default' },
-    });
+    const st = await this.drizzle.db
+      .select()
+      .from(botState)
+      .where(eq(botState.id, 'default'))
+      .limit(1)
+      .then((r) => r[0] ?? null);
     const on = st?.autoTradeEnabled ?? false;
     return new Keyboard()
       .text(BTN_STATS)
@@ -291,11 +297,16 @@ export class TelegramService
   private async upsertUser(ctx: Context) {
     const id = ctx.from?.id;
     if (id == null) return;
-    await this.prisma.telegramUser.upsert({
-      where: { telegramId: String(id) },
-      create: { telegramId: String(id) },
-      update: {},
-    });
+    const now = new Date();
+    await this.drizzle.db
+      .insert(telegramUser)
+      .values({
+        id: randomUUID(),
+        telegramId: String(id),
+        createdAt: now,
+        updatedAt: now,
+      })
+      .onConflictDoNothing();
   }
 
   private isTelegramAdmin(ctx: Context): boolean {

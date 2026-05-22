@@ -1,7 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { Prisma } from '@prisma/client';
-import { createHash } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
+import { and, asc, desc, eq } from 'drizzle-orm';
 import { AuditService } from '../audit/audit.service';
 import {
   BinanceSpotService,
@@ -18,7 +18,8 @@ import {
   priceHitsStopLoss,
   priceHitsTakeProfit,
 } from '../binance/spot-roundtrip.util';
-import { PrismaService } from '../prisma/prisma.service';
+import { DrizzleService } from '../drizzle/drizzle.service';
+import { botState, orderIntent } from '../drizzle/schema';
 import { RegimeService } from '../strategy/regime.service';
 import { RiskService } from '../risk/risk.service';
 import { GigaChatService } from '../ai/gigachat.service';
@@ -107,7 +108,7 @@ export class SimulationService {
     private readonly orders: OrderIntentService,
     private readonly audit: AuditService,
     private readonly config: ConfigService,
-    private readonly prisma: PrismaService,
+    private readonly drizzle: DrizzleService,
     private readonly binanceSpot: BinanceSpotService,
     private readonly regime: RegimeService,
     private readonly ai: GigaChatService,
@@ -168,9 +169,12 @@ export class SimulationService {
     }
     const { baseAsset, quoteAsset } = symFil;
 
-    const st = await this.prisma.botState.findUnique({
-      where: { id: BOT_STATE_ID },
-    });
+    const st = await this.drizzle.db
+      .select()
+      .from(botState)
+      .where(eq(botState.id, BOT_STATE_ID))
+      .limit(1)
+      .then((r) => r[0] ?? null);
     const tracked = Number(st?.spotTrackedBtc ?? 0);
     const avgEntry = Number(st?.spotAvgEntryUsdt ?? 0);
     const prevPeak = Number(st?.spotRoundtripPeakMarkUsdt ?? 0);
@@ -991,15 +995,21 @@ export class SimulationService {
       .update(`spot-${side}-fail-${symbol}-${markPrice}-${Date.now()}`)
       .digest('hex')
       .slice(0, 32);
-    const failed = await this.prisma.orderIntent.create({
-      data: {
+    const now = new Date();
+    const failed = await this.drizzle.db
+      .insert(orderIntent)
+      .values({
+        id: randomUUID(),
         idempotencyKey: failId,
         provider: 'binance_spot',
         side: `SPOT_${side}_MARKET`,
         status: 'FAILED',
-        payload: payload as object,
-      },
-    });
+        payload: payload as Record<string, unknown>,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .returning()
+      .then((r) => r[0]);
     return {
       ok: true,
       executionMode,
@@ -1022,47 +1032,26 @@ export class SimulationService {
     initialStopDist: number;
     recordSellCooldown: boolean;
   }) {
-    const t = Number(s.tracked.toFixed(8));
-    const a = Number(s.avgEntry.toFixed(8));
-    const pk = Number(s.peakMark.toFixed(8));
-    const tr = Number(s.trailStop.toFixed(8));
-    const tp = Number(s.tpPrice.toFixed(8));
-    const sl = Number(s.slPrice.toFixed(8));
-    const tp1 = Number(s.tp1Price.toFixed(8));
-    const tp2 = Number(s.tp2Price.toFixed(8));
-    const isd = Number(s.initialStopDist.toFixed(8));
-    await this.prisma.botState.upsert({
-      where: { id: BOT_STATE_ID },
-      create: {
-        id: BOT_STATE_ID,
-        spotTrackedBtc: new Prisma.Decimal(String(t)),
-        spotAvgEntryUsdt: new Prisma.Decimal(String(a)),
-        spotRoundtripPeakMarkUsdt: new Prisma.Decimal(String(pk)),
-        spotTrailingStopUsdt: new Prisma.Decimal(String(tr)),
-        spotTpPriceUsdt: new Prisma.Decimal(String(tp)),
-        spotSlPriceUsdt: new Prisma.Decimal(String(sl)),
-        spotTp1PriceUsdt: new Prisma.Decimal(String(tp1)),
-        spotTp2PriceUsdt: new Prisma.Decimal(String(tp2)),
-        spotTp1Done: s.tp1Done,
-        spotInitialStopDistUsdt: new Prisma.Decimal(String(isd)),
-        spotRoundtripLastSellAt: s.recordSellCooldown ? new Date() : null,
-      },
-      update: {
-        spotTrackedBtc: new Prisma.Decimal(String(t)),
-        spotAvgEntryUsdt: new Prisma.Decimal(String(a)),
-        spotRoundtripPeakMarkUsdt: new Prisma.Decimal(String(pk)),
-        spotTrailingStopUsdt: new Prisma.Decimal(String(tr)),
-        spotTpPriceUsdt: new Prisma.Decimal(String(tp)),
-        spotSlPriceUsdt: new Prisma.Decimal(String(sl)),
-        spotTp1PriceUsdt: new Prisma.Decimal(String(tp1)),
-        spotTp2PriceUsdt: new Prisma.Decimal(String(tp2)),
-        spotTp1Done: s.tp1Done,
-        spotInitialStopDistUsdt: new Prisma.Decimal(String(isd)),
-        ...(s.recordSellCooldown
-          ? { spotRoundtripLastSellAt: new Date() }
-          : {}),
-      },
-    });
+    const now = new Date();
+    const sellAt = s.recordSellCooldown ? now : null;
+    const values = {
+      spotTrackedBtc: s.tracked.toFixed(8),
+      spotAvgEntryUsdt: s.avgEntry.toFixed(8),
+      spotRoundtripPeakMarkUsdt: s.peakMark.toFixed(8),
+      spotTrailingStopUsdt: s.trailStop.toFixed(8),
+      spotTpPriceUsdt: s.tpPrice.toFixed(8),
+      spotSlPriceUsdt: s.slPrice.toFixed(8),
+      spotTp1PriceUsdt: s.tp1Price.toFixed(8),
+      spotTp2PriceUsdt: s.tp2Price.toFixed(8),
+      spotTp1Done: s.tp1Done,
+      spotInitialStopDistUsdt: s.initialStopDist.toFixed(8),
+      updatedAt: now,
+      ...(s.recordSellCooldown ? { spotRoundtripLastSellAt: sellAt } : {}),
+    };
+    await this.drizzle.db
+      .insert(botState)
+      .values({ id: BOT_STATE_ID, ...values, spotRoundtripLastSellAt: sellAt })
+      .onConflictDoUpdate({ target: botState.id, set: values });
   }
 
   private hashKey(symbol: string, mark: number): string {
@@ -1080,10 +1069,15 @@ export class SimulationService {
     sellUsdt: number;
     profitFromSellsUsdt: number;
   }> {
-    const rows = await this.prisma.orderIntent.findMany({
-      where: { provider: 'binance_spot', status: 'EXECUTED' },
-      select: { payload: true },
-    });
+    const rows = await this.drizzle.db
+      .select({ payload: orderIntent.payload })
+      .from(orderIntent)
+      .where(
+        and(
+          eq(orderIntent.provider, 'binance_spot'),
+          eq(orderIntent.status, 'EXECUTED'),
+        ),
+      );
     let buyCount = 0;
     let sellCount = 0;
     let buyUsdt = 0;
@@ -1130,9 +1124,12 @@ export class SimulationService {
     const mark = tick24.ok ? tick24.lastPrice : NaN;
 
     const bal = hasKeys ? await this.binanceSpot.getAccountBalances() : null;
-    const st = await this.prisma.botState.findUnique({
-      where: { id: BOT_STATE_ID },
-    });
+    const st = await this.drizzle.db
+      .select()
+      .from(botState)
+      .where(eq(botState.id, BOT_STATE_ID))
+      .limit(1)
+      .then((r) => r[0] ?? null);
     const tracked = st?.spotTrackedBtc != null ? Number(st.spotTrackedBtc) : 0;
     const avgE = st?.spotAvgEntryUsdt != null ? Number(st.spotAvgEntryUsdt) : 0;
     const tpPrice =
@@ -1259,10 +1256,11 @@ export class SimulationService {
       : symbol.replace(/USDT$|BUSD$|FDUSD$/, '') || 'SOL';
 
     const spotAsc = await this.loadSpotExecutedAsc();
-    const recent = await this.prisma.orderIntent.findMany({
-      orderBy: { createdAt: 'desc' },
-      take: 20,
-    });
+    const recent = await this.drizzle.db
+      .select()
+      .from(orderIntent)
+      .orderBy(desc(orderIntent.createdAt))
+      .limit(20);
 
     const out: string[] = ['📜 Последние сделки', ''];
     if (recent.length === 0) {
@@ -1278,11 +1276,20 @@ export class SimulationService {
   private async loadSpotExecutedAsc(): Promise<
     Array<{ id: string; createdAt: Date; payload: unknown }>
   > {
-    return this.prisma.orderIntent.findMany({
-      where: { provider: 'binance_spot', status: 'EXECUTED' },
-      orderBy: { createdAt: 'asc' },
-      select: { id: true, createdAt: true, payload: true },
-    });
+    return this.drizzle.db
+      .select({
+        id: orderIntent.id,
+        createdAt: orderIntent.createdAt,
+        payload: orderIntent.payload,
+      })
+      .from(orderIntent)
+      .where(
+        and(
+          eq(orderIntent.provider, 'binance_spot'),
+          eq(orderIntent.status, 'EXECUTED'),
+        ),
+      )
+      .orderBy(asc(orderIntent.createdAt));
   }
 
   private profitForPeriod(

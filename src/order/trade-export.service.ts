@@ -1,6 +1,8 @@
 import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { PrismaService } from '../prisma/prisma.service';
+import { asc, inArray } from 'drizzle-orm';
+import { DrizzleService } from '../drizzle/drizzle.service';
+import { orderIntent } from '../drizzle/schema';
 import { parseSpotExchangeFill } from './balance-telegram.format';
 import type { SpotLivePayload } from './simulation.service';
 
@@ -46,7 +48,7 @@ const DEFAULT_MAX_ROWS = 5000;
 @Injectable()
 export class TradeExportService {
   constructor(
-    private readonly prisma: PrismaService,
+    private readonly drizzle: DrizzleService,
     private readonly config: ConfigService,
   ) {}
 
@@ -58,11 +60,13 @@ export class TradeExportService {
     const spotBaseUrl =
       this.config.get<string>('binance.spotBaseUrl') ??
       'https://api.binance.com';
-    const rows = await this.prisma.orderIntent.findMany({
-      where: { provider: { in: ['binance', 'binance_spot'] } },
-      orderBy: { createdAt: 'asc' },
-      take: maxRows + 1,
-    });
+
+    const rows = await this.drizzle.db
+      .select()
+      .from(orderIntent)
+      .where(inArray(orderIntent.provider, ['binance', 'binance_spot']))
+      .orderBy(asc(orderIntent.createdAt))
+      .limit(maxRows + 1);
 
     const truncated = rows.length > maxRows;
     const slice = truncated ? rows.slice(0, maxRows) : rows;
@@ -127,9 +131,10 @@ export class TradeExportService {
         spotSide: p?.spot?.side,
         quoteQty: Number.isFinite(quoteQty) ? quoteQty : undefined,
         baseQty: Number.isFinite(baseQty) ? baseQty : undefined,
-        roundtrip: p?.roundtrip
-          ? { ...p.roundtrip, exitKind: p.roundtrip.exitKind }
-          : undefined,
+        roundtrip:
+          p?.roundtrip != null
+            ? (p.roundtrip as Record<string, unknown>)
+            : undefined,
         exitKind: p?.roundtrip?.exitKind,
         exchangeOrderId,
         ai: p?.ai,

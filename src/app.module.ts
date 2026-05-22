@@ -8,7 +8,7 @@ import { AppController } from './app.controller';
 import { AppService } from './app.service';
 import { AuditModule } from './audit/audit.module';
 import { OrderModule } from './order/order.module';
-import { PrismaModule } from './prisma/prisma.module';
+import { DrizzleModule } from './drizzle/drizzle.module';
 import { RedisModule } from './redis/redis.module';
 import { RiskModule } from './risk/risk.module';
 import { StrategyModule } from './strategy/strategy.module';
@@ -22,7 +22,7 @@ import { TelegramModule } from './telegram/telegram.module';
       validate: validateEnv,
     }),
     ScheduleModule.forRoot(),
-    PrismaModule,
+    DrizzleModule,
     RedisModule,
     AuditModule,
     RiskModule,

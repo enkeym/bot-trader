@@ -1,24 +1,24 @@
 # syntax=docker/dockerfile:1
 FROM node:20-alpine AS builder
 RUN apk add --no-cache openssl
+RUN npm install -g pnpm
 WORKDIR /app
-COPY package.json package-lock.json ./
-RUN npm ci
-COPY prisma ./prisma
+COPY package.json pnpm-lock.yaml ./
+RUN pnpm install --frozen-lockfile
+COPY drizzle ./drizzle
 COPY . .
-RUN npx prisma generate && npm run build
+RUN npm run build
 
 FROM node:20-alpine AS runner
 RUN apk add --no-cache libc6-compat openssl
+RUN npm install -g pnpm
 WORKDIR /app
 ENV NODE_ENV=production
-COPY package.json package-lock.json ./
-RUN npm ci --omit=dev && npm install prisma@5.22.0 --no-save
-COPY --from=builder /app/prisma ./prisma
-ENV DATABASE_URL="postgresql://prisma:prisma@127.0.0.1:5432/prisma"
-RUN npx prisma generate
+COPY package.json pnpm-lock.yaml ./
+RUN pnpm install --frozen-lockfile --prod
+COPY drizzle ./drizzle
 COPY --from=builder /app/dist ./dist
 EXPOSE 3000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
   CMD node -e "fetch('http://127.0.0.1:3000/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
-CMD ["sh", "-c", "npx prisma migrate deploy && exec node dist/main.js"]
+CMD ["node", "dist/main.js"]

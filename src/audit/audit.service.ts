@@ -1,12 +1,13 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
-import { PrismaService } from '../prisma/prisma.service';
+import { randomUUID } from 'crypto';
+import { DrizzleService } from '../drizzle/drizzle.service';
+import { auditLog } from '../drizzle/schema';
 
 @Injectable()
 export class AuditService {
   private readonly logger = new Logger(AuditService.name);
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(private readonly drizzle: DrizzleService) {}
 
   async log(
     level: 'info' | 'warn' | 'error',
@@ -19,12 +20,12 @@ export class AuditService {
     else this.logger.log(JSON.stringify(line));
 
     try {
-      await this.prisma.auditLog.create({
-        data: {
-          level,
-          action,
-          meta: meta ? (meta as Prisma.InputJsonValue) : undefined,
-        },
+      await this.drizzle.db.insert(auditLog).values({
+        id: randomUUID(),
+        level,
+        action,
+        meta: meta ?? null,
+        createdAt: new Date(),
       });
     } catch (e) {
       this.logger.error(`audit persist failed: ${e}`);

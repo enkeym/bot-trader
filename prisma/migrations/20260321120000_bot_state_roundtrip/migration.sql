@@ -1,3 +1,0 @@
--- AlterTable
-ALTER TABLE "BotState" ADD COLUMN     "spotTrackedBtc" DECIMAL(18,8) NOT NULL DEFAULT 0,
-ADD COLUMN     "spotAvgEntryUsdt" DECIMAL(18,8) NOT NULL DEFAULT 0;

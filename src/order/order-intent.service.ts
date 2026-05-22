@@ -1,51 +1,76 @@
 import { Injectable } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
-import { PrismaService } from '../prisma/prisma.service';
+import { randomUUID } from 'crypto';
+import { eq } from 'drizzle-orm';
+import { DrizzleService } from '../drizzle/drizzle.service';
+import { orderIntent, OrderIntentRow } from '../drizzle/schema';
+
+type CreateIdempotentParams = {
+  idempotencyKey: string;
+  provider: string;
+  side: string;
+  status: string;
+  payload?: Record<string, unknown>;
+};
+
+type CreateIdempotentResult = {
+  record: OrderIntentRow;
+  created: boolean;
+};
+
+// PostgreSQL unique constraint violation
+const PG_UNIQUE_VIOLATION = '23505';
 
 @Injectable()
 export class OrderIntentService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(private readonly drizzle: DrizzleService) {}
 
-  /**
-   * Создание намерения сделки с идемпотентностью по ключу.
-   * Повтор с тем же ключом возвращает существующую запись без изменений.
-   */
-  async createIdempotent(params: {
-    idempotencyKey: string;
-    provider: string;
-    side: string;
-    status: string;
-    payload?: Record<string, unknown>;
-  }) {
-    const existing = await this.prisma.orderIntent.findUnique({
-      where: { idempotencyKey: params.idempotencyKey },
-    });
-    if (existing) {
-      return { record: existing, created: false };
-    }
+  async createIdempotent(
+    params: CreateIdempotentParams,
+  ): Promise<CreateIdempotentResult> {
+    const db = this.drizzle.db;
+
+    const existing = await db
+      .select()
+      .from(orderIntent)
+      .where(eq(orderIntent.idempotencyKey, params.idempotencyKey))
+      .limit(1)
+      .then((r) => r[0] ?? null);
+
+    if (existing) return { record: existing, created: false };
 
     try {
-      const record = await this.prisma.orderIntent.create({
-        data: {
+      const now = new Date();
+      const record = await db
+        .insert(orderIntent)
+        .values({
+          id: randomUUID(),
           idempotencyKey: params.idempotencyKey,
           provider: params.provider,
           side: params.side,
           status: params.status,
-          payload: params.payload
-            ? (params.payload as Prisma.InputJsonValue)
-            : undefined,
-        },
-      });
+          payload: params.payload ?? null,
+          createdAt: now,
+          updatedAt: now,
+        })
+        .returning()
+        .then((r) => r[0]);
+
       return { record, created: true };
     } catch (e: unknown) {
       const code =
         e && typeof e === 'object' && 'code' in e
           ? (e as { code?: string }).code
           : undefined;
-      if (code === 'P2002') {
-        const record = await this.prisma.orderIntent.findUniqueOrThrow({
-          where: { idempotencyKey: params.idempotencyKey },
-        });
+      if (code === PG_UNIQUE_VIOLATION) {
+        const record = await db
+          .select()
+          .from(orderIntent)
+          .where(eq(orderIntent.idempotencyKey, params.idempotencyKey))
+          .limit(1)
+          .then((r) => {
+            if (!r[0]) throw new Error('OrderIntent not found after conflict');
+            return r[0];
+          });
         return { record, created: false };
       }
       throw e;
