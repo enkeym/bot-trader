@@ -2,7 +2,7 @@
 
 .PHONY: help up infra down restart rebuild destroy logs ps \
 	install build dev prod start app \
-	migrate migrate-dev prisma-generate \
+	migrate migrate-dev \
 	clean clean-data clean-all lint test
 
 COMPOSE := docker compose
@@ -34,11 +34,10 @@ help:
 	@echo "    make prod        — build + start:prod"
 	@echo "    make build       — nest build"
 	@echo ""
-	@echo "  База (Prisma):"
-	@echo "    make migrate           — prisma migrate deploy через контейнер bot-trader"
-	@echo "    make migrate-dev       — prisma migrate dev (создать миграцию, только локально)"
-	@echo "    make migrate-dev name=xxx — то же, но с именем миграции"
-	@echo "    make prisma-generate   — только сгенерировать клиент"
+	@echo "  База (Drizzle):"
+	@echo "    make migrate           — drizzle-kit migrate (нужны postgres + образ bot-trader)"
+	@echo "    make migrate-dev       — drizzle-kit generate (новая миграция, локально)"
+	@echo "    make migrate-dev name=xxx — то же с именем"
 	@echo ""
 	@echo "  Прочее:"
 	@echo "    make clean       — dist/, образ сервиса bot-trader проекта, docker image prune, builder prune (кеш сборки)"
@@ -50,7 +49,10 @@ help:
 # --- Docker ---
 
 up:
-	@$(COMPOSE) up -d --build
+	@$(COMPOSE) up -d --build postgres redis
+	@$(SLEEP_DB)
+	@$(COMPOSE) run --rm bot-trader pnpm run migrate
+	@$(COMPOSE) up -d bot-trader
 
 infra:
 	@$(COMPOSE) up -d postgres redis
@@ -93,22 +95,21 @@ prod: build
 start: infra
 	@echo "Ожидание Postgres..."
 	@$(SLEEP_DB)
-	@npx prisma migrate deploy
+	@pnpm run migrate
 	@npm run start:dev
 
 # Без Docker: PostgreSQL (и при необходимости Redis) вы поднимаете сами; строки в .env
 app:
-	@npx prisma migrate deploy
+	@pnpm run migrate
 	@npm run start:dev
 
 migrate:
-	@$(COMPOSE) exec bot-trader npx prisma migrate deploy
+	@$(COMPOSE) up -d postgres
+	@$(SLEEP_DB)
+	@$(COMPOSE) run --rm bot-trader pnpm run migrate
 
 migrate-dev:
-	@$(COMPOSE) exec bot-trader npx prisma migrate dev $(if $(name),--name $(name),)
-
-prisma-generate:
-	@npm run prisma:generate
+	@pnpm run generate -- $(if $(name),--name=$(name),)
 
 # --- Clean ---
 
