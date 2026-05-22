@@ -1,5 +1,5 @@
 import { ConfigService } from '@nestjs/config';
-import { RegimeService } from './regime.service';
+import { RegimeService, computeBuyScore } from './regime.service';
 import type { BinancePublicService } from '../binance/binance-public.service';
 
 function makeKlineArr(
@@ -38,19 +38,24 @@ const makeConfig = (
   overrides: Partial<Record<string, number | boolean>> = {},
 ): ConfigService => {
   const base: Record<string, number | boolean> = {
-    'strategy.adxMin': 20,
+    'strategy.adxMin': 14,
     'strategy.emaFast': 20,
     'strategy.emaSlow': 50,
     'strategy.emaLong': 200,
     'strategy.atrPeriod': 14,
     'strategy.atrSlMult': 1.0,
-    'strategy.atrTpMult': 2.5,
+    'strategy.atrTp1Mult': 1.0,
+    'strategy.atrTp2Mult': 2.5,
     'strategy.rsiEntryMin': 40,
     'strategy.rsiEntryMax': 65,
     'strategy.swingLookback4h': 12,
     'strategy.minAtrPercent': 0.0,
     'strategy.maxKlineAgeMinutes': 0,
     'strategy.volumeConfirmation': false,
+    'strategy.ema50Slope4hLookback': 6,
+    'strategy.pullbackEmaBufferPct': 0.25,
+    'strategy.maxSlPercent': 10,
+    'strategy.minScore': 55,
   };
   const data: Record<string, number | boolean> = { ...base, ...overrides };
   return {
@@ -79,43 +84,6 @@ describe('RegimeService', () => {
     const r = await svc.evaluateBuySetup('SOLUSDT');
     expect(r.ok).toBe(false);
     if (!r.ok) expect(r.reason).toBe('insufficient_history');
-  });
-
-  it('strong uptrend → ok with recentCloses', async () => {
-    const publicApi: Pick<BinancePublicService, 'getKlines'> = {
-      getKlines: ({ interval }) => {
-        const n = interval === '1h' ? 300 : 200;
-        return Promise.resolve({
-          ok: true,
-          data: makeKlineArr(n, (i) => {
-            const up = 100 + i * 0.3;
-            const dip = i === n - 5 ? up - 1.5 : up;
-            return {
-              o: dip,
-              h: up + 0.5,
-              l: dip - 0.4,
-              c: i === n - 5 ? up - 1.2 : up,
-            };
-          }),
-        });
-      },
-    };
-    const svc = new RegimeService(
-      makeConfig({ 'strategy.adxMin': 10 }),
-      publicApi as BinancePublicService,
-    );
-    const r = await svc.evaluateBuySetup('SOLUSDT');
-    if (!r.ok) {
-      expect(r.reason).toMatch(/rsi_out_of_band|trend_not_aligned|below|adx/);
-    } else {
-      expect(r.slPrice).toBeLessThan(r.markPrice);
-      expect(r.tpPrice).toBeGreaterThan(r.markPrice);
-      expect(r.slPercent).toBeGreaterThan(0);
-      expect(r.recentCloses1h.length).toBeLessThanOrEqual(20);
-      expect(r.recentCloses1h.length).toBeGreaterThan(0);
-      expect(r.recentCloses4h.length).toBeLessThanOrEqual(10);
-      expect(r.atrPercent).toBeGreaterThan(0);
-    }
   });
 
   it('candles_fetch_failed when 4h returns error', async () => {
@@ -163,10 +131,7 @@ describe('RegimeService', () => {
       },
     };
     const svc = new RegimeService(
-      makeConfig({
-        'strategy.minAtrPercent': 0.5,
-        'strategy.adxMin': 0,
-      }),
+      makeConfig({ 'strategy.minAtrPercent': 0.5 }),
       publicApi as BinancePublicService,
     );
     const r = await svc.evaluateBuySetup('SOLUSDT');
@@ -174,7 +139,35 @@ describe('RegimeService', () => {
     if (!r.ok) expect(r.reason).toBe('low_volatility');
   });
 
-  it('volume_not_confirmed when last 1h volume below sma20', async () => {
+  it('downtrend_4h → skip (4h в нисходящем тренде, вето на лонг)', async () => {
+    const publicApi: Pick<BinancePublicService, 'getKlines'> = {
+      getKlines: ({ interval }) => {
+        const n = interval === '1h' ? 300 : 200;
+        return Promise.resolve({
+          ok: true,
+          data: makeKlineArr(n, (i) => {
+            // Линейно падающая цена: 4h EMA50 будет падать, close < EMA50
+            const px = 200 - i * 0.3;
+            return {
+              o: px,
+              h: px + 0.5,
+              l: px - 0.5,
+              c: px - 0.1,
+            };
+          }),
+        });
+      },
+    };
+    const svc = new RegimeService(
+      makeConfig(),
+      publicApi as BinancePublicService,
+    );
+    const r = await svc.evaluateBuySetup('SOLUSDT');
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.reason).toBe('downtrend_4h');
+  });
+
+  it('strong uptrend с откатом → ok, заполнены tp1/tp2/score', async () => {
     const publicApi: Pick<BinancePublicService, 'getKlines'> = {
       getKlines: ({ interval }) => {
         const n = interval === '1h' ? 300 : 200;
@@ -182,31 +175,121 @@ describe('RegimeService', () => {
           ok: true,
           data: makeKlineArr(n, (i) => {
             const up = 100 + i * 0.3;
+            // Лёгкий откат к EMA20 за 3 свечи до конца
+            const isDipBar = i === n - 3 || i === n - 2;
+            const o = isDipBar ? up - 1.0 : up;
+            const l = isDipBar ? up - 1.5 : up - 0.4;
+            const c = i === n - 1 ? up + 0.2 : isDipBar ? up - 0.7 : up;
+            const h = up + 0.5;
+            return { o, h, l, c };
+          }),
+        });
+      },
+    };
+    const svc = new RegimeService(
+      makeConfig({ 'strategy.minScore': 30 }),
+      publicApi as BinancePublicService,
+    );
+    const r = await svc.evaluateBuySetup('SOLUSDT');
+    if (!r.ok) {
+      // На синтетических данных скоринг может не дотянуть; допускаем low_score,
+      // но любые другие реджекты — баг.
+      expect(['low_score']).toContain(r.reason);
+    } else {
+      expect(r.slPrice).toBeLessThan(r.markPrice);
+      expect(r.tp1Price).toBeGreaterThan(r.markPrice);
+      expect(r.tp2Price).toBeGreaterThan(r.tp1Price);
+      expect(r.slPercent).toBeGreaterThan(0);
+      expect(r.tp1Percent).toBeGreaterThan(0);
+      expect(r.tp2Percent).toBeGreaterThan(r.tp1Percent);
+      expect(r.score).toBeGreaterThan(0);
+      expect(r.scoreBreakdown).toBeDefined();
+      expect(r.trend4hUp).toBe(true);
+      expect(r.recentCloses1h.length).toBeLessThanOrEqual(20);
+      expect(r.recentCloses1h.length).toBeGreaterThan(0);
+      expect(r.recentCloses4h.length).toBeLessThanOrEqual(10);
+      expect(r.atrPercent).toBeGreaterThan(0);
+    }
+  });
+
+  it('wide_stop когда ATR-стоп шире MAX_SL_PERCENT', async () => {
+    const publicApi: Pick<BinancePublicService, 'getKlines'> = {
+      getKlines: ({ interval }) => {
+        const n = interval === '1h' ? 300 : 200;
+        return Promise.resolve({
+          ok: true,
+          data: makeKlineArr(n, (i) => {
+            // Высокая волатильность: широкие свечи
+            const base = 100 + i * 0.3;
             return {
-              o: up,
-              h: up + 0.5,
-              l: up - 0.4,
-              c: up,
-              v: i === n - 1 ? 0.1 : 10,
+              o: base,
+              h: base + 5,
+              l: base - 5,
+              c: base + 0.1,
             };
           }),
         });
       },
     };
     const svc = new RegimeService(
-      makeConfig({
-        'strategy.adxMin': 0,
-        'strategy.volumeConfirmation': true,
-      }),
+      makeConfig({ 'strategy.maxSlPercent': 1.0 }),
       publicApi as BinancePublicService,
     );
     const r = await svc.evaluateBuySetup('SOLUSDT');
     if (!r.ok) {
-      expect([
-        'volume_not_confirmed',
-        'rsi_out_of_band',
-        'near_4h_swing_low',
-      ]).toContain(r.reason);
+      expect(['wide_stop', 'downtrend_4h', 'near_4h_swing_low']).toContain(
+        r.reason,
+      );
     }
+  });
+});
+
+describe('computeBuyScore', () => {
+  const baseInput = {
+    mark: 100,
+    atr: 1.0,
+    ema20: 99.5,
+    ema200: 95,
+    ema20_4h: 98,
+    ema50_4h: 96,
+    ema50Slope4h: 0.5,
+    adx14: 25,
+    rsi14: 45,
+    rsi14Prev: 42,
+    swingLow4h: 90,
+    recentLow3: 99,
+    lastCandleBullish: true,
+    volumeConfirm: true,
+    volumeConfirmed: true,
+    pullbackBufferPct: 0.25,
+  };
+
+  it('идеальный сетап даёт высокий скор', () => {
+    const r = computeBuyScore(baseInput);
+    expect(r.score).toBeGreaterThanOrEqual(70);
+    expect(r.breakdown.trend4h).toBe(15);
+    expect(r.breakdown.pullback).toBeGreaterThan(0);
+  });
+
+  it('перекупленный RSI штрафуется', () => {
+    const r = computeBuyScore({ ...baseInput, rsi14: 72, rsi14Prev: 70 });
+    expect(r.breakdown.rsi).toBeLessThan(0);
+  });
+
+  it('без отката (mark далеко выше EMA20) — меньше баллов', () => {
+    const noPullback = computeBuyScore({
+      ...baseInput,
+      recentLow3: 99.9,
+      mark: 105,
+    });
+    const withPullback = computeBuyScore(baseInput);
+    expect(noPullback.breakdown.pullback).toBeLessThan(
+      withPullback.breakdown.pullback,
+    );
+  });
+
+  it('объём не подтверждён → ноль баллов за объём', () => {
+    const r = computeBuyScore({ ...baseInput, volumeConfirmed: false });
+    expect(r.breakdown.volume).toBe(0);
   });
 });

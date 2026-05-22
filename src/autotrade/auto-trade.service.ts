@@ -162,7 +162,10 @@ export class AutoTradeService implements OnModuleInit, OnModuleDestroy {
         void this.notifyLossStreakPause(n, effectiveCooldown);
         return;
       }
-    } else if (st.lossStreakAckFingerprint != null || st.lossStreakPauseUntilAt != null) {
+    } else if (
+      st.lossStreakAckFingerprint != null ||
+      st.lossStreakPauseUntilAt != null
+    ) {
       await this.prisma.botState.update({
         where: { id: BOT_STATE_ID },
         data: {
@@ -240,7 +243,8 @@ export class AutoTradeService implements OnModuleInit, OnModuleDestroy {
       return `${testnetPrefix}🟢 Купил ${fmtStatsQtyBase(bq)} ${ba} @ ${fmtStatsNumber(px, 2, 2)} (−${fmtStatsNumber(qq, 2, 2)}$)`;
     }
     if (side === 'SELL') {
-      const icon = exitKindShort(pl?.roundtrip?.exitKind);
+      const exitKind = pl?.roundtrip?.exitKind;
+      const icon = exitKindShort(exitKind);
       const rtp = pl?.roundtrip?.realizedPnlUsdtEstimate;
       let pnlStr = '';
       if (rtp != null && Number.isFinite(rtp)) {
@@ -252,6 +256,9 @@ export class AutoTradeService implements OnModuleInit, OnModuleDestroy {
         if (Number.isFinite(pct)) {
           pnlStr += ` / ${sign}${fmtStatsNumber(pct, 2, 2)}%`;
         }
+      }
+      if (exitKind === 'take_profit_partial') {
+        return `${testnetPrefix}${icon} Частично продал ${fmtStatsQtyBase(bq)} ${ba} @ ${fmtStatsNumber(px, 2, 2)}${pnlStr} · SL в БУ`;
       }
       return `${testnetPrefix}${icon} Продал ${fmtStatsQtyBase(bq)} ${ba} @ ${fmtStatsNumber(px, 2, 2)}${pnlStr}`;
     }

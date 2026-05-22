@@ -11,13 +11,26 @@ export interface AiEntryContext {
   ema20: number;
   ema50: number;
   ema200: number;
+  ema20_4h: number;
   ema50_4h: number;
+  /** Разница EMA50(4h) текущая vs N свечей назад — оценка силы тренда. */
+  ema50Slope4h: number;
   rsi14: number;
+  /** RSI(14) предыдущей свечи — для определения разворота. */
+  rsi14Prev: number;
   adx14: number;
   atr14: number;
   atrPercent?: number;
   slPercent: number;
-  tpPercent: number;
+  /** Ближний тейк (частичная фиксация ~50%). */
+  tp1Percent: number;
+  /** Дальний тейк (остаток позиции). */
+  tp2Percent: number;
+  /** Скор техстратегии (0..~100). */
+  score: number;
+  /** Глубина отката к EMA20(1h) в долях ATR (>0 — дип к/ниже EMA20). */
+  pullbackDepthAtr: number;
+  trend4hUp: boolean;
   recentCloses1h: number[];
   recentCloses4h: number[];
 }
@@ -93,13 +106,14 @@ export class GigaChatService {
       model,
       temperature: 0.2,
       top_p: 0.1,
-      max_tokens: 200,
+      max_tokens: 400,
       messages: [
         {
           role: 'system',
           content:
-            'Ты помощник крипто-трейдера. Отвечаешь СТРОГО валидным JSON ' +
-            'без комментариев: ' +
+            'Ты — строгий риск-менеджер крипто-трейдинга. Твоя задача — ' +
+            'отсеивать слабые входы. По умолчанию ты скептичен. Отвечаешь ' +
+            'СТРОГО валидным JSON без комментариев: ' +
             '{"action":"BUY"|"SKIP","confidence":0-100,"reason":"одна короткая фраза"}.',
         },
         { role: 'user', content: prompt },
@@ -264,9 +278,12 @@ export class GigaChatService {
       round(last1h, 2),
       round(ctx.ema20, 2),
       round(ctx.ema50, 2),
+      round(ctx.ema50_4h, 2),
       round(ctx.rsi14, 1),
       round(ctx.adx14, 1),
       round(ctx.atr14, 3),
+      round(ctx.score, 0),
+      round(ctx.pullbackDepthAtr, 2),
     ].join('|');
     return createHash('sha1').update(payload).digest('hex');
   }
@@ -287,22 +304,51 @@ function buildPrompt(ctx: AiEntryContext): string {
     typeof ctx.atrPercent === 'number' && Number.isFinite(ctx.atrPercent)
       ? `${ctx.atrPercent.toFixed(2)}%`
       : '—';
+  const slopeDirection = ctx.ema50Slope4h >= 0 ? 'растёт' : 'падает';
+  const rsiDir = !Number.isFinite(ctx.rsi14Prev)
+    ? 'нет данных'
+    : ctx.rsi14 > ctx.rsi14Prev
+      ? 'растёт'
+      : ctx.rsi14 < ctx.rsi14Prev
+        ? 'падает'
+        : 'без изменений';
+  const trendLabel = ctx.trend4hUp ? 'вверх' : 'вниз/боковик';
+  const rsiPrevStr = Number.isFinite(ctx.rsi14Prev)
+    ? ctx.rsi14Prev.toFixed(1)
+    : '—';
   return [
-    'Технический сетап 1h тренд-фолловинга прошёл (ADX/EMA/RSI). Оцени качество входа LONG.',
-    'Верни СТРОГО JSON без комментариев:',
-    '{"action":"BUY"|"SKIP","confidence":0-100,"reason":"одной короткой фразой"}.',
+    `Техническая стратегия «откат в восходящем тренде» предложила вход LONG по ${ctx.symbol}.`,
+    'Твоя задача — пройти по чеклисту риск-флагов и решить: BUY или SKIP.',
+    'Рассуждай по шагам про себя, затем выдай ИТОГ строго JSON одной строкой.',
     '',
-    `Символ: ${ctx.symbol}`,
-    `Цена: ${ctx.markPrice.toFixed(2)}`,
-    `EMA20/50/200 (1h): ${ctx.ema20.toFixed(2)} / ${ctx.ema50.toFixed(2)} / ${ctx.ema200.toFixed(2)}`,
-    `EMA50 (4h): ${ctx.ema50_4h.toFixed(2)}`,
-    `RSI14: ${ctx.rsi14.toFixed(1)} | ADX14: ${ctx.adx14.toFixed(1)} | ATR14: ${ctx.atr14.toFixed(3)} (${atrPctStr})`,
-    `План: SL −${ctx.slPercent.toFixed(2)}%, TP +${ctx.tpPercent.toFixed(2)}%`,
-    `Последние 20 закрытий 1h: ${fmtArr(ctx.recentCloses1h)}`,
-    `Последние 10 закрытий 4h: ${fmtArr(ctx.recentCloses4h)}`,
+    'КОНТЕКСТ (4h):',
+    `- Тренд: ${trendLabel}, EMA50(4h) ${slopeDirection} (Δ=${ctx.ema50Slope4h.toFixed(3)}).`,
+    `- EMA20(4h)/EMA50(4h): ${ctx.ema20_4h.toFixed(2)} / ${ctx.ema50_4h.toFixed(2)}.`,
     '',
-    'Риск-флаги: падающий нож, истощение тренда, контртренд 4h, перекупленность → SKIP.',
-    'Бычий импульс с откатом и подтверждением 4h → BUY.',
+    'СЕТАП (1h):',
+    `- Тип: откат к EMA20, глубина отката ≈ ${ctx.pullbackDepthAtr.toFixed(2)} ATR.`,
+    `- Цена: ${ctx.markPrice.toFixed(2)}.`,
+    `- EMA20/50/200 (1h): ${ctx.ema20.toFixed(2)} / ${ctx.ema50.toFixed(2)} / ${ctx.ema200.toFixed(2)}.`,
+    `- RSI14: ${ctx.rsi14.toFixed(1)} (динамика: ${rsiDir}, prev=${rsiPrevStr}).`,
+    `- ADX14: ${ctx.adx14.toFixed(1)} | ATR14: ${ctx.atr14.toFixed(3)} (${atrPctStr}).`,
+    `- План: SL −${ctx.slPercent.toFixed(2)}%, TP1 +${ctx.tp1Percent.toFixed(2)}%, TP2 +${ctx.tp2Percent.toFixed(2)}%.`,
+    `- Скор техстратегии: ${ctx.score.toFixed(0)}/100.`,
+    `- 20 закрытий 1h: ${fmtArr(ctx.recentCloses1h)}.`,
+    `- 10 закрытий 4h: ${fmtArr(ctx.recentCloses4h)}.`,
+    '',
+    'ЧЕКЛИСТ РИСК-ФЛАГОВ (каждое «да» — аргумент за SKIP):',
+    '1. Падающий нож: 4h-аптренд формально есть, но последние 1h/4h свечи резко красные, откат не завершён?',
+    '2. Истощение тренда: RSI(1h) > 65, длинная серия зелёных свечей без отката, верх диапазона?',
+    '3. Контртренд: 4h-EMA50 еле растёт или разворачивается; последняя 4h-свеча против тренда?',
+    '4. Перекупленность: вход не «на откате», а на локальном максимуме (mark значительно выше EMA20)?',
+    '5. Слабая структура: ATR%, объём, ADX низкие; движение может заглохнуть, TP не достигнется?',
+    '',
+    'ПРАВИЛО:',
+    '- Ни одного флага, чистый откат с разворотом RSI вверх в здоровом 4h-аптренде → BUY, confidence 60-90.',
+    '- Один или несколько серьёзных флагов → SKIP. confidence — твоя уверенность в направлении.',
+    '',
+    'Итог СТРОГО валидный JSON без комментариев:',
+    '{"action":"BUY"|"SKIP","confidence":0-100,"reason":"одна короткая фраза"}',
   ].join('\n');
 }
 

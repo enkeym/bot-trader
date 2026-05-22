@@ -5,20 +5,18 @@ import {
   parseBinanceKline,
   type KlineCandle,
 } from '../market/market-stats.util';
-import { adxLast, atrLast, emaLast, rsi, swingLow } from './ta.service';
+import { adxLast, atrLast, ema, emaLast, rsi, swingLow } from './ta.service';
 
 export type RegimeSkipReason =
   | 'insufficient_history'
   | 'candles_fetch_failed'
-  | 'adx_low'
-  | 'trend_not_aligned_1h_4h'
-  | 'below_ema_slow'
-  | 'rsi_out_of_band'
-  | 'near_4h_swing_low'
   | 'atr_invalid'
   | 'low_volatility'
   | 'stale_klines'
-  | 'volume_not_confirmed';
+  | 'downtrend_4h'
+  | 'near_4h_swing_low'
+  | 'wide_stop'
+  | 'low_score';
 
 export interface RegimeSkip {
   ok: false;
@@ -35,21 +33,28 @@ export interface RegimeBuySetup {
   ema20: number;
   ema50: number;
   ema200: number;
+  ema20_4h: number;
   ema50_4h: number;
+  /** Разница EMA50(4h) сейчас vs N свечей назад (для оценки силы тренда). */
+  ema50Slope4h: number;
   rsi14: number;
+  rsi14Prev: number;
   adx14: number;
   swingLow4h: number;
+  trend4hUp: boolean;
+  /** Глубина последнего отката к EMA20(1h) в долях ATR (>0 — дип к/ниже EMA20). */
+  pullbackDepthAtr: number;
   slPrice: number;
-  tpPrice: number;
-  /** Относительное расстояние SL в процентах (для сайзинга по риску). */
+  tp1Price: number;
+  tp2Price: number;
   slPercent: number;
-  /** Расстояние TP в % (для effectiveTP с учётом комиссий). */
-  tpPercent: number;
-  /** Последние 20 close 1h — реальный контекст для AI. */
+  tp1Percent: number;
+  tp2Percent: number;
+  /** Итоговый скор стратегии (0..~100). */
+  score: number;
+  scoreBreakdown: Record<string, number>;
   recentCloses1h: number[];
-  /** Последние 10 close 4h. */
   recentCloses4h: number[];
-  /** UTC ms — openTime последней 1h свечи (для проверки свежести в логах). */
   lastCandleOpenTime: number;
   diagnostics: Record<string, number>;
 }
@@ -57,16 +62,20 @@ export interface RegimeBuySetup {
 export type RegimeResult = RegimeBuySetup | RegimeSkip;
 
 /**
- * Режим-фильтр: ATR-нормализованная стратегия тренд-фолловинг на 1h с подтверждением 4h.
- * Вход только когда:
- *   - ADX(1h, 14) >= ADX_MIN (тренд есть, не боковик);
- *   - 1h цена > EMA_SLOW (обычно 50) и 4h цена > EMA_SLOW_4H;
- *   - RSI(14, 1h) в диапазоне входа (обычно 40..65) — после отката, не в перекупленности;
- *   - mark > 4h swing low (не входим в падающий нож);
- *   - ATR/цена ≥ MIN_ATR_PERCENT (не торгуем на «полке»);
- *   - последняя 1h свеча не старше MAX_KLINE_AGE_MINUTES;
- *   - (опц.) volume(1h)[last] > SMA(volume, 20).
- * SL = mark − ATR_SL_MULT × ATR14, TP = mark + ATR_TP_MULT × ATR14.
+ * Стратегия «откат в тренде» (pullback-to-trend):
+ *   контекст по 4h, вход на 1h-откате к EMA20 с разворотом.
+ *
+ * Жёсткие гейты (skip без обсуждения):
+ *   • данные: candles_fetch_failed, insufficient_history, atr_invalid, stale_klines;
+ *   • low_volatility: ATR/цена ниже минимума;
+ *   • downtrend_4h: close 4h ≤ EMA50(4h) или наклон EMA50(4h) отрицательный;
+ *   • near_4h_swing_low: цена впритык к 4h swing low — «нож»;
+ *   • wide_stop: ATR-стоп шире MAX_SL_PERCENT (сайзинг по риску ломается);
+ *   • low_score: суммарный скор ниже STRATEGY_MIN_SCORE.
+ *
+ * Скоринг учитывает: согласование 4h (EMA20>EMA50, наклон EMA50), ADX(1h),
+ * качество отката к EMA20(1h), разворот RSI, объём, mark vs EMA200(1h),
+ * запас до swing low 4h. Каждый фактор виден в scoreBreakdown.
  */
 @Injectable()
 export class RegimeService {
@@ -88,19 +97,24 @@ export class RegimeService {
   }
 
   async evaluateBuySetup(symbol: string): Promise<RegimeResult> {
-    const adxMin = this.cfgNum('strategy.adxMin', 22);
     const emaFast = this.cfgNum('strategy.emaFast', 20);
     const emaSlow = this.cfgNum('strategy.emaSlow', 50);
     const emaLong = this.cfgNum('strategy.emaLong', 200);
     const atrPeriod = this.cfgNum('strategy.atrPeriod', 14);
     const atrSlMult = this.cfgNum('strategy.atrSlMult', 1.0);
-    const atrTpMult = this.cfgNum('strategy.atrTpMult', 2.5);
-    const rsiMin = this.cfgNum('strategy.rsiEntryMin', 40);
-    const rsiMax = this.cfgNum('strategy.rsiEntryMax', 65);
+    const atrTp1Mult = this.cfgNum('strategy.atrTp1Mult', 1.0);
+    const atrTp2Mult = this.cfgNum('strategy.atrTp2Mult', 2.5);
     const swingLookback4h = this.cfgNum('strategy.swingLookback4h', 12);
     const minAtrPct = this.cfgNum('strategy.minAtrPercent', 0.4);
     const maxKlineAgeMin = this.cfgNum('strategy.maxKlineAgeMinutes', 120);
     const volumeConfirm = this.cfgBool('strategy.volumeConfirmation', true);
+    const slopeLookback4h = this.cfgNum('strategy.ema50Slope4hLookback', 6);
+    const pullbackBufferPct = this.cfgNum(
+      'strategy.pullbackEmaBufferPct',
+      0.25,
+    );
+    const maxSlPercent = this.cfgNum('strategy.maxSlPercent', 3.0);
+    const minScore = this.cfgNum('strategy.minScore', 55);
 
     const [c1h, c4h] = await Promise.all([
       this.fetchCandles(symbol, '1h', 300),
@@ -141,16 +155,27 @@ export class RegimeService {
     const ema200 = emaLast(closes1h, emaLong);
     const rsiArr = rsi(closes1h, 14);
     const rsi14 = rsiArr[rsiArr.length - 1];
+    const rsi14Prev = rsiArr[rsiArr.length - 2];
     const adx14 = adxLast(c1h.candles, 14);
     const atr = atrLast(c1h.candles, atrPeriod);
 
     const closes4h = c4h.candles.map((c) => c.close);
-    const ema50_4h = emaLast(closes4h, emaSlow);
-    const swingLow4h = swingLow(c4h.candles, swingLookback4h);
+    const ema20_4h = emaLast(closes4h, emaFast);
+    const ema50_4h_arr = ema(closes4h, emaSlow);
+    const ema50_4h = ema50_4h_arr[ema50_4h_arr.length - 1];
+    const slopeIdx = Math.max(
+      0,
+      ema50_4h_arr.length - 1 - Math.max(1, slopeLookback4h),
+    );
+    const ema50_4h_back = ema50_4h_arr[slopeIdx] ?? ema50_4h;
+    const ema50Slope4h = ema50_4h - ema50_4h_back;
 
+    const swingLow4hVal = swingLow(c4h.candles, swingLookback4h);
     const mark = closes1h[closes1h.length - 1];
     const last1h = c1h.candles[c1h.candles.length - 1];
     const lastCandleOpenTime = last1h?.openTime ?? 0;
+    const lastCandleBullish = last1h ? last1h.close > last1h.open : false;
+    const close4hLast = closes4h[closes4h.length - 1];
 
     const atrPercent =
       mark > 0 && Number.isFinite(atr) ? (atr / mark) * 100 : NaN;
@@ -160,12 +185,15 @@ export class RegimeService {
       ema20,
       ema50,
       ema200,
+      ema20_4h,
       ema50_4h,
+      ema50Slope4h,
       rsi14,
+      rsi14Prev: Number.isFinite(rsi14Prev) ? rsi14Prev : 0,
       adx14,
       atr,
       atrPercent: Number.isFinite(atrPercent) ? atrPercent : 0,
-      swingLow4h,
+      swingLow4h: swingLow4hVal,
       lastCandleOpenTime,
     };
 
@@ -185,25 +213,40 @@ export class RegimeService {
       diagnostics.minAtrPercent = minAtrPct;
       return { ok: false, reason: 'low_volatility', diagnostics };
     }
-    if (!(adx14 >= adxMin)) {
-      return { ok: false, reason: 'adx_low', diagnostics };
+
+    const trend4hUp = close4hLast > ema50_4h && ema50Slope4h >= 0;
+    diagnostics.trend4hUp = trend4hUp ? 1 : 0;
+    if (!trend4hUp) {
+      return { ok: false, reason: 'downtrend_4h', diagnostics };
     }
-    if (!(mark > ema50) || !(closes4h[closes4h.length - 1] > ema50_4h)) {
-      return { ok: false, reason: 'trend_not_aligned_1h_4h', diagnostics };
-    }
-    if (!(mark > ema200)) {
-      return { ok: false, reason: 'below_ema_slow', diagnostics };
-    }
-    if (!(rsi14 >= rsiMin && rsi14 <= rsiMax)) {
-      return { ok: false, reason: 'rsi_out_of_band', diagnostics };
-    }
-    if (Number.isFinite(swingLow4h) && mark <= swingLow4h) {
+
+    if (Number.isFinite(swingLow4hVal) && mark <= swingLow4hVal * 1.003) {
       return { ok: false, reason: 'near_4h_swing_low', diagnostics };
     }
 
+    const slPrice = mark - atrSlMult * atr;
+    const tp1Price = mark + atrTp1Mult * atr;
+    const tp2Price = mark + atrTp2Mult * atr;
+    const slPercent = ((mark - slPrice) / mark) * 100;
+    const tp1Percent = ((tp1Price - mark) / mark) * 100;
+    const tp2Percent = ((tp2Price - mark) / mark) * 100;
+
+    if (maxSlPercent > 0 && slPercent > maxSlPercent) {
+      diagnostics.slPercent = slPercent;
+      diagnostics.maxSlPercent = maxSlPercent;
+      return { ok: false, reason: 'wide_stop', diagnostics };
+    }
+
+    const last3 = c1h.candles.slice(-3);
+    const recentLow3 =
+      last3.length > 0
+        ? last3.reduce((m, k) => Math.min(m, k.low), Infinity)
+        : NaN;
+
+    let volumeConfirmed = true;
     if (volumeConfirm) {
-      const last20 = c1h.candles.slice(-21, -1);
-      const vols = last20
+      const window = c1h.candles.slice(-21, -1);
+      const vols = window
         .map((c) => c.volume ?? 0)
         .filter((v) => Number.isFinite(v) && v >= 0);
       if (vols.length >= 5) {
@@ -211,16 +254,39 @@ export class RegimeService {
         const lastVol = last1h.volume ?? 0;
         diagnostics.lastVol = lastVol;
         diagnostics.avgVol20 = avgVol;
-        if (avgVol > 0 && lastVol < avgVol) {
-          return { ok: false, reason: 'volume_not_confirmed', diagnostics };
-        }
+        volumeConfirmed = avgVol <= 0 || lastVol >= avgVol;
       }
     }
 
-    const slPrice = mark - atrSlMult * atr;
-    const tpPrice = mark + atrTpMult * atr;
-    const slPercent = ((mark - slPrice) / mark) * 100;
-    const tpPercent = ((tpPrice - mark) / mark) * 100;
+    const scoring = computeBuyScore({
+      mark,
+      atr,
+      ema20,
+      ema200,
+      ema20_4h,
+      ema50_4h,
+      ema50Slope4h,
+      adx14,
+      rsi14,
+      rsi14Prev,
+      swingLow4h: swingLow4hVal,
+      recentLow3,
+      lastCandleBullish,
+      volumeConfirm,
+      volumeConfirmed,
+      pullbackBufferPct,
+    });
+
+    diagnostics.score = scoring.score;
+    diagnostics.pullbackDepthAtr = scoring.pullbackDepthAtr;
+    for (const [k, v] of Object.entries(scoring.breakdown)) {
+      diagnostics[`score_${k}`] = v;
+    }
+
+    if (scoring.score < minScore) {
+      diagnostics.minScore = minScore;
+      return { ok: false, reason: 'low_score', diagnostics };
+    }
 
     return {
       ok: true,
@@ -230,14 +296,23 @@ export class RegimeService {
       ema20,
       ema50,
       ema200,
+      ema20_4h,
       ema50_4h,
+      ema50Slope4h,
       rsi14,
+      rsi14Prev: Number.isFinite(rsi14Prev) ? rsi14Prev : rsi14,
       adx14,
-      swingLow4h,
+      swingLow4h: swingLow4hVal,
+      trend4hUp,
+      pullbackDepthAtr: scoring.pullbackDepthAtr,
       slPrice,
-      tpPrice,
+      tp1Price,
+      tp2Price,
       slPercent,
-      tpPercent,
+      tp1Percent,
+      tp2Percent,
+      score: scoring.score,
+      scoreBreakdown: scoring.breakdown,
       recentCloses1h: closes1h.slice(-20),
       recentCloses4h: closes4h.slice(-10),
       lastCandleOpenTime,
@@ -262,4 +337,91 @@ export class RegimeService {
       .filter((c): c is KlineCandle => c != null);
     return { ok: true, candles };
   }
+}
+
+interface ScoreInput {
+  mark: number;
+  atr: number;
+  ema20: number;
+  ema200: number;
+  ema20_4h: number;
+  ema50_4h: number;
+  ema50Slope4h: number;
+  adx14: number;
+  rsi14: number;
+  rsi14Prev: number;
+  swingLow4h: number;
+  recentLow3: number;
+  lastCandleBullish: boolean;
+  volumeConfirm: boolean;
+  volumeConfirmed: boolean;
+  pullbackBufferPct: number;
+}
+
+/**
+ * Скоринг качества входа в «откат в тренде». Веса откалиброваны под активный
+ * режим (порог входа ~55). Сумма положительных факторов ≈ 105, штраф RSI до −15.
+ */
+export function computeBuyScore(i: ScoreInput): {
+  score: number;
+  breakdown: Record<string, number>;
+  pullbackDepthAtr: number;
+} {
+  const breakdown: Record<string, number> = {};
+  const atrSafe = i.atr > 0 ? i.atr : 1e-9;
+
+  breakdown.trend4h = i.ema20_4h > i.ema50_4h ? 15 : 7;
+
+  const slopePct = i.ema50_4h > 0 ? (i.ema50Slope4h / i.ema50_4h) * 100 : 0;
+  breakdown.slope4h = clampRound(slopePct * 10, 0, 10);
+
+  breakdown.adx =
+    i.adx14 >= 30 ? 15 : i.adx14 >= 20 ? 12 : i.adx14 >= 15 ? 7 : 0;
+
+  const pullbackDepthAtr =
+    Number.isFinite(i.recentLow3) && Number.isFinite(i.ema20)
+      ? (i.ema20 - i.recentLow3) / atrSafe
+      : 0;
+  const markAboveEma20Atr = (i.mark - i.ema20) / atrSafe;
+  const touched =
+    Number.isFinite(i.recentLow3) &&
+    i.recentLow3 <= i.ema20 * (1 + i.pullbackBufferPct / 100);
+  let pullbackPts: number;
+  if (touched && i.mark > i.ema20) {
+    pullbackPts =
+      markAboveEma20Atr <= 1.0 ? 25 : markAboveEma20Atr <= 1.8 ? 16 : 8;
+  } else if (touched) {
+    pullbackPts = i.lastCandleBullish ? 12 : 4;
+  } else {
+    pullbackPts = markAboveEma20Atr <= 2.5 ? 6 : 0;
+  }
+  breakdown.pullback = pullbackPts;
+
+  const rsiRising = Number.isFinite(i.rsi14Prev) && i.rsi14 > i.rsi14Prev;
+  let rsiPts: number;
+  if (i.rsi14 > 68) rsiPts = -15;
+  else if (i.rsi14 >= 38 && i.rsi14 <= 52) rsiPts = rsiRising ? 20 : 8;
+  else if (i.rsi14 > 52 && i.rsi14 <= 60) rsiPts = rsiRising ? 12 : 6;
+  else if (i.rsi14 > 60 && i.rsi14 <= 68) rsiPts = 4;
+  else rsiPts = 5;
+  breakdown.rsi = rsiPts;
+
+  breakdown.volume = !i.volumeConfirm ? 7 : i.volumeConfirmed ? 7 : 0;
+
+  breakdown.ema200 = i.mark > i.ema200 ? 8 : 0;
+
+  const swingBufferAtr =
+    Number.isFinite(i.swingLow4h) && i.swingLow4h > 0
+      ? (i.mark - i.swingLow4h) / atrSafe
+      : 99;
+  breakdown.swingBuffer =
+    swingBufferAtr >= 1 ? 5 : swingBufferAtr >= 0.5 ? 2 : 0;
+
+  const score = Object.values(breakdown).reduce((a, b) => a + b, 0);
+  return { score, breakdown, pullbackDepthAtr };
+}
+
+function clampRound(v: number, lo: number, hi: number): number {
+  if (!Number.isFinite(v)) return lo;
+  return Math.max(lo, Math.min(hi, Math.round(v)));
 }

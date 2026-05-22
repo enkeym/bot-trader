@@ -51,10 +51,18 @@ model BotState {
   spotRoundtripPeakMarkUsdt Decimal @default(0) @db.Decimal(18, 8)
   /// Абсолютная цена активного трейлинг-стопа в валюте котировки; 0 — трейлинг не активирован
   spotTrailingStopUsdt Decimal @default(0) @db.Decimal(18, 8)
-  /// Цена уровня take-profit для текущей позиции (для трейлинга и отображения)
+  /// Цена уровня take-profit для текущей позиции (legacy/отображение; новые сделки используют tp1/tp2)
   spotTpPriceUsdt    Decimal @default(0) @db.Decimal(18, 8)
   /// Цена уровня stop-loss для текущей позиции
   spotSlPriceUsdt    Decimal @default(0) @db.Decimal(18, 8)
+  /// Уровень TP1 (ближняя цель частичной фиксации, +ATR_TP1_MULT × ATR от entry)
+  spotTp1PriceUsdt   Decimal @default(0) @db.Decimal(18, 8)
+  /// Уровень TP2 (дальняя цель остатка после TP1)
+  spotTp2PriceUsdt   Decimal @default(0) @db.Decimal(18, 8)
+  /// TP1 уже исполнен в текущей позиции (продано ~50%, SL переехал в безубыток)
+  spotTp1Done        Boolean @default(false)
+  /// Исходная дистанция SL от средней цены входа (для трейлинга после TP1, когда SL уехал в БУ)
+  spotInitialStopDistUsdt Decimal @default(0) @db.Decimal(18, 8)
   /// Время последнего успешного SELL, закрывшего учётную позицию (кулдаун перед следующим BUY)
   spotRoundtripLastSellAt DateTime?
   /// Отпечаток последних N убыточных SELL, для которых уже сработала пауза (переживает рестарт контейнера)

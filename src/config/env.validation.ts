@@ -111,6 +111,41 @@ class EnvironmentVariables {
   @IsNumber()
   @Min(0)
   MAX_BUY_SLIPPAGE_PCT?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  STRATEGY_MIN_SCORE?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  ATR_TP1_MULT?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  ATR_TP2_MULT?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  TP1_SELL_FRACTION?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  EMA50_4H_SLOPE_LOOKBACK?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  PULLBACK_EMA_BUFFER_PCT?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  MAX_SL_PERCENT?: number;
 }
 
 export function validateEnv(config: Record<string, unknown>) {
@@ -134,6 +169,13 @@ export function validateEnv(config: Record<string, unknown>) {
     'RISK_PER_TRADE_PERCENT',
     'MIN_ATR_PERCENT',
     'MAX_BUY_SLIPPAGE_PCT',
+    'STRATEGY_MIN_SCORE',
+    'ATR_TP1_MULT',
+    'ATR_TP2_MULT',
+    'TP1_SELL_FRACTION',
+    'EMA50_4H_SLOPE_LOOKBACK',
+    'PULLBACK_EMA_BUFFER_PCT',
+    'MAX_SL_PERCENT',
   ] as const;
   for (const k of numeric) {
     if (coerce[k] !== undefined) coerce[k] = Number(coerce[k]);
