@@ -8,6 +8,13 @@
       "when": 1779490223672,
       "tag": "0000_parallel_steel_serpent",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1779877615716,
+      "tag": "0001_multi_pair_rub_bank",
+      "breakpoints": true
     }
   ]
 }

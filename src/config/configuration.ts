@@ -11,55 +11,38 @@ export default () => ({
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean),
+  bybit: {
+    apiKey: process.env.BYBIT_API_KEY,
+    apiSecret: process.env.BYBIT_API_SECRET,
+    baseUrl: (process.env.BYBIT_BASE_URL ?? 'https://api.bybit.com').trim(),
+    accountType: (process.env.BYBIT_ACCOUNT_TYPE ?? 'UNIFIED').trim(),
+    recvWindowMs: parseInt(process.env.BYBIT_RECV_WINDOW_MS ?? '10000', 10),
+  },
   binance: {
-    apiKey: process.env.BINANCE_API_KEY,
-    apiSecret: process.env.BINANCE_API_SECRET,
-    /** База Spot API; по умолчанию продакшен Binance */
-    spotBaseUrl: process.env.BINANCE_SPOT_BASE_URL ?? 'https://api.binance.com',
-    /**
-     * Отдельная база для публичных klines: testnet возвращает мало истории
-     * (EMA200/ADX не считаются). По умолчанию mainnet.
-     */
     publicKlinesBaseUrl: (
       process.env.BINANCE_PUBLIC_KLINES_URL ?? 'https://api.binance.com'
     ).trim(),
-    spotSymbol: process.env.BINANCE_SPOT_SYMBOL ?? 'SOLUSDT',
-    /** Потолок quote на один MARKET BUY (USDT) */
+    /** Стартовая активная пара при первом запуске; дальше — в BotState.activeSymbol. */
+    spotSymbol: process.env.BINANCE_SPOT_SYMBOL ?? 'BTCUSDT',
     spotMaxQuoteUsdt: parseFloat(
       process.env.BINANCE_SPOT_MAX_QUOTE_USDT ?? '20',
-    ),
-    /** Потолок quote в RUB для пар вида USDTRUB (на случай смены пары) */
-    spotMaxQuoteRub: parseFloat(
-      process.env.BINANCE_SPOT_MAX_QUOTE_RUB ?? '50000',
     ),
     /** 0 = выкл. Лимит стоимости открытой позиции (tracked × avgEntry) в USDT */
     roundtripMaxPositionUsdt: parseFloat(
       process.env.BINANCE_SPOT_ROUNDTRIP_MAX_POSITION_USDT ?? '0',
     ),
-    /** 0 = выкл. То же в RUB для пар с RUB */
-    roundtripMaxPositionRub: parseFloat(
-      process.env.BINANCE_SPOT_ROUNDTRIP_MAX_POSITION_RUB ?? '0',
-    ),
     /** 0 = выкл. Аварийный выход: падение марка от пика на N % */
     roundtripEmergencyDrawdownPercent: parseFloat(
       process.env.BINANCE_SPOT_ROUNDTRIP_EMERGENCY_DRAWDOWN_PERCENT ?? '3',
     ),
-    /** 0 = выкл. Cooldown после SELL, закрывшего позицию, перед следующим BUY (мс) */
+    /** 0 = выкл. Cooldown после SELL перед следующим BUY (мс) */
     buyCooldownAfterSellMs: parseInt(
       process.env.BINANCE_SPOT_BUY_COOLDOWN_AFTER_SELL_MS ?? '600000',
       10,
     ),
-    /** 0 = выкл. Расхождение free базы vs учётной позиции в % (блокирует SELL если < tracked) */
+    /** 0 = выкл. Расхождение free базы vs учётной позиции (%) */
     roundtripBalanceDivergenceMaxPct: parseFloat(
       process.env.BINANCE_SPOT_BALANCE_DIVERGENCE_MAX_PCT ?? '3',
-    ),
-    /** Окно допустимого сдвига timestamp для подписанных запросов (мс), макс. 60000 */
-    recvWindowMs: Math.min(
-      60_000,
-      Math.max(
-        5_000,
-        parseInt(process.env.BINANCE_RECV_WINDOW_MS ?? '60000', 10),
-      ),
     ),
   },
   executionMode:
@@ -68,8 +51,6 @@ export default () => ({
   strategy: {
     /** Номинальный потолок на сделку (USDT). Сайзинг по риску урежет ниже. */
     maxNotionalUsdt: parseFloat(process.env.MAX_NOTIONAL_USDT ?? '20'),
-    /** Дневной стоп по суммарному убытку (USDT). 0 = выкл. */
-    dailyMaxLossUsdt: parseFloat(process.env.DAILY_MAX_LOSS_USDT ?? '50'),
     /** 0 = выкл. Макс. число исполненных Spot-ордеров за сутки (UTC). */
     maxDailySpotTrades: parseInt(process.env.MAX_DAILY_SPOT_TRADES ?? '0', 10),
     /** 0 = выкл. Пауза на lossStreakCooldownMs после N подряд убыточных SELL. */
@@ -202,6 +183,14 @@ export default () => ({
     maxEquityDrawdownPercent: parseFloat(
       process.env.AUTO_TRADE_MAX_EQUITY_DRAWDOWN_PERCENT ?? '15',
     ),
+    autoSwitchSkipThreshold: parseInt(
+      process.env.AUTO_SWITCH_SKIP_THRESHOLD ?? '8',
+      10,
+    ),
+    autoSwitchCooldownMs: parseInt(
+      process.env.AUTO_SWITCH_COOLDOWN_MS ?? '1800000',
+      10,
+    ),
   },
   stats: {
     equityBaselineQuote: (() => {
@@ -210,6 +199,44 @@ export default () => ({
       const n = parseFloat(v);
       return Number.isFinite(n) ? n : null;
     })(),
+  },
+  bank: {
+    positionCapPct: parseFloat(process.env.BANK_POSITION_CAP_PCT ?? '25'),
+    defaultInitialRub: parseFloat(
+      process.env.INITIAL_BANK_DEFAULT_RUB ?? '10000',
+    ),
+    dailyMaxLossRub: parseFloat(process.env.DAILY_MAX_LOSS_RUB ?? '500'),
+  },
+  oracle: {
+    usdtRubCacheSec: parseInt(process.env.USDT_RUB_CACHE_SEC ?? '300', 10),
+    usdtRubStaticFallback: parseFloat(
+      process.env.USDT_RUB_STATIC_FALLBACK ?? '100',
+    ),
+    cbrSpreadPercent: parseFloat(process.env.CBR_SPREAD_PERCENT ?? '1.5'),
+    /** true: пропускать тик автоторговли, если oracle вернул static fallback */
+    blockOnStatic: (process.env.ORACLE_BLOCK_ON_STATIC ?? 'false') === 'true',
+  },
+  pairScanner: {
+    topLimit: parseInt(process.env.PAIR_SCANNER_TOP_LIMIT ?? '50', 10),
+    finalK: parseInt(process.env.PAIR_SCANNER_FINAL_K ?? '8', 10),
+    minQuoteVolUsdt: parseFloat(
+      process.env.PAIR_SCANNER_MIN_QUOTE_VOL_USDT ?? '5000000',
+    ),
+    atrPctMin: parseFloat(process.env.PAIR_SCANNER_ATR_PCT_MIN ?? '0.4'),
+    atrPctMax: parseFloat(process.env.PAIR_SCANNER_ATR_PCT_MAX ?? '5'),
+    adxMin: parseFloat(process.env.PAIR_SCANNER_ADX_MIN ?? '18'),
+    priceChangeAbsMax: parseFloat(
+      process.env.PAIR_SCANNER_PRICE_CHANGE_ABS_MAX ?? '15',
+    ),
+    concurrency: parseInt(process.env.PAIR_SCANNER_CONCURRENCY ?? '5', 10),
+    blacklist: (
+      process.env.PAIR_SCANNER_BLACKLIST ??
+      'USDCUSDT,FDUSDUSDT,TUSDUSDT,BUSDUSDT,DAIUSDT'
+    )
+      .split(',')
+      .map((s) => s.trim().toUpperCase())
+      .filter(Boolean),
+    aiMinConfidence: parseFloat(process.env.AI_PAIR_MIN_CONFIDENCE ?? '55'),
   },
   marketStats: {
     cacheTtlSec: parseInt(process.env.MARKET_STATS_CACHE_TTL_SEC ?? '120', 10),

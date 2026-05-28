@@ -1,12 +1,14 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { createHash, randomUUID } from 'crypto';
-import { and, asc, desc, eq } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray } from 'drizzle-orm';
 import { AuditService } from '../audit/audit.service';
+import { BankService } from '../bank/bank.service';
 import {
-  BinanceSpotService,
-  SpotTicker24hrResult,
-} from '../binance/binance-spot.service';
+  EXCHANGE_ADAPTER,
+  type ExchangeAdapter,
+  type Ticker24hResult,
+} from '../exchange/exchange.adapter';
 import {
   applyBuyFill,
   applySellFill,
@@ -39,12 +41,8 @@ export type SpotExitKind =
   | 'emergency_drawdown'
   | 'trailing_stop';
 
-/**
- * Реальный Spot-ордер: ответ биржи + учётное состояние позиции.
- */
 export type SpotLivePayload = {
   spot: {
-    baseUrl: string;
     symbol: string;
     side: 'BUY' | 'SELL';
     quoteOrderQty?: number;
@@ -53,7 +51,6 @@ export type SpotLivePayload = {
     quoteAsset?: string;
   };
   exchangeResponse?: Record<string, unknown>;
-  /** Состояние roundtrip после сделки и марк на момент решения. */
   roundtrip?: {
     trackedBtcAfter: number;
     avgEntryUsdtAfter: number;
@@ -67,7 +64,6 @@ export type SpotLivePayload = {
     realizedPnlUsdtEstimate?: number | null;
     exitKind?: SpotExitKind;
   };
-  /** Решение AI-фильтра (если вызывался). */
   ai?: {
     consulted: boolean;
     action: 'BUY' | 'SKIP' | null;
@@ -78,7 +74,6 @@ export type SpotLivePayload = {
   code?: number;
 };
 
-/** Результат одного тика автоторговли. */
 export interface SimulationTickResult {
   ok: boolean;
   executionMode: string | undefined;
@@ -90,15 +85,13 @@ export interface SimulationTickResult {
     status: string;
     payload: unknown;
   } | null;
-  /** Только для тестнет-тега в сообщениях. */
-  isTestnet: boolean;
+  skipReason?: string;
 }
 
 const BOT_STATE_ID = 'default';
+const SPOT_PROVIDER = 'bybit_spot';
+const SPOT_PROVIDERS_ANY = ['bybit_spot', 'binance_spot'];
 
-/**
- * Ключевая логика roundtrip Spot: ATR-SL/TP, трейлинг, учёт комиссий, сайзинг по риску.
- */
 @Injectable()
 export class SimulationService {
   private readonly log = new Logger(SimulationService.name);
@@ -109,63 +102,42 @@ export class SimulationService {
     private readonly audit: AuditService,
     private readonly config: ConfigService,
     private readonly drizzle: DrizzleService,
-    private readonly binanceSpot: BinanceSpotService,
+    @Inject(EXCHANGE_ADAPTER) private readonly exchange: ExchangeAdapter,
     private readonly regime: RegimeService,
     private readonly ai: GigaChatService,
+    private readonly bank: BankService,
   ) {}
 
   async runPairSimulation(notionalCap: number): Promise<SimulationTickResult> {
-    const symbol = this.config.get<string>('binance.spotSymbol') ?? 'SOLUSDT';
-    const spotBaseUrl =
-      this.config.get<string>('binance.spotBaseUrl') ??
-      'https://api.binance.com';
-    const isTestnet = spotBaseUrl.includes('testnet');
+    const symbol = await this.resolveActiveSymbol();
     const executionMode = this.config.get<string>('executionMode');
 
-    if (!this.binanceSpot.spotExecutionAllowed()) {
+    if (!this.exchange.spotExecutionAllowed()) {
       await this.audit.log('warn', 'spot_execution_blocked', {
-        message: 'Нет BINANCE_API_KEY / BINANCE_API_SECRET.',
+        message: 'Нет BYBIT_API_KEY / BYBIT_API_SECRET.',
       });
-      return {
-        ok: true,
-        executionMode,
-        orderCreated: false,
-        order: null,
-        isTestnet,
-      };
+      return emptyResult(executionMode, 'no_api_keys');
     }
 
-    const tick = await this.binanceSpot.getTickerPrice(symbol);
+    const tick = await this.exchange.getTickerPrice(symbol);
     if (!tick.ok) {
       await this.audit.log('warn', 'tick_skip', {
         reason: 'ticker_failed',
         error: tick.error,
         symbol,
       });
-      return {
-        ok: true,
-        executionMode,
-        orderCreated: false,
-        order: null,
-        isTestnet,
-      };
+      return emptyResult(executionMode, 'ticker_failed');
     }
     const markPrice = tick.price;
 
-    const symFil = await this.binanceSpot.getLotSizeFilter(symbol);
+    const symFil = await this.exchange.getInstrumentInfo(symbol);
     if (!symFil.ok) {
       await this.audit.log('warn', 'tick_skip', {
         reason: 'lot_filter_failed',
         error: symFil.error,
         symbol,
       });
-      return {
-        ok: true,
-        executionMode,
-        orderCreated: false,
-        order: null,
-        isTestnet,
-      };
+      return emptyResult(executionMode, 'lot_filter_failed');
     }
     const { baseAsset, quoteAsset } = symFil;
 
@@ -196,8 +168,6 @@ export class SimulationService {
     if (tracked > 0) {
       return this.manageOpenPosition({
         symbol,
-        spotBaseUrl,
-        isTestnet,
         executionMode,
         markPrice,
         peakMark,
@@ -219,8 +189,6 @@ export class SimulationService {
 
     return this.tryOpenPosition({
       symbol,
-      spotBaseUrl,
-      isTestnet,
       executionMode,
       markPrice,
       baseAsset,
@@ -231,10 +199,21 @@ export class SimulationService {
     });
   }
 
+  async resolveActiveSymbol(): Promise<string> {
+    const st = await this.drizzle.db
+      .select({ activeSymbol: botState.activeSymbol })
+      .from(botState)
+      .where(eq(botState.id, BOT_STATE_ID))
+      .limit(1)
+      .then((r) => r[0] ?? null);
+    const fromState = st?.activeSymbol?.trim();
+    if (fromState) return fromState.toUpperCase();
+    const fromEnv = this.config.get<string>('binance.spotSymbol')?.trim();
+    return (fromEnv || 'BTCUSDT').toUpperCase();
+  }
+
   private async manageOpenPosition(p: {
     symbol: string;
-    spotBaseUrl: string;
-    isTestnet: boolean;
     executionMode: string | undefined;
     markPrice: number;
     peakMark: number;
@@ -254,8 +233,6 @@ export class SimulationService {
   }): Promise<SimulationTickResult> {
     const {
       symbol,
-      spotBaseUrl,
-      isTestnet,
       executionMode,
       markPrice,
       peakMark,
@@ -290,7 +267,6 @@ export class SimulationService {
       tp2Price > 0 && avgEntry > 0
         ? ((tp2Price - avgEntry) / avgEntry) * 100
         : 0;
-    // Legacy: позиция, открытая до миграции (нет tp1/tp2) — полагаемся на единый tpPrice.
     const legacyTpPctCfg =
       tp1PctCfg === 0 && tp2PctCfg === 0 && tpPrice > 0 && avgEntry > 0
         ? ((tpPrice - avgEntry) / avgEntry) * 100
@@ -365,7 +341,7 @@ export class SimulationService {
         this.config.get<number>('binance.roundtripBalanceDivergenceMaxPct') ??
         0;
       if (divMaxPct > 0) {
-        const bal = await this.binanceSpot.getAccountBalances();
+        const bal = await this.exchange.getBalances();
         if (bal.ok) {
           const row = bal.balances.find((b) => b.asset === baseAsset);
           const freeB = row != null ? parseFloat(row.free) : 0;
@@ -390,10 +366,8 @@ export class SimulationService {
 
       const activationMult =
         this.config.get<number>('strategy.atrTrailActivationMult') ?? 0.7;
-      // Базовая дистанция риска — зафиксирована при входе; иначе fallback на текущую SL-разницу.
       const baseRiskDist =
         initialStopDist > 0 ? initialStopDist : Math.max(0, avgEntry - slPrice);
-      // После TP1 трейл ужимается, чтобы фиксировать прибыль на остатке.
       const trailDist = tp1Done ? baseRiskDist * 0.6 : baseRiskDist;
       const activationAbs = baseRiskDist * activationMult;
       const profitAbs = markPrice - avgEntry;
@@ -428,28 +402,16 @@ export class SimulationService {
         peakMark,
         tp1Done: tp1Done ? 1 : 0,
       });
-      return {
-        ok: true,
-        executionMode,
-        orderCreated: false,
-        order: null,
-        isTestnet,
-      };
+      return emptyResult(executionMode);
     }
 
-    const bal = await this.binanceSpot.getAccountBalances();
+    const bal = await this.exchange.getBalances();
     if (!bal.ok) {
       await this.audit.log('warn', 'tick_skip', {
         reason: 'balance_failed',
         error: bal.error,
       });
-      return {
-        ok: true,
-        executionMode,
-        orderCreated: false,
-        order: null,
-        isTestnet,
-      };
+      return emptyResult(executionMode);
     }
     const row = bal.balances.find((b) => b.asset === baseAsset);
     const freeBase = row != null ? parseFloat(row.free) : 0;
@@ -467,7 +429,6 @@ export class SimulationService {
       minNotionalQuote,
     });
 
-    // Половина < minNotional → закрываем позицию целиком как обычный TP.
     if (
       isPartial &&
       sellCheck.quantity <= 0 &&
@@ -518,16 +479,10 @@ export class SimulationService {
           symbol,
         });
       }
-      return {
-        ok: true,
-        executionMode,
-        orderCreated: false,
-        order: null,
-        isTestnet,
-      };
+      return emptyResult(executionMode);
     }
 
-    const placed = await this.binanceSpot.placeMarketOrder({
+    const placed = await this.exchange.placeMarketOrder({
       symbol,
       side: 'SELL',
       quantity,
@@ -537,10 +492,8 @@ export class SimulationService {
       return this.recordFailedOrder({
         side: 'SELL',
         symbol,
-        spotBaseUrl,
         baseAsset,
         quoteAsset,
-        isTestnet,
         executionMode,
         error: placed.error,
         code: placed.code,
@@ -560,7 +513,6 @@ export class SimulationService {
     });
 
     const partialKept = isPartial && after.trackedBtc > 0;
-    // После TP1: SL переезжает в безубыток + покрытие комиссий круга.
     const newSlPrice = partialKept
       ? avgEntry * (1 + (2 * feePct) / 100)
       : after.trackedBtc > 0
@@ -596,9 +548,10 @@ export class SimulationService {
       recordSellCooldown: after.trackedBtc <= 1e-12,
     });
 
+    await this.bank.applyPnlQuote(realizedEst);
+
     const payload: SpotLivePayload = {
       spot: {
-        baseUrl: spotBaseUrl,
         symbol,
         side: 'SELL',
         quantity,
@@ -624,7 +577,7 @@ export class SimulationService {
     const key = `spot-SELL-${this.hashKey(symbol, markPrice)}`;
     const { record, created } = await this.orders.createIdempotent({
       idempotencyKey: key,
-      provider: 'binance_spot',
+      provider: SPOT_PROVIDER,
       side: 'SPOT_SELL_MARKET',
       status: 'EXECUTED',
       payload: payload as Record<string, unknown>,
@@ -644,14 +597,11 @@ export class SimulationService {
       executionMode,
       orderCreated: created,
       order: record,
-      isTestnet,
     };
   }
 
   private async tryOpenPosition(p: {
     symbol: string;
-    spotBaseUrl: string;
-    isTestnet: boolean;
     executionMode: string | undefined;
     markPrice: number;
     baseAsset: string;
@@ -662,8 +612,6 @@ export class SimulationService {
   }): Promise<SimulationTickResult> {
     const {
       symbol,
-      spotBaseUrl,
-      isTestnet,
       executionMode,
       baseAsset,
       quoteAsset,
@@ -683,13 +631,7 @@ export class SimulationService {
           cooldownMs,
           symbol,
         });
-        return {
-          ok: true,
-          executionMode,
-          orderCreated: false,
-          order: null,
-          isTestnet,
-        };
+        return emptyResult(executionMode, 'cooldown_after_sell');
       }
     }
 
@@ -700,13 +642,7 @@ export class SimulationService {
         diagnostics: regime.diagnostics,
         symbol,
       });
-      return {
-        ok: true,
-        executionMode,
-        orderCreated: false,
-        order: null,
-        isTestnet,
-      };
+      return emptyResult(executionMode, `regime_${regime.reason}`);
     }
 
     const aiDecision = await this.ai.confirmEntry({
@@ -743,28 +679,16 @@ export class SimulationService {
         reason: aiDecision.reason,
         symbol,
       });
-      return {
-        ok: true,
-        executionMode,
-        orderCreated: false,
-        order: null,
-        isTestnet,
-      };
+      return emptyResult(executionMode, 'ai_skip');
     }
 
-    const bal = await this.binanceSpot.getAccountBalances();
+    const bal = await this.exchange.getBalances();
     if (!bal.ok) {
       await this.audit.log('warn', 'tick_skip', {
         reason: 'balance_failed',
         error: bal.error,
       });
-      return {
-        ok: true,
-        executionMode,
-        orderCreated: false,
-        order: null,
-        isTestnet,
-      };
+      return emptyResult(executionMode, 'balance_failed');
     }
     const qRow = bal.balances.find((b) => b.asset === quoteAsset);
     const bRow = bal.balances.find((b) => b.asset === baseAsset);
@@ -779,7 +703,9 @@ export class SimulationService {
       equityUsdt: equity,
       slPercent: regime.slPercent,
     });
-    const maxQuote = this.config.get<number>('binance.spotMaxQuoteUsdt') ?? 20;
+    const bankCap = await this.bank.getPositionCapQuote();
+    const envCap = this.config.get<number>('binance.spotMaxQuoteUsdt') ?? 20;
+    const maxQuote = bankCap > 0 ? bankCap : envCap;
     const maxPosQuote =
       this.config.get<number>('binance.roundtripMaxPositionUsdt') ?? 0;
 
@@ -788,10 +714,9 @@ export class SimulationService {
       quoteOrderQty = maxPosQuote;
     }
 
-    // Защита от низкой ликвидности: не заходим крупнее 5% от среднего 1h объёма в quote.
-    const tick24 = await this.binanceSpot.getTicker24hr(symbol);
+    const tick24: Ticker24hResult = await this.exchange.getTicker24h(symbol);
     if (tick24.ok) {
-      const quoteVol24h = tick24.volume * tick24.lastPrice;
+      const quoteVol24h = tick24.quoteVolume;
       const quoteVol1hAvg = quoteVol24h / 24;
       const liquidityCap = quoteVol1hAvg * 0.05;
       if (liquidityCap > 0 && quoteOrderQty > liquidityCap) {
@@ -801,13 +726,7 @@ export class SimulationService {
           liquidityCap1hPercent5: liquidityCap,
           symbol,
         });
-        return {
-          ok: true,
-          executionMode,
-          orderCreated: false,
-          order: null,
-          isTestnet,
-        };
+        return emptyResult(executionMode, 'low_liquidity');
       }
     }
 
@@ -824,13 +743,7 @@ export class SimulationService {
         slPercent: regime.slPercent,
         symbol,
       });
-      return {
-        ok: true,
-        executionMode,
-        orderCreated: false,
-        order: null,
-        isTestnet,
-      };
+      return emptyResult(executionMode, 'notional_below_min');
     }
     if (freeQuote < quoteOrderQty) {
       await this.audit.log('warn', 'tick_skip', {
@@ -839,16 +752,10 @@ export class SimulationService {
         need: quoteOrderQty,
         symbol,
       });
-      return {
-        ok: true,
-        executionMode,
-        orderCreated: false,
-        order: null,
-        isTestnet,
-      };
+      return emptyResult(executionMode, 'insufficient_quote');
     }
 
-    const placed = await this.binanceSpot.placeMarketOrder({
+    const placed = await this.exchange.placeMarketOrder({
       symbol,
       side: 'BUY',
       quoteOrderQty,
@@ -857,10 +764,8 @@ export class SimulationService {
       return this.recordFailedOrder({
         side: 'BUY',
         symbol,
-        spotBaseUrl,
         baseAsset,
         quoteAsset,
-        isTestnet,
         executionMode,
         error: placed.error,
         code: placed.code,
@@ -887,7 +792,6 @@ export class SimulationService {
       avgEntry: entry,
       peakMark: entry,
       trailStop: 0,
-      // legacy tpPrice заполняем дальней целью — для отображения и AuditLog.
       tpPrice: tp2Price,
       slPrice,
       tp1Price,
@@ -899,7 +803,6 @@ export class SimulationService {
 
     const payload: SpotLivePayload = {
       spot: {
-        baseUrl: spotBaseUrl,
         symbol,
         side: 'BUY',
         quoteOrderQty,
@@ -929,7 +832,7 @@ export class SimulationService {
     const key = `spot-BUY-${this.hashKey(symbol, regime.markPrice)}`;
     const { record, created } = await this.orders.createIdempotent({
       idempotencyKey: key,
-      provider: 'binance_spot',
+      provider: SPOT_PROVIDER,
       side: 'SPOT_BUY_MARKET',
       status: 'EXECUTED',
       payload: payload as Record<string, unknown>,
@@ -949,17 +852,14 @@ export class SimulationService {
       executionMode,
       orderCreated: created,
       order: record,
-      isTestnet,
     };
   }
 
   private async recordFailedOrder(args: {
     side: 'BUY' | 'SELL';
     symbol: string;
-    spotBaseUrl: string;
     baseAsset: string;
     quoteAsset: string;
-    isTestnet: boolean;
     executionMode: string | undefined;
     error: string;
     code: number | undefined;
@@ -968,10 +868,8 @@ export class SimulationService {
     const {
       side,
       symbol,
-      spotBaseUrl,
       baseAsset,
       quoteAsset,
-      isTestnet,
       executionMode,
       error,
       code,
@@ -980,7 +878,6 @@ export class SimulationService {
 
     const payload: SpotLivePayload = {
       spot: {
-        baseUrl: spotBaseUrl,
         symbol,
         side,
         baseAsset,
@@ -1001,7 +898,7 @@ export class SimulationService {
       .values({
         id: randomUUID(),
         idempotencyKey: failId,
-        provider: 'binance_spot',
+        provider: SPOT_PROVIDER,
         side: `SPOT_${side}_MARKET`,
         status: 'FAILED',
         payload: payload as Record<string, unknown>,
@@ -1015,7 +912,6 @@ export class SimulationService {
       executionMode,
       orderCreated: true,
       order: failed,
-      isTestnet,
     };
   }
 
@@ -1074,7 +970,7 @@ export class SimulationService {
       .from(orderIntent)
       .where(
         and(
-          eq(orderIntent.provider, 'binance_spot'),
+          inArray(orderIntent.provider, SPOT_PROVIDERS_ANY),
           eq(orderIntent.status, 'EXECUTED'),
         ),
       );
@@ -1101,29 +997,20 @@ export class SimulationService {
     return { buyCount, sellCount, buyUsdt, sellUsdt, profitFromSellsUsdt };
   }
 
-  /**
-   * Компактный отчёт /stats: баланс, прибыль, рынок, позиция, статистика.
-   * Все суммы идут с процентом изменения.
-   */
   async buildTelegramTradingReport(): Promise<string> {
-    const symbol = this.config.get<string>('binance.spotSymbol') ?? 'SOLUSDT';
-    const spotBaseUrl =
-      this.config.get<string>('binance.spotBaseUrl') ??
-      'https://api.binance.com';
-    const isTestnet = spotBaseUrl.includes('testnet');
-    const hasKeys = this.binanceSpot.spotExecutionAllowed();
+    const symbol = await this.resolveActiveSymbol();
+    const hasKeys = this.exchange.spotExecutionAllowed();
 
-    const pairFil = await this.binanceSpot.getLotSizeFilter(symbol);
+    const pairFil = await this.exchange.getInstrumentInfo(symbol);
     const baseAsset = pairFil.ok
       ? pairFil.baseAsset
-      : symbol.replace(/USDT$|BUSD$|FDUSD$/, '') || 'SOL';
+      : symbol.replace(/USDT$|USDC$|BTC$/, '') || 'BTC';
     const quoteAsset = pairFil.ok ? pairFil.quoteAsset : 'USDT';
 
-    const tick24: SpotTicker24hrResult =
-      await this.binanceSpot.getTicker24hr(symbol);
+    const tick24: Ticker24hResult = await this.exchange.getTicker24h(symbol);
     const mark = tick24.ok ? tick24.lastPrice : NaN;
 
-    const bal = hasKeys ? await this.binanceSpot.getAccountBalances() : null;
+    const bal = hasKeys ? await this.exchange.getBalances() : null;
     const st = await this.drizzle.db
       .select()
       .from(botState)
@@ -1164,7 +1051,6 @@ export class SimulationService {
     const profitMonth = this.profitForPeriod(spotAsc, monthAgo);
 
     const out: string[] = [];
-    if (isTestnet) out.push('⚠️ TESTNET');
 
     if (!hasKeys) {
       out.push('💲 Баланс: нет ключей API');
@@ -1182,9 +1068,9 @@ export class SimulationService {
       const baseVal = Number.isFinite(mark) ? bTot * mark : 0;
       const equity = qTot + baseVal;
       out.push(
-        `💲 ${quoteAsset}: ${fmtMoney(qTot)} · ${baseAsset}: ${fmtQty(bTot)} (~${fmtMoney(baseVal)}$)`,
+        `💲 ${quoteAsset}: ${fmtMoney(qTot)} · ${baseAsset}: ${fmtQty(bTot)} (~${fmtMoney(baseVal)} ${quoteAsset})`,
       );
-      out.push(`💼 Портфель: ${fmtMoney(equity)}$`);
+      out.push(`💼 Портфель: ${fmtMoney(equity)} ${quoteAsset}`);
     }
 
     out.push('');
@@ -1249,11 +1135,11 @@ export class SimulationService {
   }
 
   async buildTelegramTradingHistoryReport(): Promise<string> {
-    const symbol = this.config.get<string>('binance.spotSymbol') ?? 'SOLUSDT';
-    const pairFil = await this.binanceSpot.getLotSizeFilter(symbol);
+    const symbol = await this.resolveActiveSymbol();
+    const pairFil = await this.exchange.getInstrumentInfo(symbol);
     const baseAsset = pairFil.ok
       ? pairFil.baseAsset
-      : symbol.replace(/USDT$|BUSD$|FDUSD$/, '') || 'SOL';
+      : symbol.replace(/USDT$|USDC$|BTC$/, '') || 'BTC';
 
     const spotAsc = await this.loadSpotExecutedAsc();
     const recent = await this.drizzle.db
@@ -1285,7 +1171,7 @@ export class SimulationService {
       .from(orderIntent)
       .where(
         and(
-          eq(orderIntent.provider, 'binance_spot'),
+          inArray(orderIntent.provider, SPOT_PROVIDERS_ANY),
           eq(orderIntent.status, 'EXECUTED'),
         ),
       )
@@ -1383,7 +1269,9 @@ export class SimulationService {
     const idxMap = new Map(spotAsc.map((r, i) => [r.id, i]));
     const rows: TelegramStatsHistoryRow[] = [];
     for (const r of recent) {
-      if (r.provider === 'binance_spot' && r.status === 'EXECUTED') {
+      const isSpot =
+        SPOT_PROVIDERS_ANY.includes(r.provider) && r.status === 'EXECUTED';
+      if (isSpot) {
         const p = r.payload as SpotLivePayload | null;
         const ex = p?.exchangeResponse;
         const { baseQty, quoteQty } = parseSpotExchangeFill(ex);
@@ -1455,6 +1343,19 @@ export class SimulationService {
   }
 }
 
+function emptyResult(
+  executionMode: string | undefined,
+  skipReason?: string,
+): SimulationTickResult {
+  return {
+    ok: true,
+    executionMode,
+    orderCreated: false,
+    order: null,
+    skipReason,
+  };
+}
+
 function parseFill(data: Record<string, unknown>): {
   executedQty: number;
   cumQuote: number;
@@ -1496,6 +1397,5 @@ function fmtSignedPct(abs: number, pct: number): string {
   return `${absStr} (${sign}${pct.toFixed(2)}%)`;
 }
 
-// Экспорт утилит формата для других модулей
 export { fmtMoney, fmtQty, fmtSignedPct };
 export type { TelegramStatsHistoryRow };

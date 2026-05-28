@@ -1,178 +1,280 @@
-# Trader — Spot-бот на Binance (ATR + GigaChat)
+# Trader — NestJS-бот для спот-торговли на Bybit с AI-фильтром и RUB-учётом
 
-Node.js + NestJS + TypeScript. Торгует **Spot SOL/USDT** по стратегии «**откат в тренде**»
-(pullback-to-trend) со скоринговой моделью входа, ATR-нормализованными SL/TP, частичной
-фиксацией прибыли (TP1 50% + TP2 остаток с трейлингом) и AI-проверкой через GigaChat-2.
-Постгрес для учёта, опциональный Redis для антиспама Telegram.
+Бот торгует USDT-парами на **Bybit Spot**, использует **GigaChat** для подтверждения
+входов и подбора активной пары, ведёт «банк» в рублях через **oracle USDT→RUB**
+(Bybit P2P → CBR → static), а **Binance** оставлен только как fallback-источник свечей.
 
-> При заданных `BINANCE_API_KEY` / `BINANCE_API_SECRET` бот шлёт **реальные** MARKET-ордера.
-> На [testnet.binance.vision](https://testnet.binance.vision) — безопасное окружение без реальных средств.
-> В сообщениях testnet-сделки помечены тегом `⚠️ TESTNET`.
-
----
-
-## Стратегия
-
-1. **Контекст по 4h** — [src/strategy/regime.service.ts](src/strategy/regime.service.ts):
-   жёсткое вето на даунтренд. Лонг разрешён только когда `close 4h > EMA50(4h)` И
-   `EMA50(4h)` не падает (наклон ≥ 0). Иначе — `tick_skip_regime: downtrend_4h`.
-2. **Триггер по 1h — откат к EMA20**. В рамках 4h-аптренда ищем завершённый откат:
-   цена касалась зоны EMA20(1h), RSI(14) в районе 38–52 и разворачивается вверх,
-   либо последняя 1h-свеча бычья и close вернулся выше EMA20.
-3. **Скоринг 0–100** вместо «всё или ничего». Факторы (с весами): согласование 4h
-   (`EMA20 > EMA50`), крутизна наклона `EMA50(4h)`, ADX(1h), качество отката,
-   разворот RSI, объём, `mark > EMA200(1h)`, запас до swing low 4h. Вход требует
-   `score ≥ STRATEGY_MIN_SCORE`. Все веса видны в `AuditLog.scoreBreakdown`.
-4. **ATR-уровни + частичная фиксация**. SL = `entry − ATR_SL_MULT × ATR`. Две цели:
-   `TP1 = entry + ATR_TP1_MULT × ATR` (продаём `TP1_SELL_FRACTION` позиции, SL
-   переезжает в безубыток) и `TP2 = entry + ATR_TP2_MULT × ATR` (закрытие остатка).
-   Эффективный TP не ниже `2 × SPOT_TAKER_FEE_PERCENT + MIN_NET_TP_PERCENT` —
-   чистая прибыль после комиссий гарантированно положительна.
-5. **Трейлинг** — после профита `ATR_TRAIL_ACTIVATION_MULT × ATR` трейл подтягивается.
-   До TP1 дистанция = начальный SL; после TP1 ужимается до `0.6 × initialSlDist`,
-   чтобы фиксировать прибыль раннера.
-6. **Сайзинг по риску** — `notional ≈ (equity × RISK_PER_TRADE_PERCENT%) / SL%`,
-   ограничен `MAX_NOTIONAL_USDT` и `BINANCE_SPOT_MAX_QUOTE_USDT`. Если ATR-стоп
-   шире `MAX_SL_PERCENT` — skip `wide_stop`.
-7. **AI-подтверждение (GigaChat-2)** — если `GIGA_ENABLED=true` и `GIGA_AUTH` задан,
-   после зелёной техничке запрос к Сбер-GigaChat с структурированным промптом
-   и чеклистом риск-флагов (падающий нож, истощение тренда, контртренд 4h,
-   перекупленность, слабая структура). Ответ `SKIP` или
-   `confidence < GIGA_MIN_CONFIDENCE` — вход пропускается. Сбой/таймаут/квота → **fail-open**.
-
-### Защиты
-- Дневной стоп `DAILY_MAX_LOSS_USDT`.
-- Пауза на `LOSS_STREAK_COOLDOWN_MS` после `MAX_CONSECUTIVE_LOSS_SELLS` убытков подряд.
-- Аварийный выход `BINANCE_SPOT_ROUNDTRIP_EMERGENCY_DRAWDOWN_PERCENT` от пика.
-- Расписание `TRADING_WINDOW_UTC` / `TRADING_DAYS_UTC`.
-- Circuit breaker по эквити vs `STATS_EQUITY_BASELINE_USDT`.
-- Liquidity guard: не заходим крупнее 5% от среднего 1h объёма.
-- `inFlight` guard: тик не перекрывается сам с собой.
+При застое на текущей паре (N подряд tick-skip) бот автоматически вызывает сканер
+ликвидных пар + AI-промпт `pickTradablePair`, и переключает `BotState.activeSymbol`
+на новую — без открытой позиции и не чаще чем раз в `AUTO_SWITCH_COOLDOWN_MS`.
 
 ---
 
-## Запуск
+## Возможности
+
+- **Bybit V5 Spot** — market-ордера, баланс, инструменты, тикеры, kline.
+- **Fallback свечей**: при таймауте/5xx Bybit — Binance public API.
+- **Стратегия «откат в восходящем тренде»**: EMA20/50/200 (1h), 4h-тренд, ATR-стоп, TP1/TP2 + trailing.
+- **GigaChat AI**: фильтр входов (BUY/SKIP) + отдельный промпт выбора пары при застое.
+- **Банк в рублях**: хранится в БД, инициализация командой `/bank set <сумма>`.
+- **Auto-switch пар**: при `consecutiveSkipsCount ≥ AUTO_SWITCH_SKIP_THRESHOLD`
+  без открытой позиции и при истёкшем cooldown — сканер + AI выбирают новую.
+- **Self-test**: команда `/selftest` проверяет Postgres, Redis, Bybit pub+priv,
+  Binance fallback, GigaChat, Oracle, банк.
+- **Telegram-меню**: 📊 Статистика · 📜 История · 💰 Банк · 📈 Рынок ·
+  🔁 Подобрать пару · ❤️ Self-test · 📦 Выгрузка JSON · ▶️/⏹ Автоторговля.
+
+---
+
+## Архитектура
+
+```
+┌─────────────────┐    ┌─────────────────┐    ┌─────────────────┐
+│  Telegram       │───▶│  AutoTradeSvc   │───▶│ SimulationSvc   │
+│  (grammy)       │    │  tick 3 мин     │    │ runPairSim()    │
+└─────────────────┘    └────────┬────────┘    └────────┬────────┘
+                                │                      │
+                                ▼                      ▼
+                       ┌─────────────────┐    ┌─────────────────┐
+                       │ PairScanner +   │    │ RegimeSvc + AI  │
+                       │ GigaChat.pick   │    │ confirmEntry    │
+                       └────────┬────────┘    └────────┬────────┘
+                                │                      │
+                                ▼                      ▼
+                       ┌──────────────────────────────────────┐
+                       │  ExchangeAdapter (Bybit Spot V5)     │
+                       │  + MarketDataAggregator (fallback)   │
+                       └──────────┬───────────────────────────┘
+                                  │
+                       ┌──────────┴──────────┐
+                       ▼                     ▼
+                  Bybit V5             Binance public
+                  (trading +           (только свечи,
+                   market data)        fallback)
+                       │
+                       ▼
+              ┌─────────────────┐    ┌─────────────────┐
+              │ BankService     │◀───│ UsdtRubOracle   │
+              │ (RUB в БД)      │    │ Bybit P2P → CBR │
+              └─────────────────┘    └─────────────────┘
+```
+
+---
+
+## Быстрый старт
 
 ```bash
-cp .env.example .env   # заполните секреты
-docker compose up -d postgres redis
+# 1. Создать .env
+cp .env.example .env
+# Заполнить: DATABASE_URL, TELEGRAM_BOT_TOKEN, ADMIN_TELEGRAM_IDS,
+#            BYBIT_API_KEY/SECRET, GIGA_AUTH (опционально).
+
+# 2. Поднять Postgres+Redis+бот в Docker
+make up
+
+# 3. Применить миграции БД
+make migrate
+
+# 4. В Telegram:
+/start
+/bank set 10000     # начальный банк 10 000 ₽
+/selftest           # проверить все компоненты
+/autotrade on       # включить торговлю
+```
+
+### Полная переинициализация
+
+```bash
+make wipe           # удаляет всё (тома, БД, Redis)
+make up
+make migrate
+```
+
+---
+
+## Настройка ключей
+
+### Bybit (обязательно для торговли)
+
+1. https://www.bybit.com/app/user/api-management
+2. Создать API key с правами: **Read** + **Spot Trade**.
+3. Прописать `BYBIT_API_KEY` и `BYBIT_API_SECRET` в `.env`.
+
+Без ключей бот работает в read-only режиме (только свечи, без ордеров).
+
+### GigaChat (рекомендуется, без AI бот тоже работает)
+
+1. https://developers.sber.ru/portal/products/gigachat-api
+2. Получить `Authorization key` (Base64 `client_id:client_secret`).
+3. Прописать в `.env`:
+   ```
+   GIGA_ENABLED=true
+   GIGA_AUTH=<base64>
+   GIGA_SCOPE=GIGACHAT_API_PERS
+   ```
+4. При проблемах с сертификатом Сбера — `GIGA_INSECURE_TLS=true`
+   или указать путь к Сбер-CA через `GIGA_CA_PATH`.
+
+При отказе AI бот работает по принципу **fail-open**: пропускает AI-фильтр и
+переключение пары, но техническую стратегию выполняет.
+
+### Telegram
+
+1. Создать бота через `@BotFather`, получить токен.
+2. Узнать свой `telegramId` (например, через `@userinfobot`).
+3. В `.env`:
+   ```
+   TELEGRAM_BOT_TOKEN=...
+   ADMIN_TELEGRAM_IDS=123456789
+   TELEGRAM_ALERT_CHAT_ID=123456789
+   ```
+
+---
+
+## Команды и кнопки
+
+| Команда          | Кнопка            | Что делает                                        |
+| ---------------- | ----------------- | ------------------------------------------------- |
+| `/start`         | —                 | Меню + проверка инициализации банка               |
+| `/stats`         | 📊 Статистика     | Сделки сегодня, PnL, банк, эквити                 |
+| `/history`       | 📜 История        | Последние сделки                                  |
+| `/market`        | 📈 Рынок          | Свечи 24h / 7d / 30d по активной паре             |
+| `/bank`          | 💰 Банк           | Показать снапшот банка в RUB и курс USDT→RUB      |
+| `/bank set N`    | —                 | Установить начальный банк в рублях (только админ) |
+| `/bank reset`    | —                 | Сбросить банк (только админ)                      |
+| `/scan`          | 🔁 Подобрать пару | Запустить сканер + AI-выбор пары вручную          |
+| `/selftest`      | ❤️ Self-test      | Проверить все компоненты системы                  |
+| `/autotrade on`  | ▶️ Включить       | Включить автоторговлю                             |
+| `/autotrade off` | ⏹ Выключить       | Выключить автоторговлю                            |
+
+---
+
+## Установка банка
+
+Бот **не** хранит банк в `.env`. При старте `/start` подскажет:
+
+> «Банк не инициализирован. Введите: `/bank set 10000`»
+
+После этого:
+
+- `BANK_POSITION_CAP_PCT=25` — на одну позицию выделяется не более 25 % от банка.
+- PnL после каждого закрытия позиции пересчитывается в рубли через oracle и
+  обновляет `BotState.bankCurrentRub`.
+- `DAILY_MAX_LOSS_RUB=500` — дневной стоп по убытку в рублях через oracle.
+
+Вывод/ввод рублей — **руками вне бота**. RUB — учётная валюта.
+
+---
+
+## Self-test и диагностика
+
+`/selftest` — последовательная проверка (с таймаутом 10 с на пункт):
+
+| Компонент        | Что проверяет                          |
+| ---------------- | -------------------------------------- |
+| Postgres         | `SELECT 1`                             |
+| Redis            | `PING` (если URL задан)                |
+| Bybit (public)   | `getTicker24h(BTCUSDT)`                |
+| Bybit (private)  | `getBalances()` — нужны ключи          |
+| Binance fallback | свечи BTCUSDT 1h                       |
+| GigaChat         | `ping` (мини-запрос)                   |
+| Oracle USDT→RUB  | курс + источник (bybit_p2p/cbr/static) |
+| Банк / конфиг    | инициализация банка в БД               |
+
+Итог: `✅ Всё ок` / `⚠️ С деградацией` / `❌ Есть отказы`.
+
+---
+
+## Авто-переключение пар
+
+При застое (`tick_skip_regime`, `tick_skip_ai`, низкая ликвидность и т. п.)
+счётчик `BotState.consecutiveSkipsCount` инкрементируется. Когда он достигает
+`AUTO_SWITCH_SKIP_THRESHOLD` (по умолчанию 8 ≈ 24 мин при тике 3 мин):
+
+1. **Guard «открытая позиция»**: если `spotTrackedBtc > 0` — переключение
+   **не происходит** (`pair_switch_blocked_open_position`).
+2. **Guard «cooldown»**: если с момента последнего переключения прошло меньше
+   `AUTO_SWITCH_COOLDOWN_MS` (30 мин) — ждём.
+3. `PairScannerService.scanCandidates()`:
+   - топ-50 USDT-пар по обороту 24h;
+   - исключение `PAIR_SCANNER_BLACKLIST` (стейблы) + активной;
+   - метрики 1h+4h (ATR%, ADX, RSI);
+   - фильтр `ATR% ∈ [0.4, 5]`, `ADX(1h) ≥ 18`, `|chg24h| ≤ 15 %`;
+   - score = `0.4 × ADX + 0.3 × ATR + 0.3 × объём`, top-K=8.
+4. `GigaChat.pickTradablePair(candidates)` — отдельный промпт, возвращает
+   `{action: SELECT|SKIP, symbol, confidence, reason}`.
+5. Если `action=SELECT` и `confidence ≥ AI_PAIR_MIN_CONFIDENCE` (55):
+   - `BotState.activeSymbol` → новая пара;
+   - запись в `PairSwitchLog`;
+   - audit `pair_switched`;
+   - сброс `consecutiveSkipsCount`;
+   - уведомление в Telegram.
+
+---
+
+## Краевые случаи и ограничения
+
+| Случай                                           | Поведение                                                |
+| ------------------------------------------------ | -------------------------------------------------------- |
+| Открытая позиция при триггере switch             | Не переключаем, ждём естественного выхода (TP/SL/trail)  |
+| Oracle полностью лёг (только static fallback)    | При `ORACLE_BLOCK_ON_STATIC=true` — пропуск тика + audit |
+| AI вернул SKIP/низкий confidence на сканировании | Аудит `pair_switch_skipped`, ждём следующий цикл         |
+| Активный символ исчез с Bybit                    | `getInstrumentInfo` падает → skip → авто-switch          |
+| Bybit недоступен                                 | Свечи берутся из Binance fallback; ордера не отправятся  |
+| Binance fallback недоступен                      | Свечи отказывают, RegimeService возвращает no-data       |
+| GigaChat недоступен                              | Fail-open: техничка работает, AI-фильтр пропускается     |
+| Partial fill SELL                                | Учтён в `applySellFill`, остаток позиции отслеживается   |
+
+**RUB — учётная валюта.** Ввод/вывод реальных рублей делается вне бота
+(P2P, банк, обменник). Бот лишь конвертирует USDT-PnL в рубли через oracle
+для отображения и расчёта лимитов.
+
+---
+
+## Очистка данных
+
+```bash
+make clean-data    # TRUNCATE всех таблиц + Redis FLUSHALL
+make wipe          # destroy + clean-data + docker volume prune
+```
+
+---
+
+## Разработка
+
+```bash
 npm install
-npm run start:prod
+npm run lint
+npm test
+npm run build
+
+# Локальная БД без Docker
+DATABASE_URL=postgresql://localhost:5432/trader npm run start:dev
+
+# Сгенерировать миграцию из изменения schema.ts
+make migrate-dev name=my_migration
 ```
 
-Или всё в Docker:
+### Структура
 
-```bash
-docker compose up -d --build
 ```
-
----
-
-## Основные переменные (.env)
-
-| Переменная | По умолчанию | Описание |
-|---|---|---|
-| `BINANCE_SPOT_BASE_URL` | `https://api.binance.com` | Testnet: `https://testnet.binance.vision` |
-| `BINANCE_SPOT_SYMBOL` | `SOLUSDT` | Пара Spot |
-| `BINANCE_SPOT_MAX_QUOTE_USDT` | `20` | Потолок notional на один BUY |
-| `MAX_NOTIONAL_USDT` | `20` | Верхний лимит (сайзинг по риску может быть меньше). При большом эквити поднимите для реальной активации сайзинга. |
-| `RISK_PER_TRADE_PERCENT` | `1.5` | % эквити на риск в одной сделке (активный режим) |
-| `SPOT_TAKER_FEE_PERCENT` | `0.1` | Комиссия Binance Spot на одну сторону |
-| `MIN_NET_TP_PERCENT` | `0.3` | Минимальная чистая прибыль TP сверх 2×комиссии |
-| `STRATEGY_MIN_SCORE` | `55` | Минимальный скор для входа (0..~100) |
-| `ATR_PERIOD` | `14` | Период ATR |
-| `ATR_SL_MULT` | `1.0` | Множитель SL от ATR |
-| `ATR_TP1_MULT` / `ATR_TP2_MULT` | `1.0` / `2.5` | Ближняя/дальняя цели от ATR |
-| `TP1_SELL_FRACTION` | `0.5` | Доля позиции, закрываемая на TP1 |
-| `ATR_TRAIL_ACTIVATION_MULT` | `0.7` | Активация трейлинга в долях ATR |
-| `MAX_SL_PERCENT` | `3.0` | Потолок ширины ATR-стопа (%); шире = skip |
-| `ADX_MIN` | `14` | Нижний floor ADX (только sanity-check; реальный отбор — скоринг) |
-| `EMA_FAST` / `EMA_SLOW` / `EMA_LONG` | `20`/`50`/`200` | Периоды EMA (1h) |
-| `EMA50_4H_SLOPE_LOOKBACK` | `6` | Свечей 4h для оценки наклона EMA50(4h) |
-| `PULLBACK_EMA_BUFFER_PCT` | `0.25` | Буфер «зоны касания» EMA20(1h) при определении отката |
-| `RSI_ENTRY_MIN` / `RSI_ENTRY_MAX` | `40` / `65` | Границы зон скоринга RSI |
-| `SWING_LOOKBACK_4H` | `12` | Свечей 4h для swing low |
-| `GIGA_ENABLED` | `true` | Включает AI-фильтр GigaChat |
-| `GIGA_AUTH` | — | base64(client_id:client_secret) — выдаётся в личном кабинете GigaChat |
-| `GIGA_MODEL` | `GigaChat-2` | Модель GigaChat |
-| `GIGA_MIN_CONFIDENCE` | `60` | Нижний порог уверенности AI |
-| `GIGA_CACHE_MS` | `300000` | TTL кэша решений (5 мин) |
-| `MAX_CONSECUTIVE_LOSS_SELLS` | `5` | N убытков подряд → пауза |
-| `LOSS_STREAK_COOLDOWN_MS` | `1800000` | Пауза 30 мин по умолчанию |
-| `DAILY_MAX_LOSS_USDT` | `50` | Дневной стоп |
-| `AUTO_TRADE_INTERVAL_MS` | `180000` | Тик автоторговли |
-| `TRADING_WINDOW_UTC` | пусто | `08:00-21:00` или пусто |
-| `TRADING_DAYS_UTC` | пусто | `1-5` или пусто |
-| `STATS_EQUITY_BASELINE_USDT` | — | База для % прибыли в `/stats` |
-
-Полный список — в [.env.example](.env.example).
-
----
-
-## Telegram
-
-- `/start`, `/menu` — меню.
-- `/stats` — компактный баланс, прибыль день/неделя/30д с %, текущая позиция и WR.
-- `/history` — последние сделки по одной строке.
-- `/market SYMBOL` — статистика свечей 1h за 24h/7d/30d.
-- `/autotrade on|off|status` — управление автоторговлей (админ).
-- Кнопки: `📊 Статистика`, `📜 История`, `📦 Выгрузка JSON`, `▶️ / ⏹`.
-
-Уведомления минималистичные:
+src/
+  app.module.ts
+  ai/                 GigaChat (confirmEntry + pickTradablePair + ping)
+  audit/              события (pair_switched, oracle_unavailable, …)
+  autotrade/          тик, счётчик skip, триггер auto-switch
+  bank/               банк в RUB, лимиты позиции в USDT через oracle
+  binance/            BinancePublicService (только свечи, fallback)
+  config/             configuration.ts + env.validation.ts
+  drizzle/            schema.ts, миграции
+  exchange/           ExchangeAdapter, BybitSpotService, MarketDataAggregator
+  health/             HealthCheckService (selftest)
+  market/             market-stats.util (KlineCandle)
+  oracle/             UsdtRubOracleService (Bybit P2P → CBR → static)
+  order/              SimulationService (имя историческое, ордера реальные)
+  pair-scanner/       PairScannerService (топ + фильтры + score)
+  redis/              ioredis обёртка
+  risk/               лимиты, dailyMaxLoss в RUB через oracle
+  strategy/           regime-фильтр, TA-функции
+  telegram/           grammy-бот, команды, клавиатура
 ```
-🟢 Купил 0.226 SOL @ 88.37 (−19.97$)
-🎯 Продал 0.226 SOL @ 89.25 +0.25$ / +1.26%
-🛑 Продал 0.226 SOL @ 87.65 −0.16$ / −0.81%
-📉 Продал 0.226 SOL @ 88.90 +0.12$ / +0.60%   (трейл)
-⚠️ Продал 0.226 SOL @ 85.10 −0.66$ / −3.30%   (авария)
-⏸️ Пауза 30м · 5 убытков подряд
-```
-
----
-
-## Получение ключей
-
-- **Telegram**: [@BotFather](https://t.me/BotFather), `/newbot`.
-- **Binance Spot**: `binance.com → API Management`. Для тестнета —
-  [testnet.binance.vision](https://testnet.binance.vision) (логин через GitHub),
-  разрешите **только** Spot Trading без вывода.
-- **GigaChat**: [developers.sber.ru/portal/products/gigachat-api](https://developers.sber.ru/portal/products/gigachat-api),
-  бесплатный тариф `GIGACHAT_API_PERS`. Получите `client_id:client_secret`, закодируйте в base64 → `GIGA_AUTH`.
-
----
-
-## Команды для разработки
-
-```bash
-npm run lint                # eslint --fix
-npm test                    # jest
-npm run build               # компиляция в dist/
-npm run start:prod          # запуск из dist/
-npm run drizzle:generate    # сгенерировать новую миграцию после изменения схемы
-npm run drizzle:migrate     # применить миграции
-```
-
----
-
-## Почему не покупается прямо сейчас
-
-Стратегия pullback-to-trend требует **аптренд на 4h** (close > EMA50(4h) И наклон ≥ 0)
-и **завершённый откат на 1h** (касание EMA20 + разворот). Если ничего не происходит:
-
-- `tick_skip_regime: downtrend_4h` → 4h-тренд сломан, лонг запрещён (вето);
-- `tick_skip_regime: low_score` → 4h-аптренд есть, но скор ниже `STRATEGY_MIN_SCORE`.
-  В `AuditLog.scoreBreakdown` видно, какой фактор не добрал баллов;
-- `tick_skip_regime: wide_stop` → ATR-стоп шире `MAX_SL_PERCENT` — сайзинг по риску
-  сломан, ждём более узкой волатильности;
-- `tick_skip_ai` → техничка зелёная, но AI-фильтр сказал SKIP или confidence низкий.
-
-Каждый skip пишется в `AuditLog` с полной диагностикой (EMA, RSI, ADX, ATR%, score,
-scoreBreakdown, pullbackDepthAtr). Это видимый «термометр» близости к входу — если
-суммарный скор регулярно болтается у 50–54, можно временно понизить порог через
-`STRATEGY_MIN_SCORE`.
-
----
-
-## Лицензия
-
-UNLICENSED / личное использование. Торговля криптовалютой сопряжена с риском потери средств.

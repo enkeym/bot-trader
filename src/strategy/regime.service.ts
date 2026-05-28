@@ -1,10 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { BinancePublicService } from '../binance/binance-public.service';
-import {
-  parseBinanceKline,
-  type KlineCandle,
-} from '../market/market-stats.util';
+import { MarketDataAggregator } from '../exchange/market-data.aggregator';
+import type { KlineCandle } from '../market/market-stats.util';
 import { adxLast, atrLast, ema, emaLast, rsi, swingLow } from './ta.service';
 
 export type RegimeSkipReason =
@@ -83,7 +80,7 @@ export class RegimeService {
 
   constructor(
     private readonly config: ConfigService,
-    private readonly publicApi: BinancePublicService,
+    private readonly marketData: MarketDataAggregator,
   ) {}
 
   private cfgNum(key: string, fallback: number): number {
@@ -327,15 +324,12 @@ export class RegimeService {
   ): Promise<
     { ok: true; candles: KlineCandle[] } | { ok: false; error: string }
   > {
-    const res = await this.publicApi.getKlines({ symbol, interval, limit });
+    const res = await this.marketData.getCandles({ symbol, interval, limit });
     if (!res.ok) {
       this.log.warn(`regime klines ${symbol} ${interval}: ${res.error}`);
       return { ok: false, error: res.error };
     }
-    const candles = res.data
-      .map(parseBinanceKline)
-      .filter((c): c is KlineCandle => c != null);
-    return { ok: true, candles };
+    return { ok: true, candles: res.candles };
   }
 }
 

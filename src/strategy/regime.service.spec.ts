@@ -1,8 +1,9 @@
 import { ConfigService } from '@nestjs/config';
 import { RegimeService, computeBuyScore } from './regime.service';
-import type { BinancePublicService } from '../binance/binance-public.service';
+import type { MarketDataAggregator } from '../exchange/market-data.aggregator';
+import type { KlineCandle } from '../market/market-stats.util';
 
-function makeKlineArr(
+function makeCandles(
   n: number,
   generator: (i: number) => {
     o: number;
@@ -11,25 +12,19 @@ function makeKlineArr(
     c: number;
     v?: number;
   },
-): unknown[][] {
-  const out: unknown[][] = [];
+): KlineCandle[] {
+  const out: KlineCandle[] = [];
   const baseTime = Date.now() - n * 3600 * 1000;
   for (let i = 0; i < n; i++) {
     const { o, h, l, c, v } = generator(i);
-    out.push([
-      baseTime + i * 3600 * 1000,
-      o.toString(),
-      h.toString(),
-      l.toString(),
-      c.toString(),
-      (v ?? 1).toString(),
-      0,
-      '0',
-      0,
-      '0',
-      '0',
-      '0',
-    ]);
+    out.push({
+      openTime: baseTime + i * 3600 * 1000,
+      open: o,
+      high: h,
+      low: l,
+      close: c,
+      volume: v ?? 1,
+    });
   }
   return out;
 }
@@ -63,76 +58,77 @@ const makeConfig = (
   } as unknown as ConfigService;
 };
 
+function mockMarketData(
+  fn: (p: {
+    symbol: string;
+    interval: '1h' | '4h';
+    limit: number;
+  }) => Promise<
+    { ok: true; candles: KlineCandle[] } | { ok: false; error: string }
+  >,
+): MarketDataAggregator {
+  return { getCandles: fn } as unknown as MarketDataAggregator;
+}
+
 describe('RegimeService', () => {
   it('insufficient_history → skip', async () => {
-    const publicApi: Pick<BinancePublicService, 'getKlines'> = {
-      getKlines: () =>
-        Promise.resolve({
-          ok: true,
-          data: makeKlineArr(30, (i) => ({
-            o: 100 + i * 0.1,
-            h: 100 + i * 0.1 + 0.5,
-            l: 100 + i * 0.1 - 0.5,
-            c: 100 + i * 0.1,
-          })),
-        }),
-    };
-    const svc = new RegimeService(
-      makeConfig(),
-      publicApi as BinancePublicService,
+    const md = mockMarketData(() =>
+      Promise.resolve({
+        ok: true,
+        candles: makeCandles(30, (i) => ({
+          o: 100 + i * 0.1,
+          h: 100 + i * 0.1 + 0.5,
+          l: 100 + i * 0.1 - 0.5,
+          c: 100 + i * 0.1,
+        })),
+      }),
     );
+    const svc = new RegimeService(makeConfig(), md);
     const r = await svc.evaluateBuySetup('SOLUSDT');
     expect(r.ok).toBe(false);
     if (!r.ok) expect(r.reason).toBe('insufficient_history');
   });
 
   it('candles_fetch_failed when 4h returns error', async () => {
-    const publicApi: Pick<BinancePublicService, 'getKlines'> = {
-      getKlines: ({ interval }) => {
-        if (interval === '4h') {
-          return Promise.resolve({ ok: false, error: 'nope' });
-        }
-        return Promise.resolve({
-          ok: true,
-          data: makeKlineArr(300, (i) => ({
-            o: 100 + i,
-            h: 100 + i + 1,
-            l: 100 + i - 1,
-            c: 100 + i,
-          })),
-        });
-      },
-    };
-    const svc = new RegimeService(
-      makeConfig(),
-      publicApi as BinancePublicService,
-    );
+    const md = mockMarketData(({ interval }) => {
+      if (interval === '4h') {
+        return Promise.resolve({ ok: false, error: 'nope' });
+      }
+      return Promise.resolve({
+        ok: true,
+        candles: makeCandles(300, (i) => ({
+          o: 100 + i,
+          h: 100 + i + 1,
+          l: 100 + i - 1,
+          c: 100 + i,
+        })),
+      });
+    });
+    const svc = new RegimeService(makeConfig(), md);
     const r = await svc.evaluateBuySetup('SOLUSDT');
     expect(r.ok).toBe(false);
     if (!r.ok) expect(r.reason).toBe('candles_fetch_failed');
   });
 
   it('low_volatility when ATR/price below threshold', async () => {
-    const publicApi: Pick<BinancePublicService, 'getKlines'> = {
-      getKlines: ({ interval }) => {
-        const n = interval === '1h' ? 300 : 200;
-        return Promise.resolve({
-          ok: true,
-          data: makeKlineArr(n, (i) => {
-            const base = 100 + i * 0.01;
-            return {
-              o: base,
-              h: base + 0.01,
-              l: base - 0.01,
-              c: base,
-            };
-          }),
-        });
-      },
-    };
+    const md = mockMarketData(({ interval }) => {
+      const n = interval === '1h' ? 300 : 200;
+      return Promise.resolve({
+        ok: true,
+        candles: makeCandles(n, (i) => {
+          const base = 100 + i * 0.01;
+          return {
+            o: base,
+            h: base + 0.01,
+            l: base - 0.01,
+            c: base,
+          };
+        }),
+      });
+    });
     const svc = new RegimeService(
       makeConfig({ 'strategy.minAtrPercent': 0.5 }),
-      publicApi as BinancePublicService,
+      md,
     );
     const r = await svc.evaluateBuySetup('SOLUSDT');
     expect(r.ok).toBe(false);
@@ -140,60 +136,46 @@ describe('RegimeService', () => {
   });
 
   it('downtrend_4h → skip (4h в нисходящем тренде, вето на лонг)', async () => {
-    const publicApi: Pick<BinancePublicService, 'getKlines'> = {
-      getKlines: ({ interval }) => {
-        const n = interval === '1h' ? 300 : 200;
-        return Promise.resolve({
-          ok: true,
-          data: makeKlineArr(n, (i) => {
-            // Линейно падающая цена: 4h EMA50 будет падать, close < EMA50
-            const px = 200 - i * 0.3;
-            return {
-              o: px,
-              h: px + 0.5,
-              l: px - 0.5,
-              c: px - 0.1,
-            };
-          }),
-        });
-      },
-    };
-    const svc = new RegimeService(
-      makeConfig(),
-      publicApi as BinancePublicService,
-    );
+    const md = mockMarketData(({ interval }) => {
+      const n = interval === '1h' ? 300 : 200;
+      return Promise.resolve({
+        ok: true,
+        candles: makeCandles(n, (i) => {
+          const px = 200 - i * 0.3;
+          return {
+            o: px,
+            h: px + 0.5,
+            l: px - 0.5,
+            c: px - 0.1,
+          };
+        }),
+      });
+    });
+    const svc = new RegimeService(makeConfig(), md);
     const r = await svc.evaluateBuySetup('SOLUSDT');
     expect(r.ok).toBe(false);
     if (!r.ok) expect(r.reason).toBe('downtrend_4h');
   });
 
   it('strong uptrend с откатом → ok, заполнены tp1/tp2/score', async () => {
-    const publicApi: Pick<BinancePublicService, 'getKlines'> = {
-      getKlines: ({ interval }) => {
-        const n = interval === '1h' ? 300 : 200;
-        return Promise.resolve({
-          ok: true,
-          data: makeKlineArr(n, (i) => {
-            const up = 100 + i * 0.3;
-            // Лёгкий откат к EMA20 за 3 свечи до конца
-            const isDipBar = i === n - 3 || i === n - 2;
-            const o = isDipBar ? up - 1.0 : up;
-            const l = isDipBar ? up - 1.5 : up - 0.4;
-            const c = i === n - 1 ? up + 0.2 : isDipBar ? up - 0.7 : up;
-            const h = up + 0.5;
-            return { o, h, l, c };
-          }),
-        });
-      },
-    };
-    const svc = new RegimeService(
-      makeConfig({ 'strategy.minScore': 30 }),
-      publicApi as BinancePublicService,
-    );
+    const md = mockMarketData(({ interval }) => {
+      const n = interval === '1h' ? 300 : 200;
+      return Promise.resolve({
+        ok: true,
+        candles: makeCandles(n, (i) => {
+          const up = 100 + i * 0.3;
+          const isDipBar = i === n - 3 || i === n - 2;
+          const o = isDipBar ? up - 1.0 : up;
+          const l = isDipBar ? up - 1.5 : up - 0.4;
+          const c = i === n - 1 ? up + 0.2 : isDipBar ? up - 0.7 : up;
+          const h = up + 0.5;
+          return { o, h, l, c };
+        }),
+      });
+    });
+    const svc = new RegimeService(makeConfig({ 'strategy.minScore': 30 }), md);
     const r = await svc.evaluateBuySetup('SOLUSDT');
     if (!r.ok) {
-      // На синтетических данных скоринг может не дотянуть; допускаем low_score,
-      // но любые другие реджекты — баг.
       expect(['low_score']).toContain(r.reason);
     } else {
       expect(r.slPrice).toBeLessThan(r.markPrice);
@@ -213,27 +195,24 @@ describe('RegimeService', () => {
   });
 
   it('wide_stop когда ATR-стоп шире MAX_SL_PERCENT', async () => {
-    const publicApi: Pick<BinancePublicService, 'getKlines'> = {
-      getKlines: ({ interval }) => {
-        const n = interval === '1h' ? 300 : 200;
-        return Promise.resolve({
-          ok: true,
-          data: makeKlineArr(n, (i) => {
-            // Высокая волатильность: широкие свечи
-            const base = 100 + i * 0.3;
-            return {
-              o: base,
-              h: base + 5,
-              l: base - 5,
-              c: base + 0.1,
-            };
-          }),
-        });
-      },
-    };
+    const md = mockMarketData(({ interval }) => {
+      const n = interval === '1h' ? 300 : 200;
+      return Promise.resolve({
+        ok: true,
+        candles: makeCandles(n, (i) => {
+          const base = 100 + i * 0.3;
+          return {
+            o: base,
+            h: base + 5,
+            l: base - 5,
+            c: base + 0.1,
+          };
+        }),
+      });
+    });
     const svc = new RegimeService(
       makeConfig({ 'strategy.maxSlPercent': 1.0 }),
-      publicApi as BinancePublicService,
+      md,
     );
     const r = await svc.evaluateBuySetup('SOLUSDT');
     if (!r.ok) {

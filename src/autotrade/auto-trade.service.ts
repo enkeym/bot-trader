@@ -7,9 +7,12 @@ import {
 import { ConfigService } from '@nestjs/config';
 import axios from 'axios';
 import { eq } from 'drizzle-orm';
+import { randomUUID } from 'crypto';
+import { GigaChatService } from '../ai/gigachat.service';
 import { AuditService } from '../audit/audit.service';
+import { UsdtRubOracleService } from '../oracle/usdt-rub.service';
 import { DrizzleService } from '../drizzle/drizzle.service';
-import { botState, BotStateRow } from '../drizzle/schema';
+import { botState, BotStateRow, pairSwitchLog } from '../drizzle/schema';
 import { parseSpotExchangeFill } from '../order/balance-telegram.format';
 import {
   SimulationService,
@@ -21,6 +24,7 @@ import {
   fmtStatsNumber,
   fmtStatsQtyBase,
 } from '../order/telegram-trading-report.format';
+import { PairScannerService } from '../pair-scanner/pair-scanner.service';
 import { AutotradeCircuitBlocked, RiskService } from '../risk/risk.service';
 
 const BOT_STATE_ID = 'default';
@@ -44,6 +48,9 @@ export class AutoTradeService implements OnModuleInit, OnModuleDestroy {
     private readonly simulation: SimulationService,
     private readonly audit: AuditService,
     private readonly risk: RiskService,
+    private readonly pairScanner: PairScannerService,
+    private readonly ai: GigaChatService,
+    private readonly oracle: UsdtRubOracleService,
   ) {}
 
   async onModuleInit() {
@@ -55,7 +62,7 @@ export class AutoTradeService implements OnModuleInit, OnModuleDestroy {
     const ms = this.config.get<number>('autoTrade.intervalMs') ?? 180_000;
     this.intervalRef = setInterval(() => void this.tick(), ms);
     this.logger.log(
-      `Auto-trade tick каждые ${ms} ms · ${this.config.get<string>('binance.spotBaseUrl') ?? 'https://api.binance.com'}`,
+      `Auto-trade tick каждые ${ms} ms · ${this.config.get<string>('bybit.baseUrl') ?? 'https://api.bybit.com'}`,
     );
   }
 
@@ -200,19 +207,214 @@ export class AutoTradeService implements OnModuleInit, OnModuleDestroy {
     }
     this.lastCircuitTelegramNotifyKey = '';
 
+    if (this.config.get<boolean>('oracle.blockOnStatic') ?? false) {
+      const oracleRes = await this.oracle.getUsdtRub();
+      if (oracleRes.source === 'static') {
+        this.maybeAudit('lastDailyLimitAuditAt', () =>
+          this.audit.log('warn', 'oracle_unavailable', {
+            source: oracleRes.source,
+            rate: oracleRes.rate,
+          }),
+        );
+        return;
+      }
+    }
+
     const maxNotional =
       this.config.get<number>('strategy.maxNotionalUsdt') ?? 20;
 
     try {
       const res = await this.simulation.runPairSimulation(maxNotional);
-      if (!res.ok || !res.orderCreated || !res.order) return;
-      const chatId = await this.resolveNotifyChatId();
-      if (!chatId) return;
-      const text = this.buildTradeNotification(res);
-      await this.sendTelegram(chatId, text);
+      await this.updateSkipCounter(st, res);
+      if (res.ok && res.orderCreated && res.order) {
+        const chatId = await this.resolveNotifyChatId();
+        if (chatId) {
+          const text = this.buildTradeNotification(res);
+          await this.sendTelegram(chatId, text);
+        }
+      } else if (!res.orderCreated && res.skipReason) {
+        await this.maybeAutoSwitchPair(res.skipReason);
+      }
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       this.logger.warn(`autotrade tick: ${msg}`);
+    }
+  }
+
+  private async updateSkipCounter(
+    st: BotStateRow,
+    res: SimulationTickResult,
+  ): Promise<void> {
+    if (res.orderCreated) {
+      if (st.consecutiveSkipsCount > 0 || st.lastTradeAt == null) {
+        await this.drizzle.db
+          .update(botState)
+          .set({
+            consecutiveSkipsCount: 0,
+            lastTradeAt: new Date(),
+            updatedAt: new Date(),
+          })
+          .where(eq(botState.id, BOT_STATE_ID));
+      }
+      return;
+    }
+    if (res.skipReason) {
+      await this.drizzle.db
+        .update(botState)
+        .set({
+          consecutiveSkipsCount: st.consecutiveSkipsCount + 1,
+          updatedAt: new Date(),
+        })
+        .where(eq(botState.id, BOT_STATE_ID));
+    }
+  }
+
+  private async maybeAutoSwitchPair(lastSkipReason: string): Promise<void> {
+    const threshold =
+      this.config.get<number>('autoTrade.autoSwitchSkipThreshold') ?? 8;
+    if (!(threshold > 0)) return;
+
+    const st = await this.getState();
+    if (st.consecutiveSkipsCount < threshold) return;
+
+    const trackedBase = parseFloat(st.spotTrackedBtc ?? '0');
+    if (Number.isFinite(trackedBase) && trackedBase > 0) {
+      void this.audit.log('info', 'pair_switch_blocked_open_position', {
+        activeSymbol: st.activeSymbol,
+        trackedBase,
+        consecutiveSkipsCount: st.consecutiveSkipsCount,
+      });
+      return;
+    }
+
+    const cooldownMs =
+      this.config.get<number>('autoTrade.autoSwitchCooldownMs') ?? 1_800_000;
+    if (
+      st.lastPairSwitchAt &&
+      Date.now() - st.lastPairSwitchAt.getTime() < cooldownMs
+    ) {
+      return;
+    }
+
+    const active = (
+      st.activeSymbol ??
+      this.config.get<string>('binance.spotSymbol') ??
+      'BTCUSDT'
+    ).toUpperCase();
+
+    const scan = await this.pairScanner.scanCandidates(active);
+    if (scan.candidates.length === 0) {
+      void this.audit.log('info', 'pair_switch_skipped', {
+        reason: 'no_candidates',
+        inspected: scan.inspected,
+        filteredOut: scan.filteredOut,
+      });
+      return;
+    }
+
+    const decision = await this.ai.pickTradablePair({
+      activeSymbol: active,
+      consecutiveSkips: st.consecutiveSkipsCount,
+      lastSkipReason,
+      candidates: scan.candidates.map((c) => ({
+        symbol: c.symbol,
+        lastPrice: c.lastPrice,
+        priceChangePct24h: c.priceChangePct24h,
+        quoteVolume24h: c.quoteVolume24h,
+        atrPercent1h: c.atrPercent1h,
+        adx14_1h: c.adx14_1h,
+        adx14_4h: c.adx14_4h,
+        rsi14_1h: c.rsi14_1h,
+      })),
+    });
+
+    const minConf =
+      this.config.get<number>('pairScanner.aiMinConfidence') ?? 55;
+
+    const candidatesJson = scan.candidates.map((c) => ({
+      symbol: c.symbol,
+      score: c.score,
+      atrPct1h: c.atrPercent1h,
+      adx1h: c.adx14_1h,
+      adx4h: c.adx14_4h,
+      rsi1h: c.rsi14_1h,
+      vol24h: c.quoteVolume24h,
+    }));
+
+    if (
+      decision.action !== 'SELECT' ||
+      !decision.symbol ||
+      decision.confidence == null ||
+      decision.confidence < minConf
+    ) {
+      await this.drizzle.db.insert(pairSwitchLog).values({
+        id: randomUUID(),
+        fromSymbol: active,
+        toSymbol: decision.symbol ?? '',
+        reason: 'ai_skip_or_low_confidence',
+        aiAction: decision.action ?? 'fail-open',
+        aiConfidence:
+          decision.confidence != null ? String(decision.confidence) : null,
+        aiReason: decision.reason,
+        candidates: candidatesJson,
+      });
+      void this.audit.log('info', 'pair_switch_skipped', {
+        from: active,
+        aiAction: decision.action,
+        aiConfidence: decision.confidence,
+        aiReason: decision.reason,
+        minConfidence: minConf,
+      });
+      return;
+    }
+
+    const chosen = scan.candidates.find((c) => c.symbol === decision.symbol);
+    if (!chosen) {
+      void this.audit.log('warn', 'pair_switch_skipped', {
+        reason: 'ai_picked_unknown_symbol',
+        aiSymbol: decision.symbol,
+      });
+      return;
+    }
+
+    const switchAt = new Date();
+    await this.drizzle.db
+      .update(botState)
+      .set({
+        activeSymbol: chosen.symbol,
+        baseAsset: chosen.baseAsset,
+        quoteAsset: chosen.quoteAsset,
+        lastPairSwitchAt: switchAt,
+        consecutiveSkipsCount: 0,
+        updatedAt: switchAt,
+      })
+      .where(eq(botState.id, BOT_STATE_ID));
+
+    await this.drizzle.db.insert(pairSwitchLog).values({
+      id: randomUUID(),
+      fromSymbol: active,
+      toSymbol: chosen.symbol,
+      reason: `consecutive_skip_${st.consecutiveSkipsCount}`,
+      aiAction: decision.action,
+      aiConfidence: String(decision.confidence),
+      aiReason: decision.reason,
+      candidates: candidatesJson,
+    });
+
+    void this.audit.log('info', 'pair_switched', {
+      from: active,
+      to: chosen.symbol,
+      consecutiveSkipsCount: st.consecutiveSkipsCount,
+      aiConfidence: decision.confidence,
+      aiReason: decision.reason,
+    });
+
+    const chatId = await this.resolveNotifyChatId();
+    if (chatId) {
+      void this.sendTelegram(
+        chatId,
+        `🔁 Сменил пару: ${active} → ${chosen.symbol}\nAI: conf=${decision.confidence}, ${decision.reason}`,
+      );
     }
   }
 
@@ -234,22 +436,22 @@ export class AutoTradeService implements OnModuleInit, OnModuleDestroy {
     const o = res.order;
     if (!o) return '';
     const pl = o.payload as SpotLivePayload | null;
-    const testnetPrefix = res.isTestnet ? '⚠️ TESTNET\n' : '';
 
     if (o.status === 'FAILED') {
-      return `${testnetPrefix}⚠️ ${pl?.error ?? 'ошибка'}`;
+      return `⚠️ ${pl?.error ?? 'ошибка'}`;
     }
 
     const ex = pl?.exchangeResponse ?? {};
     const { baseQty, quoteQty } = parseSpotExchangeFill(ex);
     const side = pl?.spot?.side;
-    const ba = pl?.spot?.baseAsset ?? 'SOL';
+    const ba = pl?.spot?.baseAsset ?? 'BTC';
+    const qa = pl?.spot?.quoteAsset ?? 'USDT';
     const bq = Number(baseQty);
     const qq = Number(quoteQty);
     const px = bq > 0 ? qq / bq : NaN;
 
     if (side === 'BUY') {
-      return `${testnetPrefix}🟢 Купил ${fmtStatsQtyBase(bq)} ${ba} @ ${fmtStatsNumber(px, 2, 2)} (−${fmtStatsNumber(qq, 2, 2)}$)`;
+      return `🟢 Купил ${fmtStatsQtyBase(bq)} ${ba} @ ${fmtStatsNumber(px, 2, 2)} (−${fmtStatsNumber(qq, 2, 2)} ${qa})`;
     }
     if (side === 'SELL') {
       const exitKind = pl?.roundtrip?.exitKind;
@@ -261,17 +463,17 @@ export class AutoTradeService implements OnModuleInit, OnModuleDestroy {
         const cost = proceeds - rtp;
         const pct = cost > 0 ? (rtp / cost) * 100 : NaN;
         const sign = rtp >= 0 ? '+' : '';
-        pnlStr = ` ${sign}${fmtStatsNumber(rtp, 2, 2)}$`;
+        pnlStr = ` ${sign}${fmtStatsNumber(rtp, 2, 2)} ${qa}`;
         if (Number.isFinite(pct)) {
           pnlStr += ` / ${sign}${fmtStatsNumber(pct, 2, 2)}%`;
         }
       }
       if (exitKind === 'take_profit_partial') {
-        return `${testnetPrefix}${icon} Частично продал ${fmtStatsQtyBase(bq)} ${ba} @ ${fmtStatsNumber(px, 2, 2)}${pnlStr} · SL в БУ`;
+        return `${icon} Частично продал ${fmtStatsQtyBase(bq)} ${ba} @ ${fmtStatsNumber(px, 2, 2)}${pnlStr} · SL в БУ`;
       }
-      return `${testnetPrefix}${icon} Продал ${fmtStatsQtyBase(bq)} ${ba} @ ${fmtStatsNumber(px, 2, 2)}${pnlStr}`;
+      return `${icon} Продал ${fmtStatsQtyBase(bq)} ${ba} @ ${fmtStatsNumber(px, 2, 2)}${pnlStr}`;
     }
-    return `${testnetPrefix}✅ Исполнено · ${side ?? '—'}`;
+    return `✅ Исполнено · ${side ?? '—'}`;
   }
 
   private async resolveNotifyChatId(): Promise<string | null> {

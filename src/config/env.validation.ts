@@ -34,11 +34,24 @@ class EnvironmentVariables {
 
   @IsOptional()
   @IsString()
-  BINANCE_API_KEY?: string;
+  BYBIT_API_KEY?: string;
 
   @IsOptional()
   @IsString()
-  BINANCE_API_SECRET?: string;
+  BYBIT_API_SECRET?: string;
+
+  @IsOptional()
+  @IsString()
+  BYBIT_BASE_URL?: string;
+
+  @IsOptional()
+  @IsString()
+  BYBIT_ACCOUNT_TYPE?: string;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  BYBIT_RECV_WINDOW_MS?: number;
 
   @IsEnum(ExecutionMode)
   EXECUTION_MODE!: ExecutionMode;
@@ -46,10 +59,6 @@ class EnvironmentVariables {
   @IsNumber()
   @Min(0)
   MAX_NOTIONAL_USDT!: number;
-
-  @IsNumber()
-  @Min(0)
-  DAILY_MAX_LOSS_USDT!: number;
 
   @IsOptional()
   @IsNumber()
@@ -146,6 +155,95 @@ class EnvironmentVariables {
   @IsNumber()
   @Min(0)
   MAX_SL_PERCENT?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  BANK_POSITION_CAP_PCT?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  INITIAL_BANK_DEFAULT_RUB?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  DAILY_MAX_LOSS_RUB?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  USDT_RUB_CACHE_SEC?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  USDT_RUB_STATIC_FALLBACK?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  CBR_SPREAD_PERCENT?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  PAIR_SCANNER_TOP_LIMIT?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  PAIR_SCANNER_FINAL_K?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  PAIR_SCANNER_MIN_QUOTE_VOL_USDT?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  PAIR_SCANNER_ATR_PCT_MIN?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  PAIR_SCANNER_ATR_PCT_MAX?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  PAIR_SCANNER_ADX_MIN?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  PAIR_SCANNER_PRICE_CHANGE_ABS_MAX?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  PAIR_SCANNER_CONCURRENCY?: number;
+
+  @IsOptional()
+  @IsString()
+  PAIR_SCANNER_BLACKLIST?: string;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  AI_PAIR_MIN_CONFIDENCE?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  AUTO_SWITCH_SKIP_THRESHOLD?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  AUTO_SWITCH_COOLDOWN_MS?: number;
 }
 
 export function validateEnv(config: Record<string, unknown>) {
@@ -153,7 +251,6 @@ export function validateEnv(config: Record<string, unknown>) {
   if (coerce.EXECUTION_MODE == null)
     coerce.EXECUTION_MODE = ExecutionMode.AUTO_EXCHANGE_ONLY;
   if (coerce.MAX_NOTIONAL_USDT == null) coerce.MAX_NOTIONAL_USDT = '20';
-  if (coerce.DAILY_MAX_LOSS_USDT == null) coerce.DAILY_MAX_LOSS_USDT = '50';
   if (coerce.MAX_DAILY_SPOT_TRADES == null)
     coerce.MAX_DAILY_SPOT_TRADES = undefined;
   if (coerce.SPOT_TAKER_FEE_PERCENT == null)
@@ -164,7 +261,6 @@ export function validateEnv(config: Record<string, unknown>) {
 
   const numeric = [
     'MAX_NOTIONAL_USDT',
-    'DAILY_MAX_LOSS_USDT',
     'SPOT_TAKER_FEE_PERCENT',
     'RISK_PER_TRADE_PERCENT',
     'MIN_ATR_PERCENT',
@@ -176,6 +272,24 @@ export function validateEnv(config: Record<string, unknown>) {
     'EMA50_4H_SLOPE_LOOKBACK',
     'PULLBACK_EMA_BUFFER_PCT',
     'MAX_SL_PERCENT',
+    'BYBIT_RECV_WINDOW_MS',
+    'BANK_POSITION_CAP_PCT',
+    'INITIAL_BANK_DEFAULT_RUB',
+    'DAILY_MAX_LOSS_RUB',
+    'USDT_RUB_CACHE_SEC',
+    'USDT_RUB_STATIC_FALLBACK',
+    'CBR_SPREAD_PERCENT',
+    'PAIR_SCANNER_TOP_LIMIT',
+    'PAIR_SCANNER_FINAL_K',
+    'PAIR_SCANNER_MIN_QUOTE_VOL_USDT',
+    'PAIR_SCANNER_ATR_PCT_MIN',
+    'PAIR_SCANNER_ATR_PCT_MAX',
+    'PAIR_SCANNER_ADX_MIN',
+    'PAIR_SCANNER_PRICE_CHANGE_ABS_MAX',
+    'PAIR_SCANNER_CONCURRENCY',
+    'AI_PAIR_MIN_CONFIDENCE',
+    'AUTO_SWITCH_SKIP_THRESHOLD',
+    'AUTO_SWITCH_COOLDOWN_MS',
   ] as const;
   for (const k of numeric) {
     if (coerce[k] !== undefined) coerce[k] = Number(coerce[k]);

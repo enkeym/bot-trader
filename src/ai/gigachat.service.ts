@@ -42,6 +42,32 @@ export interface AiDecision {
   consulted: boolean;
 }
 
+export interface AiPairCandidateBrief {
+  symbol: string;
+  lastPrice: number;
+  priceChangePct24h: number;
+  quoteVolume24h: number;
+  atrPercent1h: number;
+  adx14_1h: number;
+  adx14_4h: number;
+  rsi14_1h: number;
+}
+
+export interface AiPairPickContext {
+  activeSymbol: string;
+  consecutiveSkips: number;
+  lastSkipReason: string;
+  candidates: AiPairCandidateBrief[];
+}
+
+export interface AiPairDecision {
+  action: 'SELECT' | 'SKIP' | null;
+  symbol: string | null;
+  confidence: number | null;
+  reason: string;
+  consulted: boolean;
+}
+
 type CacheEntry = { at: number; decision: AiDecision };
 type RateLimitState = { blockedUntil: number };
 type TokenState = { token: string; expiresAt: number };
@@ -96,65 +122,127 @@ export class GigaChatService {
     ctx: AiEntryContext,
     token: string,
   ): Promise<AiDecision> {
+    const prompt = buildPrompt(ctx);
+    const text = await this.chatJson({
+      token,
+      system:
+        'Ты — строгий риск-менеджер крипто-трейдинга. Твоя задача — ' +
+        'отсеивать слабые входы. По умолчанию ты скептичен. Отвечаешь ' +
+        'СТРОГО валидным JSON без комментариев: ' +
+        '{"action":"BUY"|"SKIP","confidence":0-100,"reason":"одна короткая фраза"}.',
+      user: prompt,
+      maxTokens: 400,
+    });
+    if (!text.ok) {
+      return failOpen(text.reason);
+    }
+    const parsed = parseDecision(text.content);
+    if (!parsed) return failOpen('gigachat_parse_failed');
+    return { ...parsed, consulted: true };
+  }
+
+  async pickTradablePair(ctx: AiPairPickContext): Promise<AiPairDecision> {
+    if (!this.enabled()) return failOpenPair('gigachat_disabled');
+    if (Date.now() < this.rate.blockedUntil) {
+      return failOpenPair('gigachat_rate_limited');
+    }
+    if (ctx.candidates.length === 0) {
+      return failOpenPair('no_candidates');
+    }
+    const token = await this.ensureToken();
+    if (!token) return failOpenPair('gigachat_oauth_failed');
+
+    const prompt = buildPairPrompt(ctx);
+    const text = await this.chatJson({
+      token,
+      system:
+        'Ты — крипто-трейдер на споте Bybit. По набору технических метрик ' +
+        'выбираешь ОДНУ пару, на которой сейчас наиболее вероятен «откат в ' +
+        'восходящем тренде» в ближайшие 1–4 часа, либо отвечаешь SKIP. ' +
+        'Отвечаешь СТРОГО валидным JSON без комментариев: ' +
+        '{"action":"SELECT"|"SKIP","symbol":"...","confidence":0-100,"reason":"одна короткая фраза"}.',
+      user: prompt,
+      maxTokens: 300,
+    });
+    if (!text.ok) return failOpenPair(text.reason);
+
+    const parsed = parsePairDecision(text.content, ctx.candidates);
+    if (!parsed) return failOpenPair('gigachat_parse_failed');
+    return { ...parsed, consulted: true };
+  }
+
+  async ping(): Promise<{ ok: boolean; latencyMs: number; reason?: string }> {
+    if (!this.enabled()) {
+      return { ok: false, latencyMs: 0, reason: 'gigachat_disabled' };
+    }
+    const t0 = Date.now();
+    const token = await this.ensureToken(true);
+    if (!token) {
+      return {
+        ok: false,
+        latencyMs: Date.now() - t0,
+        reason: 'gigachat_oauth_failed',
+      };
+    }
+    const res = await this.chatJson({
+      token,
+      system: 'Отвечай одним словом OK.',
+      user: 'ping',
+      maxTokens: 10,
+    });
+    return {
+      ok: res.ok,
+      latencyMs: Date.now() - t0,
+      reason: res.ok ? undefined : res.reason,
+    };
+  }
+
+  private async chatJson(p: {
+    token: string;
+    system: string;
+    user: string;
+    maxTokens: number;
+  }): Promise<{ ok: true; content: string } | { ok: false; reason: string }> {
     const url =
       this.config.get<string>('ai.gigachat.chatUrl') ??
       'https://gigachat.devices.sberbank.ru/api/v1/chat/completions';
     const model = this.config.get<string>('ai.gigachat.model') ?? 'GigaChat-2';
-
-    const prompt = buildPrompt(ctx);
     const body = {
       model,
       temperature: 0.2,
       top_p: 0.1,
-      max_tokens: 400,
+      max_tokens: p.maxTokens,
       messages: [
-        {
-          role: 'system',
-          content:
-            'Ты — строгий риск-менеджер крипто-трейдинга. Твоя задача — ' +
-            'отсеивать слабые входы. По умолчанию ты скептичен. Отвечаешь ' +
-            'СТРОГО валидным JSON без комментариев: ' +
-            '{"action":"BUY"|"SKIP","confidence":0-100,"reason":"одна короткая фраза"}.',
-        },
-        { role: 'user', content: prompt },
+        { role: 'system', content: p.system },
+        { role: 'user', content: p.user },
       ],
     };
-
     try {
-      const res = await axios.post(url, body, this.axiosCfg(token));
+      let res = await axios.post(url, body, this.axiosCfg(p.token));
       if (res.status === 401) {
         this.tokenState = null;
         const refreshed = await this.ensureToken(true);
-        if (!refreshed) return failOpen('gigachat_oauth_failed_after_401');
-        const retry = await axios.post(url, body, this.axiosCfg(refreshed));
-        return this.handleChatResponse(retry);
+        if (!refreshed)
+          return { ok: false, reason: 'gigachat_oauth_failed_after_401' };
+        res = await axios.post(url, body, this.axiosCfg(refreshed));
       }
-      return this.handleChatResponse(res);
+      if (res.status === 429) {
+        this.rate.blockedUntil = Date.now() + 15 * 60_000;
+        this.log.warn('GigaChat 429 — пауза 15 мин, техничка без AI');
+        return { ok: false, reason: 'gigachat_429' };
+      }
+      if (res.status < 200 || res.status >= 300) {
+        this.log.warn(`GigaChat HTTP ${res.status}`);
+        return { ok: false, reason: `gigachat_http_${res.status}` };
+      }
+      const text = extractText(res.data);
+      if (!text) return { ok: false, reason: 'gigachat_empty_response' };
+      return { ok: true, content: text };
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       this.log.warn(`GigaChat error: ${msg}`);
-      return failOpen('gigachat_exception');
+      return { ok: false, reason: 'gigachat_exception' };
     }
-  }
-
-  private handleChatResponse(res: {
-    status: number;
-    data: unknown;
-  }): AiDecision {
-    if (res.status === 429) {
-      this.rate.blockedUntil = Date.now() + 15 * 60_000;
-      this.log.warn('GigaChat 429 — пауза 15 мин, техничка без AI');
-      return failOpen('gigachat_429');
-    }
-    if (res.status < 200 || res.status >= 300) {
-      this.log.warn(`GigaChat HTTP ${res.status}`);
-      return failOpen(`gigachat_http_${res.status}`);
-    }
-    const text = extractText(res.data);
-    if (!text) return failOpen('gigachat_empty_response');
-    const parsed = parseDecision(text);
-    if (!parsed) return failOpen('gigachat_parse_failed');
-    return { ...parsed, consulted: true };
   }
 
   private async ensureToken(force = false): Promise<string | null> {
@@ -359,6 +447,98 @@ function extractText(data: unknown): string | null {
   };
   const text = d.choices?.[0]?.message?.content?.trim() ?? '';
   return text.length > 0 ? text : null;
+}
+
+function failOpenPair(reason: string): AiPairDecision {
+  return {
+    action: null,
+    symbol: null,
+    confidence: null,
+    reason,
+    consulted: false,
+  };
+}
+
+function buildPairPrompt(ctx: AiPairPickContext): string {
+  const rows = ctx.candidates
+    .map((c, i) => {
+      return [
+        `${i + 1}. ${c.symbol}`,
+        `price=${c.lastPrice}`,
+        `chg24h=${c.priceChangePct24h.toFixed(2)}%`,
+        `volUSDT=${Math.round(c.quoteVolume24h).toLocaleString('en-US')}`,
+        `ATR%=${c.atrPercent1h.toFixed(2)}`,
+        `ADX1h=${c.adx14_1h.toFixed(1)}`,
+        `ADX4h=${c.adx14_4h.toFixed(1)}`,
+        `RSI1h=${c.rsi14_1h.toFixed(1)}`,
+      ].join(' | ');
+    })
+    .join('\n');
+
+  return [
+    `Текущая активная пара: ${ctx.activeSymbol}.`,
+    `Сетап не складывается подряд ${ctx.consecutiveSkips} тиков, последняя причина: ${ctx.lastSkipReason}.`,
+    'Ниже — отобранные USDT-пары спота Bybit с метриками 1h/4h (топ по обороту и техфильтрам).',
+    'Выбери ОДНУ, на которой сейчас наиболее вероятен «откат в восходящем тренде» в ближайшие 1–4 часа,',
+    'или верни SKIP, если ни одна не выглядит надёжно.',
+    '',
+    'КАНДИДАТЫ:',
+    rows,
+    '',
+    'КРИТЕРИИ:',
+    '- Здоровый тренд: ADX4h ≥ 20, цена 24ч не падает резко.',
+    '- Возможен откат: RSI(1h) в диапазоне 40–60.',
+    '- Достаточная волатильность: ATR% ∈ [0.5, 4].',
+    '- Достаточная ликвидность по объёму (выбирай из топа списка).',
+    '- Если все слабые — лучше SKIP, чем взять плохую.',
+    '',
+    'symbol должен быть СТРОГО одним из перечисленных. Итог СТРОГО валидный JSON одной строкой:',
+    '{"action":"SELECT"|"SKIP","symbol":"...","confidence":0-100,"reason":"одна короткая фраза"}',
+  ].join('\n');
+}
+
+function parsePairDecision(
+  text: string,
+  allowed: AiPairCandidateBrief[],
+): Omit<AiPairDecision, 'consulted'> | null {
+  const jsonStart = text.indexOf('{');
+  const jsonEnd = text.lastIndexOf('}');
+  if (jsonStart < 0 || jsonEnd <= jsonStart) return null;
+  const slice = text.slice(jsonStart, jsonEnd + 1);
+  let obj: unknown;
+  try {
+    obj = JSON.parse(slice);
+  } catch {
+    return null;
+  }
+  if (!obj || typeof obj !== 'object') return null;
+  const o = obj as {
+    action?: unknown;
+    symbol?: unknown;
+    confidence?: unknown;
+    reason?: unknown;
+  };
+  const action = o.action === 'SELECT' || o.action === 'SKIP' ? o.action : null;
+  if (!action) return null;
+  const rawConf = typeof o.confidence === 'number' ? o.confidence : NaN;
+  const confidence = Number.isFinite(rawConf)
+    ? Math.max(0, Math.min(100, rawConf))
+    : null;
+  const reason =
+    typeof o.reason === 'string' && o.reason.trim().length > 0
+      ? o.reason.trim().slice(0, 200)
+      : 'no reason';
+
+  let symbol: string | null = null;
+  if (action === 'SELECT') {
+    const raw =
+      typeof o.symbol === 'string' ? o.symbol.trim().toUpperCase() : '';
+    if (!raw) return null;
+    const found = allowed.find((c) => c.symbol.toUpperCase() === raw);
+    if (!found) return null;
+    symbol = found.symbol;
+  }
+  return { action, symbol, confidence, reason };
 }
 
 function parseDecision(text: string): Omit<AiDecision, 'consulted'> | null {

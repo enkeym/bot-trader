@@ -1,14 +1,21 @@
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { and, count, desc, gte, lt, like } from 'drizzle-orm';
+import { and, count, desc, gte, inArray, lt, like } from 'drizzle-orm';
 import {
   isWithinTradingScheduleUtc,
   parseTradingDaysUtc,
   parseTradingWindowUtc,
 } from '../config/trading-schedule.util';
-import { BinanceSpotService } from '../binance/binance-spot.service';
+import {
+  EXCHANGE_ADAPTER,
+  type ExchangeAdapter,
+} from '../exchange/exchange.adapter';
 import { DrizzleService } from '../drizzle/drizzle.service';
-import { orderIntent } from '../drizzle/schema';
+import { botState, orderIntent } from '../drizzle/schema';
+import { eq } from 'drizzle-orm';
+import { UsdtRubOracleService } from '../oracle/usdt-rub.service';
+
+const SPOT_PROVIDERS_ANY = ['bybit_spot', 'binance_spot'];
 
 export type AutotradeCircuitReason = 'equity_drawdown_vs_baseline';
 
@@ -32,18 +39,21 @@ function utcDayBounds(d: Date): { start: Date; end: Date } {
 
 @Injectable()
 export class RiskService {
+  private readonly log = new Logger(RiskService.name);
+
   constructor(
     private readonly config: ConfigService,
     private readonly drizzle: DrizzleService,
-    private readonly binanceSpot: BinanceSpotService,
+    @Inject(EXCHANGE_ADAPTER) private readonly exchange: ExchangeAdapter,
+    private readonly oracle: UsdtRubOracleService,
   ) {}
 
   get maxNotionalUsdt(): number {
     return this.config.get<number>('strategy.maxNotionalUsdt') ?? 20;
   }
 
-  get dailyMaxLossUsdt(): number {
-    return this.config.get<number>('strategy.dailyMaxLossUsdt') ?? 50;
+  get dailyMaxLossRub(): number {
+    return this.config.get<number>('bank.dailyMaxLossRub') ?? 500;
   }
 
   get maxDailySpotTrades(): number {
@@ -94,10 +104,10 @@ export class RiskService {
     now: Date = new Date(),
   ): Promise<
     | { ok: true }
-    | { ok: false; reason: 'max_daily_spot_trades' | 'daily_max_loss_usdt' }
+    | { ok: false; reason: 'max_daily_spot_trades' | 'daily_max_loss_rub' }
   > {
     const maxTrades = this.maxDailySpotTrades;
-    const maxLoss = this.dailyMaxLossUsdt;
+    const maxLossRub = this.dailyMaxLossRub;
     const { start, end } = utcDayBounds(now);
     const db = this.drizzle.db;
 
@@ -107,7 +117,7 @@ export class RiskService {
         .from(orderIntent)
         .where(
           and(
-            like(orderIntent.provider, 'binance_spot'),
+            inArray(orderIntent.provider, SPOT_PROVIDERS_ANY),
             like(orderIntent.status, 'EXECUTED'),
             gte(orderIntent.createdAt, start),
             lt(orderIntent.createdAt, end),
@@ -118,29 +128,37 @@ export class RiskService {
       }
     }
 
-    if (maxLoss > 0) {
+    if (maxLossRub > 0) {
       const sells = await db
         .select({ payload: orderIntent.payload })
         .from(orderIntent)
         .where(
           and(
-            like(orderIntent.provider, 'binance_spot'),
+            inArray(orderIntent.provider, SPOT_PROVIDERS_ANY),
             like(orderIntent.status, 'EXECUTED'),
             like(orderIntent.side, '%SELL%'),
             gte(orderIntent.createdAt, start),
             lt(orderIntent.createdAt, end),
           ),
         );
-      let lossSum = 0;
+      let lossSumQuote = 0;
       for (const row of sells) {
         const p = row.payload as SpotPayloadForLoss | null;
         const est = p?.roundtrip?.realizedPnlUsdtEstimate;
         if (est != null && typeof est === 'number' && est < 0) {
-          lossSum += -est;
+          lossSumQuote += -est;
         }
       }
-      if (lossSum >= maxLoss) {
-        return { ok: false, reason: 'daily_max_loss_usdt' };
+      if (lossSumQuote > 0) {
+        const oracleRes = await this.oracle.getUsdtRub();
+        if (!(oracleRes.rate > 0)) {
+          this.log.warn('daily loss limit skipped: oracle rate unavailable');
+        } else {
+          const lossSumRub = lossSumQuote * oracleRes.rate;
+          if (lossSumRub >= maxLossRub) {
+            return { ok: false, reason: 'daily_max_loss_rub' };
+          }
+        }
       }
     }
 
@@ -165,7 +183,7 @@ export class RiskService {
       .from(orderIntent)
       .where(
         and(
-          like(orderIntent.provider, 'binance_spot'),
+          inArray(orderIntent.provider, SPOT_PROVIDERS_ANY),
           like(orderIntent.status, 'EXECUTED'),
           like(orderIntent.side, '%SELL%'),
         ),
@@ -196,14 +214,14 @@ export class RiskService {
       return { ok: true };
     }
 
-    const symbol = this.config.get<string>('binance.spotSymbol') ?? 'SOLUSDT';
-    const tick = await this.binanceSpot.getTickerPrice(symbol);
+    const symbol = await this.resolveActiveSymbol();
+    const tick = await this.exchange.getTickerPrice(symbol);
     if (!tick.ok) return { ok: true };
 
-    const pairFil = await this.binanceSpot.getLotSizeFilter(symbol);
+    const pairFil = await this.exchange.getInstrumentInfo(symbol);
     if (!pairFil.ok) return { ok: true };
 
-    const bal = await this.binanceSpot.getAccountBalances();
+    const bal = await this.exchange.getBalances();
     if (!bal.ok) return { ok: true };
 
     const { quoteAsset, baseAsset } = pairFil;
@@ -219,5 +237,18 @@ export class RiskService {
       return { ok: false, reason: 'equity_drawdown_vs_baseline' };
     }
     return { ok: true };
+  }
+
+  private async resolveActiveSymbol(): Promise<string> {
+    const st = await this.drizzle.db
+      .select({ activeSymbol: botState.activeSymbol })
+      .from(botState)
+      .where(eq(botState.id, 'default'))
+      .limit(1)
+      .then((r) => r[0] ?? null);
+    const fromState = st?.activeSymbol?.trim();
+    if (fromState) return fromState.toUpperCase();
+    const fromEnv = this.config.get<string>('binance.spotSymbol')?.trim();
+    return (fromEnv || 'BTCUSDT').toUpperCase();
   }
 }

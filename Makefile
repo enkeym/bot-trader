@@ -3,7 +3,7 @@
 .PHONY: help up infra down restart rebuild destroy logs ps \
 	install build dev prod start app \
 	migrate migrate-dev \
-	clean clean-data clean-all lint test
+	clean clean-data clean-all wipe lint test
 
 COMPOSE := docker compose
 SLEEP_DB := sleep 3
@@ -43,6 +43,7 @@ help:
 	@echo "    make clean       — dist/, образ сервиса bot-trader проекта, docker image prune, builder prune (кеш сборки)"
 	@echo "    make clean-data  — очистить данные: TRUNCATE в Postgres + FLUSHALL в Redis (docker compose: postgres и redis; без npx). При другом POSTGRES_*: make clean-data POSTGRES_USER=u POSTGRES_DB=d"
 	@echo "    make clean-all   — clean + node_modules/"
+	@echo "    make wipe        — полная очистка: destroy + clean + docker volume prune (всё сбросить под ноль)"
 	@echo "    make lint        — eslint"
 	@echo "    make test        — jest"
 
@@ -121,10 +122,15 @@ clean:
 
 
 clean-data:
-	@echo "Очистка PostgreSQL (таблицы OrderIntent, AuditLog, TelegramUser, BotState)..."
-	@$(COMPOSE) exec -T postgres psql -U $(POSTGRES_USER) -d $(POSTGRES_DB) -v ON_ERROR_STOP=1 -c 'TRUNCATE TABLE "OrderIntent", "AuditLog", "TelegramUser", "BotState" RESTART IDENTITY CASCADE;'
+	@echo "Очистка PostgreSQL (OrderIntent, AuditLog, TelegramUser, BotState, PairSwitchLog)..."
+	@$(COMPOSE) exec -T postgres psql -U $(POSTGRES_USER) -d $(POSTGRES_DB) -v ON_ERROR_STOP=1 -c 'TRUNCATE TABLE "OrderIntent", "AuditLog", "TelegramUser", "BotState", "PairSwitchLog" RESTART IDENTITY CASCADE;'
 	@echo "Очистка Redis (docker compose service redis)..."
 	@$(COMPOSE) exec -T redis redis-cli FLUSHALL
+
+wipe:
+	@$(MAKE) destroy
+	@$(MAKE) clean
+	@docker volume prune -f
 
 
 lint:

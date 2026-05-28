@@ -1,5 +1,6 @@
 import {
   boolean,
+  integer,
   jsonb,
   numeric,
   pgTable,
@@ -86,10 +87,34 @@ export const botState = pgTable('BotState', {
   }),
   lossStreakAckFingerprint: text('lossStreakAckFingerprint'),
   lossStreakPauseUntilAt: timestamp('lossStreakPauseUntilAt', { precision: 3 }),
+
+  activeSymbol: text('activeSymbol'),
+  baseAsset: text('baseAsset'),
+  quoteAsset: text('quoteAsset'),
+  bankCurrency: text('bankCurrency').notNull().default('RUB'),
+  bankInitialRub: numeric('bankInitialRub', { precision: 18, scale: 2 }),
+  bankCurrentRub: numeric('bankCurrentRub', { precision: 18, scale: 2 }),
+  lastPairSwitchAt: timestamp('lastPairSwitchAt', { precision: 3 }),
+  consecutiveSkipsCount: integer('consecutiveSkipsCount').notNull().default(0),
+  lastTradeAt: timestamp('lastTradeAt', { precision: 3 }),
+
   updatedAt: timestamp('updatedAt', { precision: 3 }).notNull(),
+});
+
+export const pairSwitchLog = pgTable('PairSwitchLog', {
+  id: text('id').primaryKey(),
+  fromSymbol: text('fromSymbol'),
+  toSymbol: text('toSymbol').notNull(),
+  reason: text('reason').notNull(),
+  aiAction: text('aiAction'),
+  aiConfidence: numeric('aiConfidence', { precision: 5, scale: 2 }),
+  aiReason: text('aiReason'),
+  candidates: jsonb('candidates'),
+  createdAt: timestamp('createdAt', { precision: 3 }).notNull().defaultNow(),
 });
 
 export type OrderIntentRow = typeof orderIntent.$inferSelect;
 export type AuditLogRow = typeof auditLog.$inferSelect;
 export type TelegramUserRow = typeof telegramUser.$inferSelect;
 export type BotStateRow = typeof botState.$inferSelect;
+export type PairSwitchLogRow = typeof pairSwitchLog.$inferSelect;

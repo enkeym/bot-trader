@@ -28,18 +28,6 @@ export class BinancePublicService {
 
   constructor(private readonly config: ConfigService) {}
 
-  private getBaseUrl(): string {
-    return (
-      this.config.get<string>('binance.spotBaseUrl') ??
-      'https://api.binance.com'
-    );
-  }
-
-  /**
-   * Источник публичных свечей: testnet хранит только последние сотни свечей,
-   * чего недостаточно для EMA200 / ADX(14). Поэтому исторические klines
-   * читаем с mainnet, а торговые ордера могут оставаться на testnet.
-   */
   private getKlinesBaseUrl(): string {
     const explicit = this.config
       .get<string>('binance.publicKlinesBaseUrl')

@@ -1,11 +1,12 @@
 import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
-import { BinanceModule } from '../binance/binance.module';
+import { ExchangeModule } from '../exchange/exchange.module';
 import { DrizzleModule } from '../drizzle/drizzle.module';
+import { OracleModule } from '../oracle/oracle.module';
 import { RiskService } from './risk.service';
 
 @Module({
-  imports: [ConfigModule, DrizzleModule, BinanceModule],
+  imports: [ConfigModule, DrizzleModule, ExchangeModule, OracleModule],
   providers: [RiskService],
   exports: [RiskService],
 })

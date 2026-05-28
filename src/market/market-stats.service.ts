@@ -1,12 +1,11 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { BinancePublicService } from '../binance/binance-public.service';
+import { MarketDataAggregator } from '../exchange/market-data.aggregator';
 import { RedisService } from '../redis/redis.service';
 import {
   buildHourlyWindows,
   cautionFromStats,
   maxHighInCandles,
-  parseBinanceKline,
   sliceLastHours,
   type WindowStats,
 } from './market-stats.util';
@@ -40,7 +39,7 @@ export class MarketStatsService {
 
   constructor(
     private readonly config: ConfigService,
-    private readonly publicApi: BinancePublicService,
+    private readonly marketData: MarketDataAggregator,
     private readonly redis: RedisService,
   ) {}
 
@@ -51,25 +50,13 @@ export class MarketStatsService {
     );
   }
 
-  private spotPublicBaseUrl(): string {
-    return (
-      this.config.get<string>('binance.spotBaseUrl') ??
-      'https://api.binance.com'
-    ).replace(/\/$/, '');
-  }
-
-  /**
-   * Сводка по 1h свечам: окна 24h / 7d / 30d (последние 720 часов ≈ 30 суток).
-   * Символ: аргумент /market → MARKET_STATS_SYMBOL → BINANCE_SPOT_SYMBOL → SOLUSDT.
-   * На testnet пары вроде USDTRUB часто отсутствуют — задайте MARKET_STATS_SYMBOL=BTCUSDT.
-   */
   async getReport(symbol?: string): Promise<MarketStatsReport | null> {
     const fromEnv = this.config.get<string>('marketStats.klinesSymbol') ?? '';
     const preferred =
       (symbol != null && symbol.trim() !== '' ? symbol.trim() : null) ??
       (fromEnv !== '' ? fromEnv : null) ??
       this.config.get<string>('binance.spotSymbol') ??
-      'SOLUSDT';
+      'BTCUSDT';
     let sym = preferred.toUpperCase().replace(/\s+/g, '');
     const ttl = this.cacheTtlSec();
     const now = Date.now();
@@ -97,27 +84,19 @@ export class MarketStatsService {
     const rj0 = await tryRedis(sym);
     if (rj0) return rj0;
 
-    const baseUrl = this.spotPublicBaseUrl();
-    let res = await this.publicApi.getKlines({
+    let res = await this.marketData.getCandles({
       symbol: sym,
       interval: '1h',
       limit: 1000,
     });
     let usedFallback = false;
-    const invalid =
-      !res.ok &&
-      (res.code === -1121 ||
-        String(res.error ?? '')
-          .toLowerCase()
-          .includes('invalid symbol'));
-    if (invalid) {
-      const errFirst = !res.ok ? res.error : '';
+    if (!res.ok) {
       const fb =
         this.config.get<string>('marketStats.fallbackKlinesSymbol') ??
         'BTCUSDT';
       if (fb && fb.toUpperCase() !== sym) {
         this.log.warn(
-          `market stats: ${sym} недоступен на ${baseUrl} (${errFirst}) — пробуем ${fb}`,
+          `market stats: ${sym} недоступен (${res.error}) — пробуем ${fb}`,
         );
         sym = fb.toUpperCase().replace(/\s+/g, '');
         usedFallback = true;
@@ -125,41 +104,31 @@ export class MarketStatsService {
         if (cached) return cached;
         const rjFb = await tryRedis(sym);
         if (rjFb) return rjFb;
-        res = await this.publicApi.getKlines({
+        res = await this.marketData.getCandles({
           symbol: sym,
           interval: '1h',
           limit: 1000,
         });
       } else {
-        this.log.warn(
-          `market stats: ${sym} @ ${baseUrl}: ${errFirst} (на testnet задайте MARKET_STATS_SYMBOL=BTCUSDT или пару из списка testnet)`,
-        );
+        this.log.warn(`market stats: ${sym}: ${res.error}`);
         return null;
       }
     }
     if (!res.ok) {
-      this.log.warn(`market stats: ${sym} @ ${baseUrl}: ${res.error}`);
+      this.log.warn(`market stats: ${sym}: ${res.error}`);
       return null;
     }
 
     const cacheKey = `${CACHE_PREFIX}${sym}`;
-    cached = tryCache(sym);
-    if (cached) return cached;
-    const rjFinal = await tryRedis(sym);
-    if (rjFinal) return rjFinal;
-
-    const candles = res.data
-      .map(parseBinanceKline)
-      .filter((c): c is NonNullable<typeof c> => c != null);
-    if (candles.length < 24) {
+    if (res.candles.length < 24) {
       this.log.warn(`market stats: too few candles for ${sym}`);
       return null;
     }
 
-    const windows = buildHourlyWindows(candles);
-    const w24 = sliceLastHours(candles, 24);
-    const w168 = sliceLastHours(candles, 168);
-    const w720 = sliceLastHours(candles, 720);
+    const windows = buildHourlyWindows(res.candles);
+    const w24 = sliceLastHours(res.candles, 24);
+    const w168 = sliceLastHours(res.candles, 168);
+    const w720 = sliceLastHours(res.candles, 720);
     const windowHighs = {
       h24: maxHighInCandles(w24),
       h168: maxHighInCandles(w168),
@@ -167,30 +136,19 @@ export class MarketStatsService {
     };
     const caution = cautionFromStats(windows);
     const baseDisclaimer =
-      'Справочная аналитика по публичным свечам Binance, не инвестиционная рекомендация.';
+      'Справочная аналитика по публичным свечам, не инвестиционная рекомендация.';
     const report: MarketStatsReport = {
       symbol: sym,
       interval: '1h',
-      candlesUsed: candles.length,
+      candlesUsed: res.candles.length,
       windows,
       windowHighs,
       caution,
       disclaimer: usedFallback
-        ? `${baseDisclaimer} Показаны свечи ${sym}: запрошенный символ на ${baseUrl} недоступен (часто на testnet нет USDTRUB и др.).`
+        ? `${baseDisclaimer} Показаны свечи ${sym}: запрошенный символ недоступен на основной бирже.`
         : baseDisclaimer,
       fetchedAt: new Date().toISOString(),
     };
-
-    const spotSymConfigured = (
-      this.config.get<string>('binance.spotSymbol') ?? 'SOLUSDT'
-    )
-      .toUpperCase()
-      .replace(/\s+/g, '');
-    if (sym.toUpperCase() !== spotSymConfigured) {
-      this.log.warn(
-        `market stats: символ свечей ${sym} ≠ BINANCE_SPOT_SYMBOL=${spotSymConfigured} — фильтры roundtrip должны запрашивать свечи той же пары (getReport(symbol) из автоторговли).`,
-      );
-    }
 
     await this.redis.setJson(cacheKey, report, ttl);
     this.memoryCache.set(cacheKey, { at: now, report });
@@ -211,7 +169,7 @@ export class MarketStatsService {
     };
     const w = report.windows;
     const lines = [
-      `📈 Рынок Spot (${report.symbol})`,
+      `📈 Рынок (${report.symbol})`,
       `Свечи: 1h, использовано ${report.candlesUsed} (макс. запрос 1000).`,
       '',
       `24h: ${fmt(w.h24)}`,
