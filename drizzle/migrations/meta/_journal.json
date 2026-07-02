@@ -8,6 +8,13 @@
       "when": 1779490223672,
       "tag": "0000_parallel_steel_serpent",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1782973189986,
+      "tag": "0001_curvy_toad",
+      "breakpoints": true
     }
   ]
 }

@@ -86,6 +86,12 @@ export const botState = pgTable('BotState', {
   }),
   lossStreakAckFingerprint: text('lossStreakAckFingerprint'),
   lossStreakPauseUntilAt: timestamp('lossStreakPauseUntilAt', { precision: 3 }),
+  /** Символ активной/выбранной позиции (мультивалютная ротация). */
+  activeSymbol: text('activeSymbol'),
+  /** Пауза сканера, когда ни один кандидат не прошёл отбор. */
+  searchCooldownUntilAt: timestamp('searchCooldownUntilAt', { precision: 3 }),
+  /** Карта символ → epoch(ms) до окончания бана после убытка по нему. */
+  symbolCooldowns: jsonb('symbolCooldowns'),
   updatedAt: timestamp('updatedAt', { precision: 3 }).notNull(),
 });
 

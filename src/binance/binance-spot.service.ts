@@ -454,4 +454,86 @@ export class BinanceSpotService {
       };
     }
   }
+
+  /**
+   * Вселенная для сканера: все TRADING *USDT спот-пары с оборотом 24ч.
+   * Два публичных запроса: exchangeInfo (список торгуемых) + ticker/24hr (обороты).
+   */
+  async getUsdtSpotUniverse(): Promise<
+    | {
+        ok: true;
+        tickers: Array<{
+          symbol: string;
+          quoteVolume: number;
+          lastPrice: number;
+          priceChangePercent: number;
+        }>;
+      }
+    | { ok: false; error: string }
+  > {
+    const base = this.getBaseUrl().replace(/\/$/, '');
+    try {
+      const infoRes = await axios.get(`${base}/api/v3/exchangeInfo`, {
+        timeout: 20_000,
+        validateStatus: () => true,
+      });
+      if (infoRes.status < 200 || infoRes.status >= 300) {
+        const err = infoRes.data as { msg?: string };
+        return { ok: false, error: err?.msg ?? `HTTP ${infoRes.status}` };
+      }
+      const info = infoRes.data as {
+        symbols?: Array<{
+          symbol: string;
+          status?: string;
+          quoteAsset?: string;
+          isSpotTradingAllowed?: boolean;
+        }>;
+      };
+      const tradable = new Set(
+        (info.symbols ?? [])
+          .filter(
+            (s) =>
+              s.status === 'TRADING' &&
+              s.quoteAsset === 'USDT' &&
+              s.isSpotTradingAllowed !== false,
+          )
+          .map((s) => s.symbol),
+      );
+      if (tradable.size === 0) {
+        return { ok: false, error: 'Нет торгуемых *USDT пар в exchangeInfo' };
+      }
+
+      const tickRes = await axios.get(`${base}/api/v3/ticker/24hr`, {
+        timeout: 20_000,
+        validateStatus: () => true,
+      });
+      if (tickRes.status < 200 || tickRes.status >= 300) {
+        const err = tickRes.data as { msg?: string };
+        return { ok: false, error: err?.msg ?? `HTTP ${tickRes.status}` };
+      }
+      const rows = tickRes.data as Array<{
+        symbol?: string;
+        quoteVolume?: string;
+        lastPrice?: string;
+        priceChangePercent?: string;
+      }>;
+      const tickers = (Array.isArray(rows) ? rows : [])
+        .filter((r) => r.symbol != null && tradable.has(r.symbol))
+        .map((r) => ({
+          symbol: r.symbol as string,
+          quoteVolume: parseFloat(r.quoteVolume ?? '0'),
+          lastPrice: parseFloat(r.lastPrice ?? '0'),
+          priceChangePercent: parseFloat(r.priceChangePercent ?? '0'),
+        }))
+        .filter((r) => Number.isFinite(r.quoteVolume) && r.lastPrice > 0);
+
+      return { ok: true, tickers };
+    } catch (e) {
+      const err = e as AxiosError<{ msg?: string }>;
+      return {
+        ok: false,
+        error: err.response?.data?.msg ?? err.message ?? 'Unknown error',
+      };
+    }
+  }
 }

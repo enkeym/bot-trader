@@ -19,8 +19,9 @@ import {
   priceHitsTakeProfit,
 } from '../binance/spot-roundtrip.util';
 import { DrizzleService } from '../drizzle/drizzle.service';
-import { botState, orderIntent } from '../drizzle/schema';
+import { botState, orderIntent, type BotStateRow } from '../drizzle/schema';
 import { RegimeService } from '../strategy/regime.service';
+import { SymbolScannerService } from '../strategy/symbol-scanner.service';
 import { RiskService } from '../risk/risk.service';
 import { GigaChatService } from '../ai/gigachat.service';
 import { parseSpotExchangeFill } from './balance-telegram.format';
@@ -112,62 +113,24 @@ export class SimulationService {
     private readonly binanceSpot: BinanceSpotService,
     private readonly regime: RegimeService,
     private readonly ai: GigaChatService,
+    private readonly scanner: SymbolScannerService,
   ) {}
 
   async runPairSimulation(notionalCap: number): Promise<SimulationTickResult> {
-    const symbol = this.config.get<string>('binance.spotSymbol') ?? 'SOLUSDT';
     const spotBaseUrl =
       this.config.get<string>('binance.spotBaseUrl') ??
       'https://api.binance.com';
     const isTestnet = spotBaseUrl.includes('testnet');
     const executionMode = this.config.get<string>('executionMode');
+    const configSymbol =
+      this.config.get<string>('binance.spotSymbol') ?? 'SOLUSDT';
 
     if (!this.binanceSpot.spotExecutionAllowed()) {
       await this.audit.log('warn', 'spot_execution_blocked', {
         message: 'Нет BINANCE_API_KEY / BINANCE_API_SECRET.',
       });
-      return {
-        ok: true,
-        executionMode,
-        orderCreated: false,
-        order: null,
-        isTestnet,
-      };
+      return this.skipResult(executionMode, isTestnet);
     }
-
-    const tick = await this.binanceSpot.getTickerPrice(symbol);
-    if (!tick.ok) {
-      await this.audit.log('warn', 'tick_skip', {
-        reason: 'ticker_failed',
-        error: tick.error,
-        symbol,
-      });
-      return {
-        ok: true,
-        executionMode,
-        orderCreated: false,
-        order: null,
-        isTestnet,
-      };
-    }
-    const markPrice = tick.price;
-
-    const symFil = await this.binanceSpot.getLotSizeFilter(symbol);
-    if (!symFil.ok) {
-      await this.audit.log('warn', 'tick_skip', {
-        reason: 'lot_filter_failed',
-        error: symFil.error,
-        symbol,
-      });
-      return {
-        ok: true,
-        executionMode,
-        orderCreated: false,
-        order: null,
-        isTestnet,
-      };
-    }
-    const { baseAsset, quoteAsset } = symFil;
 
     const st = await this.drizzle.db
       .select()
@@ -176,59 +139,262 @@ export class SimulationService {
       .limit(1)
       .then((r) => r[0] ?? null);
     const tracked = Number(st?.spotTrackedBtc ?? 0);
-    const avgEntry = Number(st?.spotAvgEntryUsdt ?? 0);
-    const prevPeak = Number(st?.spotRoundtripPeakMarkUsdt ?? 0);
-    const prevTrail = Number(st?.spotTrailingStopUsdt ?? 0);
-    const prevTp = Number(st?.spotTpPriceUsdt ?? 0);
-    const prevSl = Number(st?.spotSlPriceUsdt ?? 0);
-    const prevTp1 = Number(st?.spotTp1PriceUsdt ?? 0);
-    const prevTp2 = Number(st?.spotTp2PriceUsdt ?? 0);
-    const prevTp1Done = Boolean(st?.spotTp1Done ?? false);
-    const prevInitialStopDist = Number(st?.spotInitialStopDistUsdt ?? 0);
-    const lastSellAt = st?.spotRoundtripLastSellAt ?? null;
+    const scannerEnabled = this.scanner.enabled();
+    const base = { spotBaseUrl, isTestnet, executionMode };
 
-    const peakMark = computePeakMarkPrice({
-      trackedBtc: tracked,
-      prevPeakMarkUsdt: prevPeak,
-      markPrice,
-    });
-
+    // Управление открытой позицией — только по её символу (без ротации).
     if (tracked > 0) {
-      return this.manageOpenPosition({
-        symbol,
-        spotBaseUrl,
-        isTestnet,
-        executionMode,
-        markPrice,
-        peakMark,
-        tracked,
-        avgEntry,
-        tpPrice: prevTp,
-        slPrice: prevSl,
-        tp1Price: prevTp1,
-        tp2Price: prevTp2,
-        tp1Done: prevTp1Done,
-        initialStopDist: prevInitialStopDist,
-        trailStop: prevTrail,
-        baseAsset,
-        quoteAsset,
-        lot: symFil.lot,
-        minNotionalQuote: symFil.minNotionalQuote,
+      const symbol =
+        scannerEnabled && st?.activeSymbol ? st.activeSymbol : configSymbol;
+      return this.manageSymbol(symbol, st, base);
+    }
+
+    // Флет без сканера — прежнее поведение на одном символе.
+    if (!scannerEnabled) {
+      return this.openOnSymbol(configSymbol, base, {
+        notionalCap,
+        lastSellAt: st?.spotRoundtripLastSellAt ?? null,
       });
     }
 
+    // Флет со сканером — поиск и ротация кандидата «идёт в рост».
+    return this.scanAndOpen(st, base, notionalCap);
+  }
+
+  private skipResult(
+    executionMode: string | undefined,
+    isTestnet: boolean,
+  ): SimulationTickResult {
+    return {
+      ok: true,
+      executionMode,
+      orderCreated: false,
+      order: null,
+      isTestnet,
+    };
+  }
+
+  private async fetchSymbolMeta(symbol: string): Promise<
+    | {
+        ok: true;
+        markPrice: number;
+        lot: { minQty: number; stepSize: number };
+        minNotionalQuote: number;
+        baseAsset: string;
+        quoteAsset: string;
+      }
+    | { ok: false }
+  > {
+    const tick = await this.binanceSpot.getTickerPrice(symbol);
+    if (!tick.ok) {
+      await this.audit.log('warn', 'tick_skip', {
+        reason: 'ticker_failed',
+        error: tick.error,
+        symbol,
+      });
+      return { ok: false };
+    }
+    const symFil = await this.binanceSpot.getLotSizeFilter(symbol);
+    if (!symFil.ok) {
+      await this.audit.log('warn', 'tick_skip', {
+        reason: 'lot_filter_failed',
+        error: symFil.error,
+        symbol,
+      });
+      return { ok: false };
+    }
+    return {
+      ok: true,
+      markPrice: tick.price,
+      lot: symFil.lot,
+      minNotionalQuote: symFil.minNotionalQuote,
+      baseAsset: symFil.baseAsset,
+      quoteAsset: symFil.quoteAsset,
+    };
+  }
+
+  private async manageSymbol(
+    symbol: string,
+    st: BotStateRow | null,
+    base: {
+      spotBaseUrl: string;
+      isTestnet: boolean;
+      executionMode: string | undefined;
+    },
+  ): Promise<SimulationTickResult> {
+    const meta = await this.fetchSymbolMeta(symbol);
+    if (!meta.ok) return this.skipResult(base.executionMode, base.isTestnet);
+
+    const tracked = Number(st?.spotTrackedBtc ?? 0);
+    const peakMark = computePeakMarkPrice({
+      trackedBtc: tracked,
+      prevPeakMarkUsdt: Number(st?.spotRoundtripPeakMarkUsdt ?? 0),
+      markPrice: meta.markPrice,
+    });
+    return this.manageOpenPosition({
+      symbol,
+      spotBaseUrl: base.spotBaseUrl,
+      isTestnet: base.isTestnet,
+      executionMode: base.executionMode,
+      markPrice: meta.markPrice,
+      peakMark,
+      tracked,
+      avgEntry: Number(st?.spotAvgEntryUsdt ?? 0),
+      tpPrice: Number(st?.spotTpPriceUsdt ?? 0),
+      slPrice: Number(st?.spotSlPriceUsdt ?? 0),
+      tp1Price: Number(st?.spotTp1PriceUsdt ?? 0),
+      tp2Price: Number(st?.spotTp2PriceUsdt ?? 0),
+      tp1Done: Boolean(st?.spotTp1Done ?? false),
+      initialStopDist: Number(st?.spotInitialStopDistUsdt ?? 0),
+      trailStop: Number(st?.spotTrailingStopUsdt ?? 0),
+      baseAsset: meta.baseAsset,
+      quoteAsset: meta.quoteAsset,
+      lot: meta.lot,
+      minNotionalQuote: meta.minNotionalQuote,
+    });
+  }
+
+  private async openOnSymbol(
+    symbol: string,
+    base: {
+      spotBaseUrl: string;
+      isTestnet: boolean;
+      executionMode: string | undefined;
+    },
+    opts: { notionalCap: number; lastSellAt: Date | null },
+  ): Promise<SimulationTickResult> {
+    const meta = await this.fetchSymbolMeta(symbol);
+    if (!meta.ok) return this.skipResult(base.executionMode, base.isTestnet);
     return this.tryOpenPosition({
       symbol,
-      spotBaseUrl,
-      isTestnet,
-      executionMode,
-      markPrice,
-      baseAsset,
-      quoteAsset,
-      minNotionalQuote: symFil.minNotionalQuote,
-      notionalCap,
-      lastSellAt,
+      spotBaseUrl: base.spotBaseUrl,
+      isTestnet: base.isTestnet,
+      executionMode: base.executionMode,
+      markPrice: meta.markPrice,
+      baseAsset: meta.baseAsset,
+      quoteAsset: meta.quoteAsset,
+      minNotionalQuote: meta.minNotionalQuote,
+      notionalCap: opts.notionalCap,
+      lastSellAt: opts.lastSellAt,
     });
+  }
+
+  private async scanAndOpen(
+    st: BotStateRow | null,
+    base: {
+      spotBaseUrl: string;
+      isTestnet: boolean;
+      executionMode: string | undefined;
+    },
+    notionalCap: number,
+  ): Promise<SimulationTickResult> {
+    const now = Date.now();
+    const searchUntil = st?.searchCooldownUntilAt
+      ? new Date(st.searchCooldownUntilAt).getTime()
+      : 0;
+    if (searchUntil > now) {
+      await this.audit.log('info', 'scanner_search_cooldown', {
+        resumeAt: new Date(searchUntil).toISOString(),
+      });
+      return this.skipResult(base.executionMode, base.isTestnet);
+    }
+
+    const cooldowns = this.readSymbolCooldowns(st);
+    const banned = new Set<string>();
+    for (const [sym, until] of Object.entries(cooldowns)) {
+      if (until > now) banned.add(sym);
+    }
+
+    const wait = this.config.get<number>('scanner.searchCooldownMs') ?? 600_000;
+    const candidates = await this.scanner.rankCandidates(banned);
+    if (candidates.length === 0) {
+      await this.setSearchCooldown(now + wait);
+      await this.audit.log('info', 'scanner_no_candidate', {
+        excluded: banned.size,
+        searchCooldownMs: wait,
+      });
+      return this.skipResult(base.executionMode, base.isTestnet);
+    }
+
+    const maxEval = this.config.get<number>('scanner.maxEntryEvaluations') ?? 5;
+    const lastSellAt = st?.spotRoundtripLastSellAt ?? null;
+    for (const cand of candidates.slice(0, maxEval)) {
+      const res = await this.openOnSymbol(cand.symbol, base, {
+        notionalCap,
+        lastSellAt,
+      });
+      if (res.orderCreated) {
+        await this.setActiveSymbol(cand.symbol);
+        await this.audit.log('info', 'scanner_entered', {
+          symbol: cand.symbol,
+          score: cand.score,
+          returnPct: cand.returnPct,
+          adx: cand.adx,
+        });
+        return res;
+      }
+    }
+
+    // Ни один кандидат не открылся — короткая пауза до следующего скана.
+    await this.setSearchCooldown(now + wait);
+    return this.skipResult(base.executionMode, base.isTestnet);
+  }
+
+  private readSymbolCooldowns(st: BotStateRow | null): Record<string, number> {
+    const raw = st?.symbolCooldowns;
+    if (raw == null || typeof raw !== 'object') return {};
+    const out: Record<string, number> = {};
+    for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+      const n = typeof v === 'number' ? v : Number(v);
+      if (Number.isFinite(n)) out[k] = n;
+    }
+    return out;
+  }
+
+  private async setSearchCooldown(untilMs: number) {
+    await this.drizzle.db
+      .update(botState)
+      .set({ searchCooldownUntilAt: new Date(untilMs), updatedAt: new Date() })
+      .where(eq(botState.id, BOT_STATE_ID));
+  }
+
+  private async setActiveSymbol(symbol: string) {
+    await this.drizzle.db
+      .update(botState)
+      .set({
+        activeSymbol: symbol,
+        searchCooldownUntilAt: null,
+        updatedAt: new Date(),
+      })
+      .where(eq(botState.id, BOT_STATE_ID));
+  }
+
+  /** Позиция закрыта: снять активный символ; при убытке — забанить символ. */
+  private async onPositionClosed(symbol: string, realizedPnl: number) {
+    const st = await this.drizzle.db
+      .select()
+      .from(botState)
+      .where(eq(botState.id, BOT_STATE_ID))
+      .limit(1)
+      .then((r) => r[0] ?? null);
+    const cooldowns = this.readSymbolCooldowns(st);
+    const now = Date.now();
+    for (const [k, until] of Object.entries(cooldowns)) {
+      if (until <= now) delete cooldowns[k];
+    }
+    if (realizedPnl < 0) {
+      const ban =
+        this.config.get<number>('scanner.symbolLossCooldownMs') ?? 3_600_000;
+      cooldowns[symbol] = now + ban;
+    }
+    await this.drizzle.db
+      .update(botState)
+      .set({
+        activeSymbol: null,
+        symbolCooldowns: cooldowns,
+        updatedAt: new Date(),
+      })
+      .where(eq(botState.id, BOT_STATE_ID));
   }
 
   private async manageOpenPosition(p: {
@@ -390,11 +556,16 @@ export class SimulationService {
 
       const activationMult =
         this.config.get<number>('strategy.atrTrailActivationMult') ?? 0.7;
+      const trailMultBeforeTp1 =
+        this.config.get<number>('strategy.trailDistMultBeforeTp1') ?? 1.0;
+      const trailMultAfterTp1 =
+        this.config.get<number>('strategy.trailDistMultAfterTp1') ?? 1.2;
       // Базовая дистанция риска — зафиксирована при входе; иначе fallback на текущую SL-разницу.
       const baseRiskDist =
         initialStopDist > 0 ? initialStopDist : Math.max(0, avgEntry - slPrice);
-      // После TP1 трейл ужимается, чтобы фиксировать прибыль на остатке.
-      const trailDist = tp1Done ? baseRiskDist * 0.6 : baseRiskDist;
+      // После TP1 трейл даёт остатку дышать (шире базового риска), давая прибыли расти.
+      const trailDist =
+        baseRiskDist * (tp1Done ? trailMultAfterTp1 : trailMultBeforeTp1);
       const activationAbs = baseRiskDist * activationMult;
       const profitAbs = markPrice - avgEntry;
       let newTrail = trailStop;
@@ -510,6 +681,10 @@ export class SimulationService {
           initialStopDist: 0,
           recordSellCooldown: false,
         });
+        // Пыль ниже minNotional — позиция брошена: снять активный символ.
+        if (this.scanner.enabled()) {
+          await this.onPositionClosed(symbol, 0);
+        }
       } else {
         await this.audit.log('info', 'tick_skip', {
           reason: 'sell_qty_unavailable',
@@ -595,6 +770,11 @@ export class SimulationService {
       initialStopDist: newInitialStopDist,
       recordSellCooldown: after.trackedBtc <= 1e-12,
     });
+
+    // Ротация: позиция полностью закрыта — снять активный символ (и забанить при убытке).
+    if (this.scanner.enabled() && after.trackedBtc <= 1e-12) {
+      await this.onPositionClosed(symbol, realizedEst);
+    }
 
     const payload: SpotLivePayload = {
       spot: {

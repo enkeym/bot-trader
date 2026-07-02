@@ -1,0 +1,244 @@
+import { Injectable, Logger } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { BinancePublicService } from '../binance/binance-public.service';
+import { BinanceSpotService } from '../binance/binance-spot.service';
+import { RedisService } from '../redis/redis.service';
+import {
+  parseBinanceKline,
+  type KlineCandle,
+} from '../market/market-stats.util';
+import { adxLast, atrLast, ema, emaLast } from './ta.service';
+
+const UNIVERSE_CACHE_KEY = 'scanner:universe:v1';
+
+export interface CandidateRank {
+  symbol: string;
+  score: number;
+  returnPct: number;
+  atrPercent: number;
+  adx: number;
+}
+
+export interface MomentumInput {
+  candles: KlineCandle[];
+  lookback: number;
+  slopeLookback: number;
+  minAtrPercent: number;
+  adxFloor: number;
+}
+
+export interface MomentumRank {
+  ok: boolean;
+  score: number;
+  breakdown: Record<string, number>;
+  returnPct: number;
+  atrPercent: number;
+  adx: number;
+  reason?: string;
+}
+
+function clampRound(v: number, lo: number, hi: number): number {
+  if (!Number.isFinite(v)) return lo;
+  return Math.max(lo, Math.min(hi, Math.round(v)));
+}
+
+/**
+ * Ранжирование «идёт в рост» по 1h-свечам (чистая математика, без AI):
+ * доходность за N баров + наклон EMA50 + ADX + всплеск объёма.
+ * Жёсткие фильтры (ok=false): мало истории, доходность ≤ 0, ADX ниже floor,
+ * волатильность ниже минимума. Это грубый отбор — тонкий гейт делает
+ * RegimeService.evaluateBuySetup + AI-подтверждение.
+ */
+export function computeMomentumRank(i: MomentumInput): MomentumRank {
+  const breakdown: Record<string, number> = {};
+  const need = Math.max(55, i.lookback + 2);
+  if (i.candles.length < need) {
+    return {
+      ok: false,
+      score: 0,
+      breakdown,
+      returnPct: 0,
+      atrPercent: 0,
+      adx: 0,
+      reason: 'insufficient_history',
+    };
+  }
+
+  const closes = i.candles.map((c) => c.close);
+  const lastClose = closes[closes.length - 1];
+  const past = closes[closes.length - 1 - i.lookback];
+  const returnPct = past > 0 ? (lastClose / past - 1) * 100 : 0;
+
+  const ema50Arr = ema(closes, 50);
+  const ema50 = ema50Arr[ema50Arr.length - 1];
+  const slopeIdx = Math.max(
+    0,
+    ema50Arr.length - 1 - Math.max(1, i.slopeLookback),
+  );
+  const ema50Back = ema50Arr[slopeIdx] ?? ema50;
+  const slopePct = ema50Back > 0 ? ((ema50 - ema50Back) / ema50Back) * 100 : 0;
+
+  const ema20 = emaLast(closes, 20);
+  const adx = adxLast(i.candles, 14);
+  const atr = atrLast(i.candles, 14);
+  const atrPercent =
+    lastClose > 0 && Number.isFinite(atr) ? (atr / lastClose) * 100 : 0;
+
+  // Всплеск объёма: последний бар против среднего за 20 (без текущего).
+  const volWindow = i.candles.slice(-21, -1);
+  const vols = volWindow
+    .map((c) => c.volume ?? 0)
+    .filter((v) => Number.isFinite(v) && v >= 0);
+  const avgVol =
+    vols.length > 0 ? vols.reduce((a, b) => a + b, 0) / vols.length : 0;
+  const lastVol = i.candles[i.candles.length - 1]?.volume ?? 0;
+  const volTrend = avgVol > 0 ? lastVol / avgVol : 1;
+
+  // Жёсткие фильтры отсева.
+  if (!(returnPct > 0)) {
+    return {
+      ok: false,
+      score: 0,
+      breakdown,
+      returnPct,
+      atrPercent,
+      adx,
+      reason: 'not_rising',
+    };
+  }
+  if (adx < i.adxFloor) {
+    return {
+      ok: false,
+      score: 0,
+      breakdown,
+      returnPct,
+      atrPercent,
+      adx,
+      reason: 'weak_trend',
+    };
+  }
+  if (atrPercent < i.minAtrPercent) {
+    return {
+      ok: false,
+      score: 0,
+      breakdown,
+      returnPct,
+      atrPercent,
+      adx,
+      reason: 'low_volatility',
+    };
+  }
+
+  breakdown.momentum = clampRound(returnPct * 3, 0, 40);
+  breakdown.slope = clampRound(slopePct * 8, 0, 20);
+  breakdown.adx = adx >= 30 ? 20 : adx >= 20 ? 14 : adx >= 15 ? 8 : 0;
+  breakdown.volume = volTrend >= 1.3 ? 10 : volTrend >= 1.0 ? 6 : 0;
+  breakdown.emaStack =
+    lastClose > ema20 && ema20 > ema50 ? 10 : lastClose > ema20 ? 5 : 0;
+
+  const score = Object.values(breakdown).reduce((a, b) => a + b, 0);
+  return { ok: true, score, breakdown, returnPct, atrPercent, adx };
+}
+
+/**
+ * Сканер вселенной: выбирает топ-N *USDT пар по обороту 24ч и ранжирует их
+ * по моментуму. Возвращает отсортированный список кандидатов «идёт в рост».
+ */
+@Injectable()
+export class SymbolScannerService {
+  private readonly log = new Logger(SymbolScannerService.name);
+
+  constructor(
+    private readonly config: ConfigService,
+    private readonly spot: BinanceSpotService,
+    private readonly publicApi: BinancePublicService,
+    private readonly redis: RedisService,
+  ) {}
+
+  private cfg(key: string, fallback: number): number {
+    const v = this.config.get<number>(key);
+    return typeof v === 'number' && Number.isFinite(v) ? v : fallback;
+  }
+
+  enabled(): boolean {
+    return this.config.get<boolean>('scanner.enabled') === true;
+  }
+
+  /** Топ-N символов по обороту 24ч (с кэшем в Redis). */
+  async getUniverseSymbols(): Promise<string[]> {
+    const cached = await this.redis.getJson<string[]>(UNIVERSE_CACHE_KEY);
+    if (cached && cached.length > 0) return cached;
+
+    const universeSize = this.cfg('scanner.universeSize', 30);
+    const minQuoteVol = this.cfg('scanner.minQuoteVolume24h', 0);
+    const ttl = this.cfg('scanner.cacheTtlSec', 300);
+
+    const res = await this.spot.getUsdtSpotUniverse();
+    if (!res.ok) {
+      this.log.warn(`universe fetch failed: ${res.error}`);
+      return [];
+    }
+    const symbols = res.tickers
+      .filter((t) => t.quoteVolume >= minQuoteVol)
+      .sort((a, b) => b.quoteVolume - a.quoteVolume)
+      .slice(0, universeSize)
+      .map((t) => t.symbol);
+
+    if (symbols.length > 0) {
+      await this.redis.setJson(UNIVERSE_CACHE_KEY, symbols, ttl);
+    }
+    return symbols;
+  }
+
+  /**
+   * Ранжированные кандидаты (исключая символы в cooldown), лучшие — первыми.
+   * Тянет 1h-свечи не более чем по scanner.maxSymbolsPerScan символам.
+   */
+  async rankCandidates(
+    exclude: Set<string> = new Set(),
+  ): Promise<CandidateRank[]> {
+    const maxScan = this.cfg('scanner.maxSymbolsPerScan', 20);
+    const minScore = this.cfg('scanner.candidateMinScore', 35);
+    const lookback = this.cfg('scanner.momentumLookback', 24);
+    const slopeLookback = this.cfg('strategy.ema50Slope4hLookback', 6);
+    const minAtrPercent = this.cfg('strategy.minAtrPercent', 0.4);
+    const adxFloor = this.cfg('strategy.adxMin', 14);
+    const klinesLimit = this.cfg('scanner.klinesLimit', 120);
+
+    const universe = (await this.getUniverseSymbols())
+      .filter((s) => !exclude.has(s))
+      .slice(0, maxScan);
+    if (universe.length === 0) return [];
+
+    const ranked: CandidateRank[] = [];
+    for (const symbol of universe) {
+      const kl = await this.publicApi.getKlines({
+        symbol,
+        interval: '1h',
+        limit: klinesLimit,
+      });
+      if (!kl.ok) continue;
+      const candles = kl.data
+        .map(parseBinanceKline)
+        .filter((c): c is KlineCandle => c != null);
+      const rank = computeMomentumRank({
+        candles,
+        lookback,
+        slopeLookback,
+        minAtrPercent,
+        adxFloor,
+      });
+      if (rank.ok && rank.score >= minScore) {
+        ranked.push({
+          symbol,
+          score: rank.score,
+          returnPct: rank.returnPct,
+          atrPercent: rank.atrPercent,
+          adx: rank.adx,
+        });
+      }
+    }
+
+    return ranked.sort((a, b) => b.score - a.score);
+  }
+}

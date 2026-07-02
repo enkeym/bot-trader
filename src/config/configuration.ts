@@ -100,15 +100,23 @@ export default () => ({
     atrPeriod: parseInt(process.env.ATR_PERIOD ?? '14', 10),
     /** Множитель ATR для стоп-лосса (SL = entry − multSL × ATR). */
     atrSlMult: parseFloat(process.env.ATR_SL_MULT ?? '1.0'),
-    /** Ближний тейк (TP1) — частичная фиксация ~50% позиции. */
-    atrTp1Mult: parseFloat(process.env.ATR_TP1_MULT ?? '1.0'),
-    /** Дальний тейк (TP2) — закрытие остатка после TP1. */
-    atrTp2Mult: parseFloat(process.env.ATR_TP2_MULT ?? '2.5'),
-    /** Доля позиции, которую закрываем на TP1 (0.1..0.9). */
-    tp1SellFraction: parseFloat(process.env.TP1_SELL_FRACTION ?? '0.5'),
+    /** Ближний тейк (TP1) — частичная фиксация части позиции подальше (1.5R). */
+    atrTp1Mult: parseFloat(process.env.ATR_TP1_MULT ?? '1.5'),
+    /** Дальний тейк (TP2) — закрытие остатка после TP1 (даём прибыли расти). */
+    atrTp2Mult: parseFloat(process.env.ATR_TP2_MULT ?? '3.5'),
+    /** Доля позиции, которую закрываем на TP1 (0.1..0.9). Меньше = больше едет в тренд. */
+    tp1SellFraction: parseFloat(process.env.TP1_SELL_FRACTION ?? '0.33'),
     /** После какого профита в ATR включаем трейлинг-стоп. */
     atrTrailActivationMult: parseFloat(
       process.env.ATR_TRAIL_ACTIVATION_MULT ?? '0.7',
+    ),
+    /** Множитель дистанции трейла до TP1 (× базового риска 1R). */
+    trailDistMultBeforeTp1: parseFloat(
+      process.env.TRAIL_DIST_MULT_BEFORE_TP1 ?? '1.0',
+    ),
+    /** Множитель дистанции трейла после TP1: >1 даёт остатку дышать. */
+    trailDistMultAfterTp1: parseFloat(
+      process.env.TRAIL_DIST_MULT_AFTER_TP1 ?? '1.2',
     ),
     /** Минимальный ADX(14) — нижний floor; основной отбор делает скоринг. */
     adxMin: parseFloat(process.env.ADX_MIN ?? '14'),
@@ -159,8 +167,13 @@ export default () => ({
     ),
     /** Потолок ширины ATR-стопа в %. Шире — skip (сайзинг по риску ломается). */
     maxSlPercent: parseFloat(process.env.MAX_SL_PERCENT ?? '3.0'),
-    /** Минимальный скор для входа (0..~100). */
+    /** Минимальный скор для входа (0..~130 с моментум-компонентами). */
     minScore: parseFloat(process.env.STRATEGY_MIN_SCORE ?? '55'),
+    /** Сколько баров назад искать максимум для детектора пробоя (моментум). */
+    breakoutLookback: parseInt(process.env.BREAKOUT_LOOKBACK ?? '20', 10),
+    /** Включить моментум-профиль входа (пробой/ускорение) в дополнение к откату. */
+    momentumEntryEnabled:
+      (process.env.MOMENTUM_ENTRY_ENABLED ?? 'true') === 'true',
   },
   ai: {
     provider: 'gigachat',
@@ -218,5 +231,48 @@ export default () => ({
     fallbackKlinesSymbol: (
       process.env.MARKET_STATS_FALLBACK_SYMBOL ?? 'BTCUSDT'
     ).trim(),
+  },
+  scanner: {
+    /** Включить мультивалютный сканер и ротацию. Выкл = торговля BINANCE_SPOT_SYMBOL. */
+    enabled: (process.env.SCANNER_ENABLED ?? 'false') === 'true',
+    /** Сколько топ-символов по обороту 24ч держать во вселенной. */
+    universeSize: parseInt(process.env.SCANNER_UNIVERSE_SIZE ?? '30', 10),
+    /** Минимальный оборот 24ч (в quote/USDT) для попадания во вселенную. */
+    minQuoteVolume24h: parseFloat(
+      process.env.SCANNER_MIN_QUOTE_VOLUME_24H ?? '0',
+    ),
+    /** Порог моментум-скора кандидата (0..~90). */
+    candidateMinScore: parseFloat(
+      process.env.SCANNER_CANDIDATE_MIN_SCORE ?? '35',
+    ),
+    /** Окно доходности для моментума (в 1h-барах). */
+    momentumLookback: parseInt(
+      process.env.SCANNER_MOMENTUM_LOOKBACK ?? '24',
+      10,
+    ),
+    /** Лимит 1h-свечей на символ при скане. */
+    klinesLimit: parseInt(process.env.SCANNER_KLINES_LIMIT ?? '120', 10),
+    /** Максимум символов, по которым тянем свечи за один скан (rate-limit). */
+    maxSymbolsPerScan: parseInt(
+      process.env.SCANNER_MAX_SYMBOLS_PER_SCAN ?? '20',
+      10,
+    ),
+    /** Сколько кандидатов пробовать открыть за тик (evaluateBuySetup+AI). */
+    maxEntryEvaluations: parseInt(
+      process.env.SCANNER_MAX_ENTRY_EVALUATIONS ?? '5',
+      10,
+    ),
+    /** Пауза сканера, когда нет кандидатов (мс). */
+    searchCooldownMs: parseInt(
+      process.env.SCANNER_SEARCH_COOLDOWN_MS ?? '600000',
+      10,
+    ),
+    /** Бан символа после убытка по нему (мс). */
+    symbolLossCooldownMs: parseInt(
+      process.env.SCANNER_SYMBOL_LOSS_COOLDOWN_MS ?? '3600000',
+      10,
+    ),
+    /** TTL кэша вселенной (сек). */
+    cacheTtlSec: parseInt(process.env.SCANNER_CACHE_TTL_SEC ?? '300', 10),
   },
 });
