@@ -115,6 +115,8 @@ export class RegimeService {
     );
     const maxSlPercent = this.cfgNum('strategy.maxSlPercent', 3.0);
     const minScore = this.cfgNum('strategy.minScore', 55);
+    const breakoutLookback = this.cfgNum('strategy.breakoutLookback', 20);
+    const momentumEnabled = this.cfgBool('strategy.momentumEntryEnabled', true);
 
     const [c1h, c4h] = await Promise.all([
       this.fetchCandles(symbol, '1h', 300),
@@ -243,6 +245,14 @@ export class RegimeService {
         ? last3.reduce((m, k) => Math.min(m, k.low), Infinity)
         : NaN;
 
+    // Максимум за N предыдущих баров (без текущего) — база детектора пробоя (моментум).
+    const priorWindow = c1h.candles.slice(-(breakoutLookback + 1), -1);
+    const priorHighN =
+      priorWindow.length > 0
+        ? priorWindow.reduce((m, k) => Math.max(m, k.high), -Infinity)
+        : NaN;
+    diagnostics.priorHighN = Number.isFinite(priorHighN) ? priorHighN : 0;
+
     let volumeConfirmed = true;
     if (volumeConfirm) {
       const window = c1h.candles.slice(-21, -1);
@@ -275,6 +285,9 @@ export class RegimeService {
       volumeConfirm,
       volumeConfirmed,
       pullbackBufferPct,
+      ema50,
+      priorHighN,
+      momentumEnabled,
     });
 
     diagnostics.score = scoring.score;
@@ -356,6 +369,12 @@ interface ScoreInput {
   volumeConfirm: boolean;
   volumeConfirmed: boolean;
   pullbackBufferPct: number;
+  /** EMA50(1h) для проверки стека EMA20>EMA50>EMA200 (моментум). */
+  ema50?: number;
+  /** Максимум за N предыдущих баров — детектор пробоя (моментум). */
+  priorHighN?: number;
+  /** Включён ли моментум-профиль скоринга (пробой/ускорение). По умолчанию да. */
+  momentumEnabled?: boolean;
 }
 
 /**
@@ -399,16 +418,43 @@ export function computeBuyScore(i: ScoreInput): {
 
   const rsiRising = Number.isFinite(i.rsi14Prev) && i.rsi14 > i.rsi14Prev;
   let rsiPts: number;
-  if (i.rsi14 > 68) rsiPts = -15;
-  else if (i.rsi14 >= 38 && i.rsi14 <= 52) rsiPts = rsiRising ? 20 : 8;
-  else if (i.rsi14 > 52 && i.rsi14 <= 60) rsiPts = rsiRising ? 12 : 6;
-  else if (i.rsi14 > 60 && i.rsi14 <= 68) rsiPts = 4;
+  if (i.rsi14 > 70)
+    rsiPts = -12; // перекупленность — штраф
+  else if (i.rsi14 >= 38 && i.rsi14 <= 52)
+    rsiPts = rsiRising ? 20 : 8; // откат с разворотом вверх
+  else if (i.rsi14 > 52 && i.rsi14 <= 60) rsiPts = rsiRising ? 14 : 6;
+  else if (i.rsi14 > 60 && i.rsi14 <= 70)
+    rsiPts = rsiRising ? 10 : 4; // моментум-зона (растущий RSI)
   else rsiPts = 5;
   breakdown.rsi = rsiPts;
 
   breakdown.volume = !i.volumeConfirm ? 7 : i.volumeConfirmed ? 7 : 0;
 
   breakdown.ema200 = i.mark > i.ema200 ? 8 : 0;
+
+  // Моментум: стек EMA20>EMA50>EMA200 (сила восходящего порядка средних).
+  const ema50v = i.ema50;
+  breakdown.emaStack =
+    ema50v != null && Number.isFinite(ema50v)
+      ? i.ema20 > ema50v && ema50v > i.ema200
+        ? 10
+        : i.ema20 > ema50v
+          ? 5
+          : 0
+      : 0;
+
+  // Моментум: пробой N-барного максимума (или подход к нему в пределах 0.3 ATR).
+  let breakoutPts = 0;
+  if (
+    i.momentumEnabled !== false &&
+    Number.isFinite(i.priorHighN ?? NaN) &&
+    (i.priorHighN ?? 0) > 0
+  ) {
+    const priorHigh = i.priorHighN as number;
+    if (i.mark >= priorHigh) breakoutPts = 15;
+    else if ((priorHigh - i.mark) / atrSafe <= 0.3) breakoutPts = 8;
+  }
+  breakdown.breakout = breakoutPts;
 
   const swingBufferAtr =
     Number.isFinite(i.swingLow4h) && i.swingLow4h > 0

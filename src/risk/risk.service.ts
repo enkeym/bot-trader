@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { and, count, desc, gte, lt, like } from 'drizzle-orm';
+import { and, count, desc, eq, gte, lt, like } from 'drizzle-orm';
 import {
   isWithinTradingScheduleUtc,
   parseTradingDaysUtc,
@@ -8,7 +8,7 @@ import {
 } from '../config/trading-schedule.util';
 import { BinanceSpotService } from '../binance/binance-spot.service';
 import { DrizzleService } from '../drizzle/drizzle.service';
-import { orderIntent } from '../drizzle/schema';
+import { botState, orderIntent } from '../drizzle/schema';
 
 export type AutotradeCircuitReason = 'equity_drawdown_vs_baseline';
 
@@ -196,7 +196,16 @@ export class RiskService {
       return { ok: true };
     }
 
-    const symbol = this.config.get<string>('binance.spotSymbol') ?? 'SOLUSDT';
+    const stateRow = await this.drizzle.db
+      .select({ activeSymbol: botState.activeSymbol })
+      .from(botState)
+      .where(eq(botState.id, 'default'))
+      .limit(1)
+      .then((r) => r[0] ?? null);
+    const symbol =
+      stateRow?.activeSymbol ??
+      this.config.get<string>('binance.spotSymbol') ??
+      'SOLUSDT';
     const tick = await this.binanceSpot.getTickerPrice(symbol);
     if (!tick.ok) return { ok: true };
 

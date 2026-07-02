@@ -262,6 +262,9 @@ describe('computeBuyScore', () => {
     volumeConfirm: true,
     volumeConfirmed: true,
     pullbackBufferPct: 0.25,
+    ema50: 97,
+    priorHighN: 100,
+    momentumEnabled: true,
   };
 
   it('идеальный сетап даёт высокий скор', () => {
@@ -291,5 +294,25 @@ describe('computeBuyScore', () => {
   it('объём не подтверждён → ноль баллов за объём', () => {
     const r = computeBuyScore({ ...baseInput, volumeConfirmed: false });
     expect(r.breakdown.volume).toBe(0);
+  });
+
+  it('стек EMA20>EMA50>EMA200 даёт баллы за emaStack', () => {
+    expect(computeBuyScore(baseInput).breakdown.emaStack).toBe(10);
+    const noStack = computeBuyScore({ ...baseInput, ema50: 100 });
+    expect(noStack.breakdown.emaStack).toBe(0);
+  });
+
+  it('пробой N-барного максимума даёт баллы за breakout', () => {
+    const brk = computeBuyScore({ ...baseInput, mark: 101, priorHighN: 100 });
+    expect(brk.breakdown.breakout).toBe(15);
+    const far = computeBuyScore({ ...baseInput, mark: 100, priorHighN: 105 });
+    expect(far.breakdown.breakout).toBe(0);
+    const off = computeBuyScore({
+      ...baseInput,
+      mark: 101,
+      priorHighN: 100,
+      momentumEnabled: false,
+    });
+    expect(off.breakdown.breakout).toBe(0);
   });
 });
