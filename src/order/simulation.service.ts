@@ -1286,12 +1286,23 @@ export class SimulationService {
    * Все суммы идут с процентом изменения.
    */
   async buildTelegramTradingReport(): Promise<string> {
-    const symbol = this.config.get<string>('binance.spotSymbol') ?? 'SOLUSDT';
+    const defaultSymbol =
+      this.config.get<string>('binance.spotSymbol') ?? 'SOLUSDT';
     const spotBaseUrl =
       this.config.get<string>('binance.spotBaseUrl') ??
       'https://api.binance.com';
     const isTestnet = spotBaseUrl.includes('testnet');
     const hasKeys = this.binanceSpot.spotExecutionAllowed();
+
+    const bal = hasKeys ? await this.binanceSpot.getAccountBalances() : null;
+    const st = await this.drizzle.db
+      .select()
+      .from(botState)
+      .where(eq(botState.id, BOT_STATE_ID))
+      .limit(1)
+      .then((r) => r[0] ?? null);
+    // Реальная активная пара (мультивалютная ротация), а не дефолт из конфига.
+    const symbol = st?.activeSymbol ?? defaultSymbol;
 
     const pairFil = await this.binanceSpot.getLotSizeFilter(symbol);
     const baseAsset = pairFil.ok
@@ -1303,13 +1314,6 @@ export class SimulationService {
       await this.binanceSpot.getTicker24hr(symbol);
     const mark = tick24.ok ? tick24.lastPrice : NaN;
 
-    const bal = hasKeys ? await this.binanceSpot.getAccountBalances() : null;
-    const st = await this.drizzle.db
-      .select()
-      .from(botState)
-      .where(eq(botState.id, BOT_STATE_ID))
-      .limit(1)
-      .then((r) => r[0] ?? null);
     const tracked = st?.spotTrackedBtc != null ? Number(st.spotTrackedBtc) : 0;
     const avgE = st?.spotAvgEntryUsdt != null ? Number(st.spotAvgEntryUsdt) : 0;
     const tpPrice =
