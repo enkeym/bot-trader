@@ -5,6 +5,7 @@
 	migrate migrate-dev \
 	clean clean-data clean-all lint test
 
+export COMPOSE_BAKE ?= false
 COMPOSE := docker compose
 SLEEP_DB := sleep 3
 # Совпадает с `name:` в docker-compose.yml (label образов compose)
