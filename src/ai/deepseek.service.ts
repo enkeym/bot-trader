@@ -1,0 +1,617 @@
+import { Injectable, Logger } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import axios, { type AxiosRequestConfig } from 'axios';
+import { createHash } from 'crypto';
+
+export interface AiEntryContext {
+  symbol: string;
+  markPrice: number;
+  ema20: number;
+  ema50: number;
+  ema200: number;
+  ema20_4h: number;
+  ema50_4h: number;
+  /** Разница EMA50(4h) текущая vs N свечей назад — оценка силы тренда. */
+  ema50Slope4h: number;
+  rsi14: number;
+  /** RSI(14) предыдущей свечи — для определения разворота. */
+  rsi14Prev: number;
+  adx14: number;
+  atr14: number;
+  atrPercent?: number;
+  slPercent: number;
+  /** Ближний тейк (частичная фиксация ~50%). */
+  tp1Percent: number;
+  /** Дальний тейк (остаток позиции). */
+  tp2Percent: number;
+  /** Скор техстратегии (0..~100). */
+  score: number;
+  /** Глубина отката к EMA20(1h) в долях ATR (>0 — дип к/ниже EMA20). */
+  pullbackDepthAtr: number;
+  trend4hUp: boolean;
+  recentCloses1h: number[];
+  recentCloses4h: number[];
+}
+
+export interface AiDecision {
+  action: 'BUY' | 'SKIP' | null;
+  confidence: number | null;
+  reason: string;
+  /** Краткий новостной фон, если модель искала в интернете. */
+  news: string | null;
+  /** Ссылки, использованные веб-поиском. */
+  sources: string[];
+  /** true — модель реально ответила; false — fail-open (решает техстратегия). */
+  consulted: boolean;
+}
+
+/** Снимок состояния ИИ для меню статистики. */
+export interface AiRuntimeStatus {
+  /** Флаг включён и ключ задан. */
+  configured: boolean;
+  model: string;
+  webSearch: boolean;
+  /** Без ИИ входы запрещены (fail-closed). */
+  required: boolean;
+  /** Ответил ли API на проверку связи. null — проверка не выполнялась. */
+  reachable: boolean | null;
+  pingMs: number | null;
+  /** Последний успешный ответ модели. */
+  lastConsultedAt: Date | null;
+  lastDecision: {
+    action: 'BUY' | 'SKIP';
+    confidence: number;
+    symbol: string;
+  } | null;
+  lastError: { reason: string; at: Date } | null;
+  /** Пауза после 429. */
+  blockedUntil: Date | null;
+}
+
+type CacheEntry = { at: number; decision: AiDecision };
+type ChatOutcome =
+  | { kind: 'decision'; decision: AiDecision }
+  | { kind: 'web_search_unsupported' };
+
+const RATE_LIMIT_PAUSE_MS = 15 * 60_000;
+const PING_CACHE_MS = 60_000;
+const ANTHROPIC_VERSION = '2023-06-01';
+/** Серверный инструмент веб-поиска DeepSeek (доступен только на /anthropic). */
+const WEB_SEARCH_TOOL_TYPE = 'web_search_20260209';
+
+const SYSTEM_PROMPT =
+  'Ты — строгий риск-менеджер крипто-трейдинга. Твоя задача — отсеивать слабые ' +
+  'входы: по умолчанию ты скептичен. Ты работаешь по чеклисту и не выдумываешь ' +
+  'данные, которых нет во входе или в результатах поиска. ' +
+  'Ответ — СТРОГО валидный JSON без markdown и комментариев по схеме: ' +
+  '{"action":"BUY"|"SKIP","confidence":0-100,"reason":"одна короткая фраза",' +
+  '"news":"новостной фон одной фразой или пустая строка"}.';
+
+/**
+ * DeepSeek (V4): подтверждение входа. Fail-open при ошибках — решение остаётся
+ * за техстратегией, если не включён DEEPSEEK_REQUIRED.
+ *
+ * Транспорт:
+ * - без веб-поиска — OpenAI-совместимый `/chat/completions` с `response_format=json_object`;
+ * - с веб-поиском — Anthropic-совместимый `/anthropic/v1/messages` с серверным
+ *   инструментом `web_search_*` (только там DeepSeek его поддерживает). Если аккаунт
+ *   инструмент не отдаёт, поиск отключается на лету и запрос повторяется без него.
+ */
+@Injectable()
+export class DeepSeekService {
+  private readonly log = new Logger(DeepSeekService.name);
+  private readonly cache = new Map<string, CacheEntry>();
+  private blockedUntil = 0;
+  /** Веб-поиск отключён в рантайме: API отверг инструмент. */
+  private webSearchDisabledAtRuntime = false;
+  private lastConsultedAt: Date | null = null;
+  private lastDecision: AiRuntimeStatus['lastDecision'] = null;
+  private lastError: AiRuntimeStatus['lastError'] = null;
+  private pingCache: { at: number; ok: boolean; ms: number } | null = null;
+
+  constructor(private readonly config: ConfigService) {}
+
+  /** Ключ задан и фильтр включён. */
+  isConfigured(): boolean {
+    return this.enabledFlag() && this.apiKey().length > 0;
+  }
+
+  /** Без ответа ИИ входы запрещены. */
+  isRequired(): boolean {
+    return this.config.get<boolean>('ai.deepseek.required') ?? false;
+  }
+
+  async confirmEntry(ctx: AiEntryContext): Promise<AiDecision> {
+    if (!this.isConfigured()) return failOpen('deepseek_disabled');
+    if (Date.now() < this.blockedUntil)
+      return failOpen('deepseek_rate_limited');
+
+    const cacheKey = this.buildCacheKey(ctx);
+    const ttl = this.config.get<number>('ai.deepseek.cacheMs') ?? 300_000;
+    const cached = this.cache.get(cacheKey);
+    if (cached && Date.now() - cached.at < ttl) return cached.decision;
+
+    const decision = await this.requestDecision(ctx);
+    if (decision.consulted) {
+      this.cache.set(cacheKey, { at: Date.now(), decision });
+      this.lastConsultedAt = new Date();
+      this.lastError = null;
+      if (decision.action && decision.confidence != null) {
+        this.lastDecision = {
+          action: decision.action,
+          confidence: decision.confidence,
+          symbol: ctx.symbol,
+        };
+      }
+    } else {
+      this.lastError = { reason: decision.reason, at: new Date() };
+    }
+    return decision;
+  }
+
+  /**
+   * Состояние ИИ для /stats. `probe=true` — дополнительно пингует API (кэш 60с),
+   * чтобы отличить «ИИ настроен» от «ИИ реально отвечает прямо сейчас».
+   */
+  async getRuntimeStatus(probe = true): Promise<AiRuntimeStatus> {
+    const configured = this.isConfigured();
+    const ping = configured && probe ? await this.ping() : null;
+    return {
+      configured,
+      model: this.model(),
+      webSearch: this.webSearchActive(),
+      required: this.isRequired(),
+      reachable: ping ? ping.ok : null,
+      pingMs: ping ? ping.ms : null,
+      lastConsultedAt: this.lastConsultedAt,
+      lastDecision: this.lastDecision,
+      lastError: this.lastError,
+      blockedUntil:
+        this.blockedUntil > Date.now() ? new Date(this.blockedUntil) : null,
+    };
+  }
+
+  /** Лёгкая проверка связи: GET /models (без списания токенов). */
+  private async ping(): Promise<{ ok: boolean; ms: number }> {
+    const c = this.pingCache;
+    if (c && Date.now() - c.at < PING_CACHE_MS) {
+      return { ok: c.ok, ms: c.ms };
+    }
+    const started = Date.now();
+    let ok = false;
+    try {
+      const res = await axios.get(`${this.baseUrl()}/models`, {
+        ...this.axiosCfgBase(),
+        headers: {
+          Authorization: `Bearer ${this.apiKey()}`,
+          Accept: 'application/json',
+        },
+      });
+      ok = res.status >= 200 && res.status < 300;
+      if (!ok) {
+        this.lastError = {
+          reason: `deepseek_http_${res.status}`,
+          at: new Date(),
+        };
+      }
+    } catch (e) {
+      this.lastError = { reason: `deepseek_${errText(e)}`, at: new Date() };
+    }
+    const ms = Date.now() - started;
+    this.pingCache = { at: Date.now(), ok, ms };
+    return { ok, ms };
+  }
+
+  private async requestDecision(ctx: AiEntryContext): Promise<AiDecision> {
+    const prompt = buildPrompt(ctx, this.webSearchActive());
+
+    if (this.webSearchActive()) {
+      const out = await this.requestViaAnthropic(prompt);
+      if (out.kind === 'decision') return out.decision;
+      this.webSearchDisabledAtRuntime = true;
+      this.log.warn(
+        `DeepSeek: инструмент ${WEB_SEARCH_TOOL_TYPE} недоступен — работаю без веб-поиска`,
+      );
+      return this.requestViaChat(buildPrompt(ctx, false));
+    }
+
+    return this.requestViaChat(prompt);
+  }
+
+  /** OpenAI-совместимый путь: строгий JSON-ответ, без веб-поиска. */
+  private async requestViaChat(prompt: string): Promise<AiDecision> {
+    const body = {
+      model: this.model(),
+      temperature: this.temperature(),
+      max_tokens: this.maxTokens(),
+      stream: false,
+      response_format: { type: 'json_object' },
+      messages: [
+        { role: 'system', content: SYSTEM_PROMPT },
+        { role: 'user', content: prompt },
+      ],
+    };
+    try {
+      const res = await axios.post(
+        `${this.baseUrl()}/chat/completions`,
+        body,
+        this.axiosCfgBearer(),
+      );
+      const err = this.httpFailure(res.status);
+      if (err) return err;
+      const text = extractChatText(res.data);
+      return this.toDecision(text);
+    } catch (e) {
+      this.log.warn(`DeepSeek chat error: ${errText(e)}`);
+      return failOpen(`deepseek_${errText(e)}`);
+    }
+  }
+
+  /** Anthropic-совместимый путь: единственный, где работает серверный веб-поиск. */
+  private async requestViaAnthropic(prompt: string): Promise<ChatOutcome> {
+    const body = {
+      model: this.model(),
+      max_tokens: this.maxTokens(),
+      temperature: this.temperature(),
+      system: SYSTEM_PROMPT,
+      messages: [{ role: 'user', content: prompt }],
+      tools: [
+        {
+          type: WEB_SEARCH_TOOL_TYPE,
+          name: 'web_search',
+          max_uses:
+            this.config.get<number>('ai.deepseek.webSearchMaxUses') ?? 3,
+        },
+      ],
+    };
+    try {
+      const res = await axios.post<unknown>(
+        `${this.baseUrl()}/anthropic/v1/messages`,
+        body,
+        {
+          ...this.axiosCfgBase(),
+          headers: {
+            'x-api-key': this.apiKey(),
+            'anthropic-version': ANTHROPIC_VERSION,
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+          },
+        },
+      );
+      // 400 с упоминанием инструмента = аккаунт/эндпоинт без веб-поиска → деградируем.
+      if (res.status === 400 && mentionsWebSearchTool(res.data)) {
+        return { kind: 'web_search_unsupported' };
+      }
+      const err = this.httpFailure(res.status);
+      if (err) return { kind: 'decision', decision: err };
+
+      const { text, sources, truncated } = extractAnthropicContent(res.data);
+      if (truncated && !text) {
+        this.log.warn(
+          'Ответ оборван по max_tokens — поднимите DEEPSEEK_MAX_TOKENS',
+        );
+        return {
+          kind: 'decision',
+          decision: failOpen('deepseek_truncated'),
+        };
+      }
+      const decision = this.toDecision(text);
+      return {
+        kind: 'decision',
+        decision: decision.consulted ? { ...decision, sources } : decision,
+      };
+    } catch (e) {
+      this.log.warn(`DeepSeek anthropic error: ${errText(e)}`);
+      return {
+        kind: 'decision',
+        decision: failOpen(`deepseek_${errText(e)}`),
+      };
+    }
+  }
+
+  /** Общая обработка не-2xx: 429 ставит паузу, остальное — fail-open. */
+  private httpFailure(status: number): AiDecision | null {
+    if (status === 429) {
+      this.blockedUntil = Date.now() + RATE_LIMIT_PAUSE_MS;
+      this.log.warn('DeepSeek 429 — пауза 15 мин, техничка без AI');
+      return failOpen('deepseek_429');
+    }
+    if (status === 402) {
+      this.log.warn('DeepSeek 402 — нет средств на балансе аккаунта');
+      return failOpen('deepseek_402_no_balance');
+    }
+    if (status < 200 || status >= 300) {
+      this.log.warn(`DeepSeek HTTP ${status}`);
+      return failOpen(`deepseek_http_${status}`);
+    }
+    return null;
+  }
+
+  private toDecision(text: string | null): AiDecision {
+    if (!text) return failOpen('deepseek_empty_response');
+    const parsed = parseDecision(text);
+    if (!parsed) return failOpen('deepseek_parse_failed');
+    return { ...parsed, sources: [], consulted: true };
+  }
+
+  private enabledFlag(): boolean {
+    return this.config.get<boolean>('ai.deepseek.enabled') ?? false;
+  }
+
+  private apiKey(): string {
+    return this.config.get<string>('ai.deepseek.apiKey')?.trim() ?? '';
+  }
+
+  private model(): string {
+    return (
+      this.config.get<string>('ai.deepseek.model')?.trim() || 'deepseek-v4-pro'
+    );
+  }
+
+  private baseUrl(): string {
+    const raw =
+      this.config.get<string>('ai.deepseek.baseUrl')?.trim() ||
+      'https://api.deepseek.com';
+    return raw.replace(/\/+$/, '');
+  }
+
+  private temperature(): number {
+    return this.config.get<number>('ai.deepseek.temperature') ?? 0.2;
+  }
+
+  private maxTokens(): number {
+    // Thinking-блоки и результаты веб-поиска тратят тот же бюджет, что и ответ:
+    // при 1200 токенах модель обрывалась до JSON (stop_reason=max_tokens).
+    return this.config.get<number>('ai.deepseek.maxTokens') ?? 8000;
+  }
+
+  private webSearchActive(): boolean {
+    if (this.webSearchDisabledAtRuntime) return false;
+    return this.config.get<boolean>('ai.deepseek.webSearch') ?? false;
+  }
+
+  private axiosCfgBase(): AxiosRequestConfig {
+    return {
+      timeout: this.config.get<number>('ai.deepseek.timeoutMs') ?? 90_000,
+      validateStatus: () => true,
+    };
+  }
+
+  private axiosCfgBearer(): AxiosRequestConfig {
+    return {
+      ...this.axiosCfgBase(),
+      headers: {
+        Authorization: `Bearer ${this.apiKey()}`,
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+    };
+  }
+
+  private buildCacheKey(ctx: AiEntryContext): string {
+    const last1h = ctx.recentCloses1h[ctx.recentCloses1h.length - 1] ?? 0;
+    const payload = [
+      ctx.symbol,
+      round(ctx.markPrice, 2),
+      round(last1h, 2),
+      round(ctx.ema20, 2),
+      round(ctx.ema50, 2),
+      round(ctx.ema50_4h, 2),
+      round(ctx.rsi14, 1),
+      round(ctx.adx14, 1),
+      round(ctx.atr14, 3),
+      round(ctx.score, 0),
+      round(ctx.pullbackDepthAtr, 2),
+    ].join('|');
+    return createHash('sha1').update(payload).digest('hex');
+  }
+}
+
+function failOpen(reason: string): AiDecision {
+  return {
+    action: null,
+    confidence: null,
+    reason,
+    news: null,
+    sources: [],
+    consulted: false,
+  };
+}
+
+function errText(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}
+
+function round(n: number, fd: number): string {
+  return Number.isFinite(n) ? n.toFixed(fd) : 'NaN';
+}
+
+function buildPrompt(ctx: AiEntryContext, withWebSearch: boolean): string {
+  const fmtArr = (arr: number[]) =>
+    arr.length === 0 ? '—' : arr.map((n) => n.toFixed(2)).join(',');
+  const atrPctStr =
+    typeof ctx.atrPercent === 'number' && Number.isFinite(ctx.atrPercent)
+      ? `${ctx.atrPercent.toFixed(2)}%`
+      : '—';
+  const slopeDirection = ctx.ema50Slope4h >= 0 ? 'растёт' : 'падает';
+  const rsiDir = !Number.isFinite(ctx.rsi14Prev)
+    ? 'нет данных'
+    : ctx.rsi14 > ctx.rsi14Prev
+      ? 'растёт'
+      : ctx.rsi14 < ctx.rsi14Prev
+        ? 'падает'
+        : 'без изменений';
+  const trendLabel = ctx.trend4hUp ? 'вверх' : 'вниз/боковик';
+  const rsiPrevStr = Number.isFinite(ctx.rsi14Prev)
+    ? ctx.rsi14Prev.toFixed(1)
+    : '—';
+
+  const searchBlock = withWebSearch
+    ? [
+        '',
+        'ШАГ 1 — ПОИСК В ИНТЕРНЕТЕ (обязателен, максимум 3 запроса):',
+        `- Найди новости последних 24 часов по монете ${ctx.symbol} и по рынку крипты в целом.`,
+        '- Ищи: листинги/делистинги, взломы, судебные и регуляторные новости, разблокировки токенов,',
+        '  апгрейды сети, макро-события (ставка ФРС, CPI), резкие движения BTC.',
+        '- Игнорируй промо-статьи, «прогнозы цены» и контент без даты.',
+        '- Если свежих значимых новостей нет — это нормально, так и напиши в поле news.',
+        '',
+        'ШАГ 2 — ОЦЕНКА СЕТАПА (данные ниже — единственный источник цифр,',
+        'из поиска бери только новостной фон, а не котировки):',
+      ]
+    : ['', 'ДАННЫЕ СЕТАПА:'];
+
+  return [
+    `Техническая стратегия «откат в восходящем тренде» предложила вход LONG по ${ctx.symbol}.`,
+    'Твоя задача — пройти по чеклисту риск-флагов и решить: BUY или SKIP.',
+    ...searchBlock,
+    '',
+    'КОНТЕКСТ (4h):',
+    `- Тренд: ${trendLabel}, EMA50(4h) ${slopeDirection} (Δ=${ctx.ema50Slope4h.toFixed(3)}).`,
+    `- EMA20(4h)/EMA50(4h): ${ctx.ema20_4h.toFixed(2)} / ${ctx.ema50_4h.toFixed(2)}.`,
+    '',
+    'СЕТАП (1h):',
+    `- Тип: откат к EMA20, глубина отката ≈ ${ctx.pullbackDepthAtr.toFixed(2)} ATR.`,
+    `- Цена: ${ctx.markPrice.toFixed(2)}.`,
+    `- EMA20/50/200 (1h): ${ctx.ema20.toFixed(2)} / ${ctx.ema50.toFixed(2)} / ${ctx.ema200.toFixed(2)}.`,
+    `- RSI14: ${ctx.rsi14.toFixed(1)} (динамика: ${rsiDir}, prev=${rsiPrevStr}).`,
+    `- ADX14: ${ctx.adx14.toFixed(1)} | ATR14: ${ctx.atr14.toFixed(3)} (${atrPctStr}).`,
+    `- План: SL −${ctx.slPercent.toFixed(2)}%, TP1 +${ctx.tp1Percent.toFixed(2)}%, TP2 +${ctx.tp2Percent.toFixed(2)}%.`,
+    `- Скор техстратегии: ${ctx.score.toFixed(0)}/100.`,
+    `- 20 закрытий 1h: ${fmtArr(ctx.recentCloses1h)}.`,
+    `- 10 закрытий 4h: ${fmtArr(ctx.recentCloses4h)}.`,
+    '',
+    'ЧЕКЛИСТ РИСК-ФЛАГОВ (каждое «да» — аргумент за SKIP):',
+    '1. Падающий нож: 4h-аптренд формально есть, но последние 1h/4h свечи резко красные, откат не завершён?',
+    '2. Истощение тренда: RSI(1h) > 65, длинная серия зелёных свечей без отката, верх диапазона?',
+    '3. Контртренд: 4h-EMA50 еле растёт или разворачивается; последняя 4h-свеча против тренда?',
+    '4. Перекупленность: вход не «на откате», а на локальном максимуме (mark значительно выше EMA20)?',
+    '5. Слабая структура: ATR%, объём, ADX низкие; движение может заглохнуть, TP не достигнется?',
+    ...(withWebSearch
+      ? [
+          '6. Новостной риск: свежий негатив (взлом, делистинг, регуляторка, крупная разблокировка)',
+          '   или событие в ближайшие часы, способное обнулить сетап?',
+        ]
+      : []),
+    '',
+    'ПРАВИЛО:',
+    '- Ни одного флага, чистый откат с разворотом RSI вверх в здоровом 4h-аптренде → BUY, confidence 60-90.',
+    '- Один или несколько серьёзных флагов → SKIP. confidence — твоя уверенность в направлении.',
+    '',
+    'Ответ — ОДИН объект JSON, без markdown и текста вокруг:',
+    '{"action":"BUY"|"SKIP","confidence":0-100,"reason":"одна короткая фраза","news":"фон одной фразой или пустая строка"}',
+  ].join('\n');
+}
+
+/** OpenAI-совместимый ответ: choices[0].message.content. */
+function extractChatText(data: unknown): string | null {
+  if (!data || typeof data !== 'object') return null;
+  const d = data as { choices?: Array<{ message?: { content?: string } }> };
+  const text = d.choices?.[0]?.message?.content?.trim() ?? '';
+  return text.length > 0 ? text : null;
+}
+
+interface AnthropicTextBlock {
+  type: string;
+  text?: string;
+  content?: unknown;
+}
+
+/**
+ * Anthropic-совместимый ответ: content[] из thinking-, server_tool_use-, web_search_tool_result-
+ * и text-блоков. Нужен только text (там JSON) и ссылки из результатов поиска.
+ */
+function extractAnthropicContent(data: unknown): {
+  text: string | null;
+  sources: string[];
+  truncated: boolean;
+} {
+  const empty = { text: null, sources: [], truncated: false };
+  if (!data || typeof data !== 'object') return empty;
+  const msg = data as {
+    content?: AnthropicTextBlock[];
+    stop_reason?: string;
+  };
+  const truncated = msg.stop_reason === 'max_tokens';
+  if (!Array.isArray(msg.content)) return { ...empty, truncated };
+
+  const texts: string[] = [];
+  const sources: string[] = [];
+  for (const b of msg.content) {
+    if (b.type === 'text' && typeof b.text === 'string') texts.push(b.text);
+    if (b.type === 'web_search_tool_result' && Array.isArray(b.content)) {
+      for (const item of b.content) {
+        if (item && typeof item === 'object' && 'url' in item) {
+          const url = (item as { url?: unknown }).url;
+          if (typeof url === 'string') sources.push(url);
+        }
+      }
+    }
+  }
+  const text = texts.join('\n').trim();
+  return {
+    text: text.length > 0 ? text : null,
+    sources: sources.slice(0, 5),
+    truncated,
+  };
+}
+
+/** Модель иногда отдаёт confidence словом вместо числа — приводим к шкале 0..100. */
+function parseConfidence(raw: unknown): number | null {
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    return Math.max(0, Math.min(100, raw));
+  }
+  if (typeof raw !== 'string') return null;
+  const s = raw.trim().toLowerCase();
+  const num = Number(s.replace('%', ''));
+  if (Number.isFinite(num)) return Math.max(0, Math.min(100, num));
+  const words: Record<string, number> = {
+    high: 85,
+    высокая: 85,
+    medium: 60,
+    средняя: 60,
+    low: 35,
+    низкая: 35,
+  };
+  return words[s] ?? null;
+}
+
+/** Ошибка 400 именно про инструмент веб-поиска, а не про сам запрос. */
+function mentionsWebSearchTool(data: unknown): boolean {
+  const raw = JSON.stringify(data ?? '').toLowerCase();
+  return raw.includes('web_search') || raw.includes('server_tool');
+}
+
+function parseDecision(
+  text: string,
+): Omit<AiDecision, 'consulted' | 'sources'> | null {
+  const jsonStart = text.indexOf('{');
+  const jsonEnd = text.lastIndexOf('}');
+  if (jsonStart < 0 || jsonEnd <= jsonStart) return null;
+  const slice = text.slice(jsonStart, jsonEnd + 1);
+  let obj: unknown;
+  try {
+    obj = JSON.parse(slice);
+  } catch {
+    return null;
+  }
+  if (!obj || typeof obj !== 'object') return null;
+  const o = obj as {
+    action?: unknown;
+    confidence?: unknown;
+    reason?: unknown;
+    news?: unknown;
+  };
+  const action = o.action === 'BUY' || o.action === 'SKIP' ? o.action : null;
+  const confidence = parseConfidence(o.confidence);
+  const reason =
+    typeof o.reason === 'string' && o.reason.trim().length > 0
+      ? o.reason.trim().slice(0, 200)
+      : 'no reason';
+  const news =
+    typeof o.news === 'string' && o.news.trim().length > 0
+      ? o.news.trim().slice(0, 200)
+      : null;
+  if (!action || confidence == null) return null;
+  return { action, confidence, reason, news };
+}

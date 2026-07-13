@@ -114,27 +114,35 @@ class EnvironmentVariables {
 
   @IsOptional()
   @IsString()
-  GIGA_AUTH?: string;
+  DEEPSEEK_API_KEY?: string;
 
   @IsOptional()
   @IsString()
-  GIGA_SCOPE?: string;
+  DEEPSEEK_MODEL?: string;
 
   @IsOptional()
   @IsString()
-  GIGA_MODEL?: string;
+  DEEPSEEK_BASE_URL?: string;
 
   @IsOptional()
-  @IsString()
-  GIGA_OAUTH_URL?: string;
+  @IsNumber()
+  @Min(0)
+  DEEPSEEK_MIN_CONFIDENCE?: number;
 
   @IsOptional()
-  @IsString()
-  GIGA_CHAT_URL?: string;
+  @IsNumber()
+  @Min(0)
+  DEEPSEEK_MAX_TOKENS?: number;
 
   @IsOptional()
-  @IsString()
-  GIGA_CA_PATH?: string;
+  @IsNumber()
+  @Min(0)
+  DEEPSEEK_TIMEOUT_MS?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  AI_MIN_CONFIDENCE_AFTER_LOSS?: number;
 
   @IsOptional()
   @IsString()
@@ -220,6 +228,10 @@ export function validateEnv(config: Record<string, unknown>) {
     'RISK_WIN_MULT',
     'RISK_LOSS_MULT',
     'MAX_NOTIONAL_EQUITY_PERCENT',
+    'DEEPSEEK_MIN_CONFIDENCE',
+    'DEEPSEEK_MAX_TOKENS',
+    'DEEPSEEK_TIMEOUT_MS',
+    'AI_MIN_CONFIDENCE_AFTER_LOSS',
   ] as const;
   for (const k of numeric) {
     if (coerce[k] !== undefined) coerce[k] = Number(coerce[k]);

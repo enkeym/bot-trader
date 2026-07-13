@@ -204,27 +204,40 @@ export default () => ({
       (process.env.MOMENTUM_ENTRY_ENABLED ?? 'true') === 'true',
   },
   ai: {
-    provider: 'gigachat',
-    gigachat: {
-      enabled: (process.env.GIGA_ENABLED ?? 'true') === 'true',
-      /** Base64(client_id:client_secret) для Basic auth. */
-      auth: (process.env.GIGA_AUTH ?? '').trim(),
-      scope: (process.env.GIGA_SCOPE ?? 'GIGACHAT_API_PERS').trim(),
-      model: (process.env.GIGA_MODEL ?? 'GigaChat-2').trim(),
-      oauthUrl: (
-        process.env.GIGA_OAUTH_URL ??
-        'https://ngw.devices.sberbank.ru:9443/api/v2/oauth'
+    provider: 'deepseek',
+    deepseek: {
+      enabled: (process.env.DEEPSEEK_ENABLED ?? 'true') === 'true',
+      /** Платный ключ из platform.deepseek.com (списывается с баланса). */
+      apiKey: (process.env.DEEPSEEK_API_KEY ?? '').trim(),
+      /** deepseek-v4-pro — точнее на чеклистах; deepseek-v4-flash — дешевле и быстрее. */
+      model: (process.env.DEEPSEEK_MODEL ?? 'deepseek-v4-pro').trim(),
+      baseUrl: (
+        process.env.DEEPSEEK_BASE_URL ?? 'https://api.deepseek.com'
       ).trim(),
-      chatUrl: (
-        process.env.GIGA_CHAT_URL ??
-        'https://gigachat.devices.sberbank.ru/api/v1/chat/completions'
-      ).trim(),
-      /** Доп. путь к Sber root CA (Минцифры) — иначе rejectUnauthorized=false. */
-      caPath: (process.env.GIGA_CA_PATH ?? '').trim(),
-      /** Отключение проверки сертификата (только для Сбер-доменов). */
-      insecureTls: (process.env.GIGA_INSECURE_TLS ?? 'true') === 'true',
+      /**
+       * Серверный веб-поиск DeepSeek: новостной фон перед входом. Работает только
+       * через Anthropic-совместимый эндпоинт; если аккаунт инструмент не отдаёт,
+       * сервис сам отключает поиск и продолжает без него.
+       */
+      webSearch: (process.env.DEEPSEEK_WEB_SEARCH ?? 'true') === 'true',
+      /** Потолок поисковых запросов на одно решение (цена и латентность). */
+      webSearchMaxUses: parseInt(
+        process.env.DEEPSEEK_WEB_SEARCH_MAX_USES ?? '3',
+        10,
+      ),
+      /** true = без ответа ИИ входы запрещены (fail-closed вместо fail-open). */
+      required: (process.env.DEEPSEEK_REQUIRED ?? 'false') === 'true',
+      /** Низкая температура: решение должно быть воспроизводимым, а не «творческим». */
+      temperature: parseFloat(process.env.DEEPSEEK_TEMPERATURE ?? '0.2'),
+      /**
+       * Бюджет делят thinking-блоки, результаты веб-поиска и сам ответ: на 1200
+       * модель обрывалась до JSON (stop_reason=max_tokens).
+       */
+      maxTokens: parseInt(process.env.DEEPSEEK_MAX_TOKENS ?? '8000', 10),
+      /** Таймаут запроса (мс): thinking + веб-поиск занимают 30–60 с. */
+      timeoutMs: parseInt(process.env.DEEPSEEK_TIMEOUT_MS ?? '90000', 10),
       /** Минимальная уверенность для подтверждения BUY (0..100). */
-      minConfidence: parseFloat(process.env.GIGA_MIN_CONFIDENCE ?? '60'),
+      minConfidence: parseFloat(process.env.DEEPSEEK_MIN_CONFIDENCE ?? '60'),
       /**
        * Более строгий порог уверенности для входа, следующего сразу после
        * убыточного закрытия — доп. защита поверх cooldown на смену символа.
@@ -233,7 +246,7 @@ export default () => ({
         process.env.AI_MIN_CONFIDENCE_AFTER_LOSS ?? '75',
       ),
       /** TTL кэша решений (мс). При тике 3 мин и pullback-стратегии 5 мин достаточно. */
-      cacheMs: parseInt(process.env.GIGA_CACHE_MS ?? '300000', 10),
+      cacheMs: parseInt(process.env.DEEPSEEK_CACHE_MS ?? '300000', 10),
     },
   },
   autoTrade: {
