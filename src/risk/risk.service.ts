@@ -15,12 +15,24 @@ import { DrizzleService } from '../drizzle/drizzle.service';
 import { BotStateRow, orderIntent } from '../drizzle/schema';
 import { clampRiskPercent, RiskLadder } from './risk-sizing.util';
 
-export type AutotradeCircuitReason = 'equity_drawdown_vs_baseline';
+export type AutotradeCircuitReason =
+  | 'equity_drawdown_vs_baseline'
+  | 'equity_check_failed';
 
 export interface AutotradeCircuitBlocked {
   ok: false;
   reason: AutotradeCircuitReason;
+  /** Цифры срабатывания для алерта: заполнены для equity_drawdown_vs_baseline. */
+  details?: {
+    baselineUsdt: number;
+    equityUsdt: number;
+    floorUsdt: number;
+    maxDrawdownPercent: number;
+  };
 }
+
+/** Сколько подряд неудачных проверок эквити терпим, прежде чем закрыть входы. */
+const EQUITY_CHECK_MAX_FAILURES = 3;
 
 type SpotPayloadForLoss = {
   roundtrip?: { realizedPnlUsdtEstimate?: number | null };
@@ -51,6 +63,16 @@ export class RiskService {
 
   get dailyMaxLossUsdt(): number {
     return this.config.get<number>('strategy.dailyMaxLossUsdt') ?? 50;
+  }
+
+  /** Основной дневной стоп: % от введённого банка. 0 = выкл. */
+  get dailyMaxLossPercent(): number {
+    return this.config.get<number>('strategy.dailyMaxLossPercent') ?? 5;
+  }
+
+  /** Банк введён? Без него защита от просадки не работает — входы запрещаем. */
+  async isBankInitialized(): Promise<boolean> {
+    return this.capital.isBankInitialized();
   }
 
   get maxDailySpotTrades(): number {
@@ -152,14 +174,19 @@ export class RiskService {
     return nextWindowOpenMsk(now, this.getTradingWindowParsed());
   }
 
-  async checkAutotradeDailyLimits(
-    now: Date = new Date(),
-  ): Promise<
+  async checkAutotradeDailyLimits(now: Date = new Date()): Promise<
     | { ok: true }
-    | { ok: false; reason: 'max_daily_spot_trades' | 'daily_max_loss_usdt' }
+    | {
+        ok: false;
+        reason:
+          | 'max_daily_spot_trades'
+          | 'daily_max_loss_usdt'
+          | 'daily_max_loss_percent';
+      }
   > {
     const maxTrades = this.maxDailySpotTrades;
     const maxLoss = this.dailyMaxLossUsdt;
+    const maxLossPct = this.dailyMaxLossPercent;
     const { start, end } = utcDayBounds(now);
     const db = this.drizzle.db;
 
@@ -180,7 +207,7 @@ export class RiskService {
       }
     }
 
-    if (maxLoss > 0) {
+    if (maxLoss > 0 || maxLossPct > 0) {
       const sells = await db
         .select({ payload: orderIntent.payload })
         .from(orderIntent)
@@ -201,8 +228,17 @@ export class RiskService {
           lossSum += -est;
         }
       }
-      if (lossSum >= maxLoss) {
+      if (maxLoss > 0 && lossSum >= maxLoss) {
         return { ok: false, reason: 'daily_max_loss_usdt' };
+      }
+      if (maxLossPct > 0) {
+        const baseline = await this.capital.getBaselineUsdt();
+        if (baseline != null && baseline > 0) {
+          const pctFloor = (baseline * maxLossPct) / 100;
+          if (lossSum >= pctFloor) {
+            return { ok: false, reason: 'daily_max_loss_percent' };
+          }
+        }
       }
     }
 
@@ -267,6 +303,9 @@ export class RiskService {
     return est != null && typeof est === 'number' && est < 0;
   }
 
+  /** Счётчик подряд неудачных запросов эквити: fail-closed вместо тихого fail-open. */
+  private equityCheckFailures = 0;
+
   private async checkEquityDrawdownVsBaseline(): Promise<
     { ok: true } | AutotradeCircuitBlocked
   > {
@@ -278,11 +317,29 @@ export class RiskService {
     }
 
     const equity = await this.binanceSpot.getSpotEquityUsdt();
-    if (!equity.ok) return { ok: true };
+    if (!equity.ok) {
+      // Не даём торговать «вслепую»: N подряд ошибок — входы закрыты,
+      // пока проверка эквити не восстановится.
+      this.equityCheckFailures += 1;
+      if (this.equityCheckFailures >= EQUITY_CHECK_MAX_FAILURES) {
+        return { ok: false, reason: 'equity_check_failed' };
+      }
+      return { ok: true };
+    }
+    this.equityCheckFailures = 0;
 
     const floor = baseline * (1 - maxDd / 100);
     if (equity.equityUsdt < floor) {
-      return { ok: false, reason: 'equity_drawdown_vs_baseline' };
+      return {
+        ok: false,
+        reason: 'equity_drawdown_vs_baseline',
+        details: {
+          baselineUsdt: baseline,
+          equityUsdt: equity.equityUsdt,
+          floorUsdt: floor,
+          maxDrawdownPercent: maxDd,
+        },
+      };
     }
     return { ok: true };
   }

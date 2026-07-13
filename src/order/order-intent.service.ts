@@ -76,4 +76,26 @@ export class OrderIntentService {
       throw e;
     }
   }
+
+  /**
+   * Переход статуса интента (PENDING → EXECUTED/FAILED/UNRECONCILED и т.п.)
+   * с опциональной заменой payload. Возвращает обновлённую запись.
+   */
+  async updateById(
+    id: string,
+    patch: { status: string; payload?: Record<string, unknown> },
+  ): Promise<OrderIntentRow> {
+    const record = await this.drizzle.db
+      .update(orderIntent)
+      .set({
+        status: patch.status,
+        ...(patch.payload !== undefined ? { payload: patch.payload } : {}),
+        updatedAt: new Date(),
+      })
+      .where(eq(orderIntent.id, id))
+      .returning()
+      .then((r) => r[0]);
+    if (!record) throw new Error(`OrderIntent '${id}' not found`);
+    return record;
+  }
 }

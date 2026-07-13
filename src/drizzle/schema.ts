@@ -100,6 +100,13 @@ export const botState = pgTable('BotState', {
     precision: 6,
     scale: 3,
   }),
+  /**
+   * Kill-switch: причина жёсткой блокировки новых входов (equity_drawdown,
+   * unreconciled_fill). Не снимается сама — только вручную кнопкой «Включить».
+   * Открытая позиция при блокировке продолжает сопровождаться (SL/TP/трейлинг).
+   */
+  blockedReason: text('blockedReason'),
+  blockedAt: timestamp('blockedAt', { precision: 3 }),
   updatedAt: timestamp('updatedAt', { precision: 3 }).notNull(),
 });
 

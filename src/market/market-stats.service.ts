@@ -53,8 +53,7 @@ export class MarketStatsService {
 
   private spotPublicBaseUrl(): string {
     return (
-      this.config.get<string>('bybit.spotBaseUrl') ??
-      'https://api.bybit.com'
+      this.config.get<string>('bybit.spotBaseUrl') ?? 'https://api.bybit.com'
     ).replace(/\/$/, '');
   }
 

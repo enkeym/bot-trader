@@ -16,7 +16,7 @@ export const BTN_AUTO_RESUME = '▶️ Возобновить';
  * цикл telegram → autotrade → telegram.
  */
 export function mainKeyboardLayout(p: {
-  state: 'ON' | 'PAUSED' | 'OFF';
+  state: 'ON' | 'PAUSED' | 'OFF' | 'BLOCKED';
   resumable: boolean;
   isAdmin: boolean;
 }): string[][] {
@@ -26,6 +26,12 @@ export function mainKeyboardLayout(p: {
   rows.push([BTN_EXPORT]);
   if (p.state === 'OFF') {
     rows.push([BTN_AUTO_ON]);
+    return rows;
+  }
+  if (p.state === 'BLOCKED') {
+    // Разблокировка kill-switch — только через «Включить» (с повторным вводом банка).
+    rows.push([BTN_AUTO_ON]);
+    rows.push([BTN_AUTO_OFF]);
     return rows;
   }
   if (p.state === 'PAUSED' && p.resumable) {

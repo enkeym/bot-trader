@@ -44,6 +44,10 @@ export interface RegimeBuySetup {
   trend4hUp: boolean;
   /** Глубина последнего отката к EMA20(1h) в долях ATR (>0 — дип к/ниже EMA20). */
   pullbackDepthAtr: number;
+  /** Объём последней 1h-свечи и средний за 20 — данные для AI-чеклиста объёма. */
+  lastVol1h: number;
+  avgVol20: number;
+  volumeConfirmed: boolean;
   slPrice: number;
   tp1Price: number;
   tp2Price: number;
@@ -253,19 +257,18 @@ export class RegimeService {
         : NaN;
     diagnostics.priorHighN = Number.isFinite(priorHighN) ? priorHighN : 0;
 
+    const volWindow = c1h.candles.slice(-21, -1);
+    const vols = volWindow
+      .map((c) => c.volume ?? 0)
+      .filter((v) => Number.isFinite(v) && v >= 0);
+    const avgVol20 =
+      vols.length >= 5 ? vols.reduce((a, b) => a + b, 0) / vols.length : 0;
+    const lastVol1h = last1h.volume ?? 0;
+    diagnostics.lastVol = lastVol1h;
+    diagnostics.avgVol20 = avgVol20;
     let volumeConfirmed = true;
-    if (volumeConfirm) {
-      const window = c1h.candles.slice(-21, -1);
-      const vols = window
-        .map((c) => c.volume ?? 0)
-        .filter((v) => Number.isFinite(v) && v >= 0);
-      if (vols.length >= 5) {
-        const avgVol = vols.reduce((a, b) => a + b, 0) / vols.length;
-        const lastVol = last1h.volume ?? 0;
-        diagnostics.lastVol = lastVol;
-        diagnostics.avgVol20 = avgVol;
-        volumeConfirmed = avgVol <= 0 || lastVol >= avgVol;
-      }
+    if (volumeConfirm && avgVol20 > 0) {
+      volumeConfirmed = lastVol1h >= avgVol20;
     }
 
     const scoring = computeBuyScore({
@@ -318,6 +321,9 @@ export class RegimeService {
       swingLow4h: swingLow4hVal,
       trend4hUp,
       pullbackDepthAtr: scoring.pullbackDepthAtr,
+      lastVol1h,
+      avgVol20,
+      volumeConfirmed,
       slPrice,
       tp1Price,
       tp2Price,

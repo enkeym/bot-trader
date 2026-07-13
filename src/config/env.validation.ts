@@ -54,6 +54,11 @@ class EnvironmentVariables {
   @IsOptional()
   @IsNumber()
   @Min(0)
+  DAILY_MAX_LOSS_PERCENT?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
   MAX_DAILY_SPOT_TRADES?: number;
 
   @IsOptional()
@@ -207,6 +212,7 @@ export function validateEnv(config: Record<string, unknown>) {
   const numeric = [
     'MAX_NOTIONAL_USDT',
     'DAILY_MAX_LOSS_USDT',
+    'DAILY_MAX_LOSS_PERCENT',
     'SPOT_TAKER_FEE_PERCENT',
     'RISK_PER_TRADE_PERCENT',
     'MIN_ATR_PERCENT',
@@ -242,5 +248,81 @@ export function validateEnv(config: Record<string, unknown>) {
   if (errors.length > 0) {
     throw new Error(errors.toString());
   }
+  assertCrossFieldConsistency(validated);
   return validated;
+}
+
+/**
+ * Cross-field проверки: перепутанные значения риска/тейков молча ломают
+ * сайзинг и anti-martingale — лучше упасть на старте с понятной ошибкой.
+ */
+function assertCrossFieldConsistency(env: EnvironmentVariables): void {
+  const problems: string[] = [];
+
+  const riskMin = env.RISK_MIN_PERCENT;
+  const riskMax = env.RISK_MAX_PERCENT;
+  const riskBase = env.RISK_BASE_PERCENT ?? env.RISK_PER_TRADE_PERCENT;
+  if (riskMin != null && riskMax != null && riskMin > riskMax) {
+    problems.push(
+      `RISK_MIN_PERCENT (${riskMin}) > RISK_MAX_PERCENT (${riskMax})`,
+    );
+  }
+  if (riskBase != null && riskMin != null && riskBase < riskMin) {
+    problems.push(
+      `RISK_BASE_PERCENT (${riskBase}) < RISK_MIN_PERCENT (${riskMin})`,
+    );
+  }
+  if (riskBase != null && riskMax != null && riskBase > riskMax) {
+    problems.push(
+      `RISK_BASE_PERCENT (${riskBase}) > RISK_MAX_PERCENT (${riskMax})`,
+    );
+  }
+  if (env.RISK_WIN_MULT != null && env.RISK_WIN_MULT <= 1) {
+    problems.push(
+      `RISK_WIN_MULT (${env.RISK_WIN_MULT}) должен быть > 1 (рост риска после прибыли)`,
+    );
+  }
+  if (env.RISK_LOSS_MULT != null && env.RISK_LOSS_MULT >= 1) {
+    problems.push(
+      `RISK_LOSS_MULT (${env.RISK_LOSS_MULT}) должен быть < 1 (откат риска после убытка)`,
+    );
+  }
+  if (
+    env.ATR_TP1_MULT != null &&
+    env.ATR_TP2_MULT != null &&
+    env.ATR_TP1_MULT >= env.ATR_TP2_MULT
+  ) {
+    problems.push(
+      `ATR_TP1_MULT (${env.ATR_TP1_MULT}) должен быть < ATR_TP2_MULT (${env.ATR_TP2_MULT})`,
+    );
+  }
+  if (
+    env.TP1_SELL_FRACTION != null &&
+    (env.TP1_SELL_FRACTION <= 0 || env.TP1_SELL_FRACTION >= 1)
+  ) {
+    problems.push(
+      `TP1_SELL_FRACTION (${env.TP1_SELL_FRACTION}) должен быть в (0, 1)`,
+    );
+  }
+  if (
+    env.DEEPSEEK_MIN_CONFIDENCE != null &&
+    env.AI_MIN_CONFIDENCE_AFTER_LOSS != null &&
+    env.DEEPSEEK_MIN_CONFIDENCE > env.AI_MIN_CONFIDENCE_AFTER_LOSS
+  ) {
+    problems.push(
+      `DEEPSEEK_MIN_CONFIDENCE (${env.DEEPSEEK_MIN_CONFIDENCE}) > AI_MIN_CONFIDENCE_AFTER_LOSS (${env.AI_MIN_CONFIDENCE_AFTER_LOSS}) — порог после убытка должен быть строже`,
+    );
+  }
+  for (const [key, value] of [
+    ['DEEPSEEK_MIN_CONFIDENCE', env.DEEPSEEK_MIN_CONFIDENCE],
+    ['AI_MIN_CONFIDENCE_AFTER_LOSS', env.AI_MIN_CONFIDENCE_AFTER_LOSS],
+  ] as const) {
+    if (value != null && value > 100) {
+      problems.push(`${key} (${value}) не может быть больше 100`);
+    }
+  }
+
+  if (problems.length > 0) {
+    throw new Error(`Некорректный .env:\n- ${problems.join('\n- ')}`);
+  }
 }
