@@ -1,0 +1,1 @@
+ALTER TABLE "BotState" ADD COLUMN "currentRiskPercent" numeric(6, 3);

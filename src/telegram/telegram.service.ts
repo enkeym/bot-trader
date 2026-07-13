@@ -6,23 +6,29 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Bot, Context, InputFile, Keyboard } from 'grammy';
-import { AutoTradeService } from '../autotrade/auto-trade.service';
+import {
+  AutoTradeService,
+  statusMessage,
+} from '../autotrade/auto-trade.service';
 import { MarketStatsService } from '../market/market-stats.service';
-import { eq } from 'drizzle-orm';
 import { randomUUID } from 'crypto';
 import { DrizzleService } from '../drizzle/drizzle.service';
-import { botState, telegramUser } from '../drizzle/schema';
+import { telegramUser } from '../drizzle/schema';
 import { RedisService } from '../redis/redis.service';
 import { SimulationService } from '../order/simulation.service';
 import { TradeExportService } from '../order/trade-export.service';
 
-const MAX_MSG = 4000;
+import {
+  BTN_AUTO_OFF,
+  BTN_AUTO_ON,
+  BTN_AUTO_RESUME,
+  BTN_EXPORT,
+  BTN_HISTORY,
+  BTN_STATS,
+  mainKeyboardLayout,
+} from './telegram-buttons.const';
 
-const BTN_AUTO_ON = '▶️ Включить автоторговлю';
-const BTN_AUTO_OFF = '⏹ Выключить автоторговлю';
-const BTN_STATS = '📊 Статистика';
-const BTN_HISTORY = '📜 История';
-const BTN_EXPORT = '📦 Выгрузка JSON';
+const MAX_MSG = 4000;
 
 @Injectable()
 export class TelegramService
@@ -180,16 +186,26 @@ export class TelegramService
       });
     });
 
+    // Снять авто-паузу (серия убытков), не выключая и не включая автоторговлю.
+    this.bot.hears(BTN_AUTO_RESUME, async (ctx) => {
+      if (!this.isTelegramAdmin(ctx)) return;
+      await this.autoTrade.resumeFromPause();
+      const status = await this.autoTrade.getRuntimeStatus();
+      await ctx.reply(statusMessage(status), {
+        reply_markup: await this.mainKeyboardForUser(ctx),
+      });
+    });
+
     this.bot.command('autotrade', async (ctx) => {
       if (!this.isTelegramAdmin(ctx)) return;
       const arg = ctx.message?.text?.trim().split(/\s+/)[1]?.toLowerCase();
       if (!arg || arg === 'status') {
-        const st = await this.autoTrade.getState();
+        const status = await this.autoTrade.getRuntimeStatus();
         const hasKeys = Boolean(
           this.config.get<string>('binance.apiKey')?.trim(),
         );
         await ctx.reply(
-          `Авто: ${st.autoTradeEnabled ? 'ВКЛ' : 'ВЫКЛ'} · ${hasKeys ? 'ключи ✓' : 'без ключей'}`,
+          `${statusMessage(status)} · ${hasKeys ? 'ключи ✓' : 'без ключей'}`,
           { reply_markup: await this.mainKeyboardForUser(ctx) },
         );
         return;
@@ -240,30 +256,27 @@ export class TelegramService
       });
   }
 
+  /**
+   * Клавиатура строится по РЕАЛЬНОМУ состоянию (вкл/пауза/выкл), а не по флагу
+   * autoTradeEnabled: авто-пауза флаг не гасит, и кнопка раньше врала.
+   */
   private async mainKeyboardForUser(ctx: Context): Promise<Keyboard> {
-    if (!this.isTelegramAdmin(ctx)) {
-      return new Keyboard()
-        .text(BTN_STATS)
-        .text(BTN_HISTORY)
-        .resized()
-        .persistent();
-    }
-    const st = await this.drizzle.db
-      .select()
-      .from(botState)
-      .where(eq(botState.id, 'default'))
-      .limit(1)
-      .then((r) => r[0] ?? null);
-    const on = st?.autoTradeEnabled ?? false;
-    return new Keyboard()
-      .text(BTN_STATS)
-      .text(BTN_HISTORY)
-      .row()
-      .text(BTN_EXPORT)
-      .row()
-      .text(on ? BTN_AUTO_OFF : BTN_AUTO_ON)
-      .resized()
-      .persistent();
+    const isAdmin = this.isTelegramAdmin(ctx);
+    const status = isAdmin
+      ? await this.autoTrade.getRuntimeStatus()
+      : { state: 'OFF' as const, resumable: false };
+    const layout = mainKeyboardLayout({
+      state: status.state,
+      resumable: status.resumable,
+      isAdmin,
+    });
+
+    const kb = new Keyboard();
+    layout.forEach((row, i) => {
+      if (i > 0) kb.row();
+      for (const text of row) kb.text(text);
+    });
+    return kb.resized().persistent();
   }
 
   async onModuleDestroy() {

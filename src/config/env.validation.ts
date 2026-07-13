@@ -67,12 +67,50 @@ class EnvironmentVariables {
   RISK_PER_TRADE_PERCENT?: number;
 
   @IsOptional()
+  @IsNumber()
+  @Min(0)
+  RISK_BASE_PERCENT?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  RISK_MIN_PERCENT?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  RISK_MAX_PERCENT?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  RISK_WIN_MULT?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  RISK_LOSS_MULT?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  MAX_NOTIONAL_EQUITY_PERCENT?: number;
+
+  @IsOptional()
   @IsString()
   TRADING_WINDOW_UTC?: string;
 
   @IsOptional()
   @IsString()
   TRADING_DAYS_UTC?: string;
+
+  @IsOptional()
+  @IsString()
+  TRADING_WINDOW_MSK?: string;
+
+  @IsOptional()
+  @IsString()
+  TRADING_DAYS_MSK?: string;
 
   @IsOptional()
   @IsString()
@@ -152,7 +190,7 @@ export function validateEnv(config: Record<string, unknown>) {
   const coerce: Record<string, unknown> = { ...config };
   if (coerce.EXECUTION_MODE == null)
     coerce.EXECUTION_MODE = ExecutionMode.AUTO_EXCHANGE_ONLY;
-  if (coerce.MAX_NOTIONAL_USDT == null) coerce.MAX_NOTIONAL_USDT = '20';
+  if (coerce.MAX_NOTIONAL_USDT == null) coerce.MAX_NOTIONAL_USDT = '0';
   if (coerce.DAILY_MAX_LOSS_USDT == null) coerce.DAILY_MAX_LOSS_USDT = '50';
   if (coerce.MAX_DAILY_SPOT_TRADES == null)
     coerce.MAX_DAILY_SPOT_TRADES = undefined;
@@ -176,6 +214,12 @@ export function validateEnv(config: Record<string, unknown>) {
     'EMA50_4H_SLOPE_LOOKBACK',
     'PULLBACK_EMA_BUFFER_PCT',
     'MAX_SL_PERCENT',
+    'RISK_BASE_PERCENT',
+    'RISK_MIN_PERCENT',
+    'RISK_MAX_PERCENT',
+    'RISK_WIN_MULT',
+    'RISK_LOSS_MULT',
+    'MAX_NOTIONAL_EQUITY_PERCENT',
   ] as const;
   for (const k of numeric) {
     if (coerce[k] !== undefined) coerce[k] = Number(coerce[k]);

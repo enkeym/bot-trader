@@ -87,6 +87,17 @@ export function isMinuteInWindow(
   return minuteOfDay >= startMin || minuteOfDay <= endMin;
 }
 
+/** МСК = UTC+3 круглый год: перехода на летнее время в РФ нет. */
+export const MSK_OFFSET_MIN = 180;
+
+/** Минуты от полуночи → `HH:MM`. */
+export function formatMinutesHm(minuteOfDay: number): string {
+  const m = ((minuteOfDay % 1440) + 1440) % 1440;
+  const h = Math.floor(m / 60);
+  const min = m % 60;
+  return `${String(h).padStart(2, '0')}:${String(min).padStart(2, '0')}`;
+}
+
 export function isWithinTradingScheduleUtc(
   now: Date,
   window: TradingWindowUtc | null,
@@ -96,4 +107,39 @@ export function isWithinTradingScheduleUtc(
   if (window == null) return true;
   const minuteOfDay = now.getUTCHours() * 60 + now.getUTCMinutes();
   return isMinuteInWindow(minuteOfDay, window);
+}
+
+/**
+ * Расписание, заданное в МСК. Сдвигаем момент времени, а не окно: так дни недели
+ * тоже считаются по МСК (ночь понедельника МСК в UTC — ещё воскресенье).
+ */
+export function isWithinTradingScheduleMsk(
+  now: Date,
+  window: TradingWindowUtc | null,
+  days: Set<number> | null,
+): boolean {
+  const msk = new Date(now.getTime() + MSK_OFFSET_MIN * 60_000);
+  return isWithinTradingScheduleUtc(msk, window, days);
+}
+
+/**
+ * Ближайший момент открытия окна (для сообщения «входы отключены до …»).
+ * `null` — окна нет либо оно открыто круглосуточно.
+ */
+export function nextWindowOpenMsk(
+  now: Date,
+  window: TradingWindowUtc | null,
+): Date | null {
+  if (window == null || window.startMin === window.endMin) return null;
+  const msk = new Date(now.getTime() + MSK_OFFSET_MIN * 60_000);
+  const openTodayMsk = Date.UTC(
+    msk.getUTCFullYear(),
+    msk.getUTCMonth(),
+    msk.getUTCDate(),
+    0,
+    window.startMin,
+  );
+  const openMsk =
+    openTodayMsk > msk.getTime() ? openTodayMsk : openTodayMsk + 86_400_000;
+  return new Date(openMsk - MSK_OFFSET_MIN * 60_000);
 }

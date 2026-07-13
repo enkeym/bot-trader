@@ -23,6 +23,7 @@ import { botState, orderIntent, type BotStateRow } from '../drizzle/schema';
 import { RegimeService } from '../strategy/regime.service';
 import { SymbolScannerService } from '../strategy/symbol-scanner.service';
 import { RiskService } from '../risk/risk.service';
+import { nextRiskPercent } from '../risk/risk-sizing.util';
 import { GigaChatService } from '../ai/gigachat.service';
 import { parseSpotExchangeFill } from './balance-telegram.format';
 import { OrderIntentService } from './order-intent.service';
@@ -116,7 +117,15 @@ export class SimulationService {
     private readonly scanner: SymbolScannerService,
   ) {}
 
-  async runPairSimulation(notionalCap: number): Promise<SimulationTickResult> {
+  /**
+   * Тик торговли. `allowEntries=false` (ночь, дневной лимит, пауза) запрещает только
+   * НОВЫЕ входы: открытая позиция сопровождается всегда, иначе можно не выйти по SL.
+   */
+  async runPairSimulation(p: {
+    notionalCap: number;
+    allowEntries: boolean;
+  }): Promise<SimulationTickResult> {
+    const { notionalCap, allowEntries } = p;
     const spotBaseUrl =
       this.config.get<string>('binance.spotBaseUrl') ??
       'https://api.binance.com';
@@ -147,6 +156,11 @@ export class SimulationService {
       const symbol =
         scannerEnabled && st?.activeSymbol ? st.activeSymbol : configSymbol;
       return this.manageSymbol(symbol, st, base);
+    }
+
+    // Позиции нет и входы запрещены — не тратим квоту Binance и вызовы AI.
+    if (!allowEntries) {
+      return this.skipResult(executionMode, isTestnet);
     }
 
     // Флет без сканера — прежнее поведение на одном символе.
@@ -370,6 +384,10 @@ export class SimulationService {
   }
 
   /** Позиция закрыта: снять активный символ; при убытке — забанить символ. */
+  /**
+   * Позиция закрыта: снять активный символ; при убытке — забанить символ;
+   * сдвинуть anti-martingale риск (прибыль → выше, убыток → откат к полу).
+   */
   private async onPositionClosed(symbol: string, realizedPnl: number) {
     const st = await this.drizzle.db
       .select()
@@ -387,14 +405,31 @@ export class SimulationService {
         this.config.get<number>('scanner.symbolLossCooldownMs') ?? 3_600_000;
       cooldowns[symbol] = now + ban;
     }
+
+    const ladder = this.risk.riskLadder;
+    const riskPercent = nextRiskPercent({
+      prev: this.risk.getCurrentRiskPercent(st),
+      realizedPnl,
+      ladder,
+    });
+
     await this.drizzle.db
       .update(botState)
       .set({
         activeSymbol: null,
         symbolCooldowns: cooldowns,
+        currentRiskPercent: riskPercent.toFixed(3),
         updatedAt: new Date(),
       })
       .where(eq(botState.id, BOT_STATE_ID));
+
+    await this.audit.log('info', 'risk_percent_updated', {
+      symbol,
+      realizedPnl,
+      riskPercent,
+      min: ladder.min,
+      max: ladder.max,
+    });
   }
 
   private async manageOpenPosition(p: {
@@ -955,18 +990,33 @@ export class SimulationService {
     const equity =
       freeQuote + lockQuote + (freeBase + lockBase) * regime.markPrice;
 
+    // Anti-martingale: риск растёт после прибыльных сделок и откатывается после убытка.
+    const st = await this.drizzle.db
+      .select()
+      .from(botState)
+      .where(eq(botState.id, BOT_STATE_ID))
+      .limit(1)
+      .then((r) => r[0] ?? null);
+    const riskPercent = this.risk.getCurrentRiskPercent(st);
+
     const riskNotional = this.risk.riskBasedNotional({
       equityUsdt: equity,
       slPercent: regime.slPercent,
+      riskPercent,
     });
-    const maxQuote = this.config.get<number>('binance.spotMaxQuoteUsdt') ?? 20;
+    // Потолок в долях эквити — растёт вместе с банком. Абсолютные лимиты
+    // (BINANCE_SPOT_MAX_QUOTE_USDT, MAX_NOTIONAL_USDT) применяются, только если заданы.
+    const equityCap = this.risk.notionalCapForEquity(equity);
+    const maxQuote = this.config.get<number>('binance.spotMaxQuoteUsdt') ?? 0;
     const maxPosQuote =
       this.config.get<number>('binance.roundtripMaxPositionUsdt') ?? 0;
 
-    let quoteOrderQty = Math.min(riskNotional, notionalCap, maxQuote);
-    if (maxPosQuote > 0 && quoteOrderQty > maxPosQuote) {
-      quoteOrderQty = maxPosQuote;
-    }
+    // Нулевой лимит = «выключен», а не «торговать на ноль» — в min такие не берём.
+    const caps = [riskNotional, equityCap];
+    if (notionalCap > 0) caps.push(notionalCap);
+    if (maxQuote > 0) caps.push(maxQuote);
+    if (maxPosQuote > 0) caps.push(maxPosQuote);
+    const quoteOrderQty = Math.min(...caps);
 
     // Защита от низкой ликвидности: не заходим крупнее 5% от среднего 1h объёма в quote.
     const tick24 = await this.binanceSpot.getTicker24hr(symbol);
@@ -1001,6 +1051,7 @@ export class SimulationService {
         quoteOrderQty,
         minNotional,
         equity,
+        riskPercent,
         slPercent: regime.slPercent,
         symbol,
       });
