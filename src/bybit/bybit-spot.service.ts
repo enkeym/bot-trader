@@ -81,7 +81,33 @@ interface BybitOrderRow {
   cumExecQty?: string;
   cumExecValue?: string;
   avgPrice?: string;
+  cumExecFee?: string;
 }
+
+/**
+ * Исход запроса филла:
+ * - filled — ордер исполнен (есть количество и сумма);
+ * - empty — биржа завершила ордер без исполнения (Cancelled/Rejected) — деньги не потрачены;
+ * - unknown — подтверждение не получено: считать ордер НЕИЗВЕСТНЫМ, а не пустым.
+ */
+export type SpotOrderFillOutcome = 'filled' | 'empty' | 'unknown';
+
+export interface SpotOrderFill {
+  cumExecQty: string;
+  cumExecValue: string;
+  avgPrice: string;
+  orderStatus: string;
+  /** Суммарная комиссия ордера: для spot BUY — в base-монете, для SELL — в quote. */
+  cumExecFee: string;
+  outcome: SpotOrderFillOutcome;
+}
+
+/** Статусы Bybit, при которых ордер завершён без исполнения. */
+const TERMINAL_EMPTY_STATUSES = new Set([
+  'Cancelled',
+  'Rejected',
+  'Deactivated',
+]);
 
 @Injectable()
 export class BybitSpotService {
@@ -281,6 +307,8 @@ export class BybitSpotService {
             cummulativeQuoteQty: fill.cumExecValue,
             avgPrice: fill.avgPrice,
             status: fill.orderStatus,
+            cumExecFee: fill.cumExecFee,
+            fillOutcome: fill.outcome,
           },
         };
       }
@@ -310,37 +338,65 @@ export class BybitSpotService {
     cred: { key: string; secret: string },
     symbol: string,
     orderId: string,
-  ): Promise<{
-    cumExecQty: string;
-    cumExecValue: string;
-    avgPrice: string;
-    orderStatus: string;
-  }> {
+  ): Promise<SpotOrderFill> {
     const base = this.getBaseUrl().replace(/\/$/, '');
-    const attempts = 6;
+    const attempts = 10;
     for (let i = 0; i < attempts; i++) {
       for (const path of ['/v5/order/realtime', '/v5/order/history']) {
         const row = await this.queryOrder(cred, base, path, symbol, orderId);
-        if (row && Number(row.cumExecQty ?? '0') > 0) {
+        if (!row) continue;
+        if (Number(row.cumExecQty ?? '0') > 0) {
           return {
             cumExecQty: row.cumExecQty ?? '0',
             cumExecValue: row.cumExecValue ?? '0',
             avgPrice: row.avgPrice ?? '',
             orderStatus: row.orderStatus ?? '',
+            cumExecFee: row.cumExecFee ?? '0',
+            outcome: 'filled',
+          };
+        }
+        // Ордер завершён без исполнения — деньги не списаны, это не «нули по таймауту».
+        if (TERMINAL_EMPTY_STATUSES.has(row.orderStatus ?? '')) {
+          return {
+            cumExecQty: '0',
+            cumExecValue: '0',
+            avgPrice: '',
+            orderStatus: row.orderStatus ?? '',
+            cumExecFee: '0',
+            outcome: 'empty',
           };
         }
       }
-      await this.sleep(300);
+      // Экспоненциальный backoff: суммарно ≈ 15 с ожидания филла.
+      await this.sleep(Math.min(2_000, Math.round(300 * 1.35 ** i)));
     }
     this.log.warn(
-      `Филл ордера ${orderId} (${symbol}) не получен за ${attempts} попыток — вернул нули`,
+      `Филл ордера ${orderId} (${symbol}) не подтверждён за ${attempts} попыток — outcome=unknown`,
     );
     return {
       cumExecQty: '0',
       cumExecValue: '0',
       avgPrice: '',
       orderStatus: '',
+      cumExecFee: '0',
+      outcome: 'unknown',
     };
+  }
+
+  /**
+   * Публичная досверка филла по orderId — для reconciliation на следующих тиках,
+   * когда placeMarketOrder вернул fillOutcome=unknown.
+   */
+  async getOrderFill(
+    symbol: string,
+    orderId: string,
+  ): Promise<{ ok: false; error: string } | ({ ok: true } & SpotOrderFill)> {
+    const cred = this.getCredentials();
+    if (!cred) {
+      return { ok: false, error: 'Нет BYBIT_API_KEY / BYBIT_API_SECRET' };
+    }
+    const fill = await this.fetchOrderFill(cred, symbol, orderId);
+    return { ok: true, ...fill };
   }
 
   private async queryOrder(

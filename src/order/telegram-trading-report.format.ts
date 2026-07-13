@@ -72,6 +72,8 @@ export function exitKindShort(k: string | null | undefined): string {
       return '⚠️';
     case 'trailing_stop':
       return '📉';
+    case 'slippage_exit':
+      return '⚡';
     default:
       return '💸';
   }

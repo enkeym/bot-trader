@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import axios, { type AxiosRequestConfig } from 'axios';
 import { createHash } from 'crypto';
+import { fmtPrice } from '../market/price-format.util';
 
 export interface AiEntryContext {
   symbol: string;
@@ -31,6 +32,12 @@ export interface AiEntryContext {
   trend4hUp: boolean;
   recentCloses1h: number[];
   recentCloses4h: number[];
+  /** Объёмы — чтобы чеклист «слабая структура» опирался на данные, а не гадал. */
+  lastVol1h?: number;
+  avgVol20?: number;
+  volumeConfirmed?: boolean;
+  /** Оборот пары за 24ч в quote (USDT). */
+  quoteVolume24h?: number;
 }
 
 export interface AiDecision {
@@ -390,18 +397,24 @@ export class DeepSeekService {
 
   private buildCacheKey(ctx: AiEntryContext): string {
     const last1h = ctx.recentCloses1h[ctx.recentCloses1h.length - 1] ?? 0;
+    // Цены — через fmtPrice: у монет дешевле $1 фиксированные 2 знака
+    // схлопывали разные сетапы в один ключ кэша.
     const payload = [
       ctx.symbol,
-      round(ctx.markPrice, 2),
-      round(last1h, 2),
-      round(ctx.ema20, 2),
-      round(ctx.ema50, 2),
-      round(ctx.ema50_4h, 2),
+      fmtPrice(ctx.markPrice),
+      fmtPrice(last1h),
+      fmtPrice(ctx.ema20),
+      fmtPrice(ctx.ema50),
+      fmtPrice(ctx.ema50_4h),
       round(ctx.rsi14, 1),
       round(ctx.adx14, 1),
-      round(ctx.atr14, 3),
+      fmtPrice(ctx.atr14),
       round(ctx.score, 0),
       round(ctx.pullbackDepthAtr, 2),
+      round(ctx.slPercent, 2),
+      round(ctx.tp1Percent, 2),
+      round(ctx.tp2Percent, 2),
+      ctx.trend4hUp ? '1' : '0',
     ].join('|');
     return createHash('sha1').update(payload).digest('hex');
   }
@@ -428,7 +441,29 @@ function round(n: number, fd: number): string {
 
 function buildPrompt(ctx: AiEntryContext, withWebSearch: boolean): string {
   const fmtArr = (arr: number[]) =>
-    arr.length === 0 ? '—' : arr.map((n) => n.toFixed(2)).join(',');
+    arr.length === 0 ? '—' : arr.map((n) => fmtPrice(n)).join(',');
+  const volumeLine = (() => {
+    const last =
+      typeof ctx.lastVol1h === 'number' && Number.isFinite(ctx.lastVol1h)
+        ? fmtPrice(ctx.lastVol1h)
+        : '—';
+    const avg =
+      typeof ctx.avgVol20 === 'number' && Number.isFinite(ctx.avgVol20)
+        ? fmtPrice(ctx.avgVol20)
+        : '—';
+    const confirmed =
+      ctx.volumeConfirmed == null
+        ? ''
+        : ctx.volumeConfirmed
+          ? ', подтверждён'
+          : ', НИЖЕ среднего';
+    const turnover =
+      typeof ctx.quoteVolume24h === 'number' &&
+      Number.isFinite(ctx.quoteVolume24h)
+        ? ` Оборот 24ч ≈ ${Math.round(ctx.quoteVolume24h).toLocaleString('en-US')} USDT.`
+        : '';
+    return `- Объём 1h: последний ${last}, средний(20) ${avg}${confirmed}.${turnover}`;
+  })();
   const atrPctStr =
     typeof ctx.atrPercent === 'number' && Number.isFinite(ctx.atrPercent)
       ? `${ctx.atrPercent.toFixed(2)}%`
@@ -467,15 +502,16 @@ function buildPrompt(ctx: AiEntryContext, withWebSearch: boolean): string {
     ...searchBlock,
     '',
     'КОНТЕКСТ (4h):',
-    `- Тренд: ${trendLabel}, EMA50(4h) ${slopeDirection} (Δ=${ctx.ema50Slope4h.toFixed(3)}).`,
-    `- EMA20(4h)/EMA50(4h): ${ctx.ema20_4h.toFixed(2)} / ${ctx.ema50_4h.toFixed(2)}.`,
+    `- Тренд: ${trendLabel}, EMA50(4h) ${slopeDirection} (Δ=${fmtPrice(ctx.ema50Slope4h)}).`,
+    `- EMA20(4h)/EMA50(4h): ${fmtPrice(ctx.ema20_4h)} / ${fmtPrice(ctx.ema50_4h)}.`,
     '',
     'СЕТАП (1h):',
     `- Тип: откат к EMA20, глубина отката ≈ ${ctx.pullbackDepthAtr.toFixed(2)} ATR.`,
-    `- Цена: ${ctx.markPrice.toFixed(2)}.`,
-    `- EMA20/50/200 (1h): ${ctx.ema20.toFixed(2)} / ${ctx.ema50.toFixed(2)} / ${ctx.ema200.toFixed(2)}.`,
+    `- Цена: ${fmtPrice(ctx.markPrice)}.`,
+    `- EMA20/50/200 (1h): ${fmtPrice(ctx.ema20)} / ${fmtPrice(ctx.ema50)} / ${fmtPrice(ctx.ema200)}.`,
     `- RSI14: ${ctx.rsi14.toFixed(1)} (динамика: ${rsiDir}, prev=${rsiPrevStr}).`,
-    `- ADX14: ${ctx.adx14.toFixed(1)} | ATR14: ${ctx.atr14.toFixed(3)} (${atrPctStr}).`,
+    `- ADX14: ${ctx.adx14.toFixed(1)} | ATR14: ${fmtPrice(ctx.atr14)} (${atrPctStr}).`,
+    volumeLine,
     `- План: SL −${ctx.slPercent.toFixed(2)}%, TP1 +${ctx.tp1Percent.toFixed(2)}%, TP2 +${ctx.tp2Percent.toFixed(2)}%.`,
     `- Скор техстратегии: ${ctx.score.toFixed(0)}/100.`,
     `- 20 закрытий 1h: ${fmtArr(ctx.recentCloses1h)}.`,
@@ -496,7 +532,8 @@ function buildPrompt(ctx: AiEntryContext, withWebSearch: boolean): string {
     '',
     'ПРАВИЛО:',
     '- Ни одного флага, чистый откат с разворотом RSI вверх в здоровом 4h-аптренде → BUY, confidence 60-90.',
-    '- Один или несколько серьёзных флагов → SKIP. confidence — твоя уверенность в направлении.',
+    '- Один или несколько серьёзных флагов → SKIP.',
+    '- confidence — уверенность в ПРИНЯТОМ решении (BUY или SKIP), а не в росте цены.',
     '',
     'Ответ — ОДИН объект JSON, без markdown и текста вокруг:',
     '{"action":"BUY"|"SKIP","confidence":0-100,"reason":"одна короткая фраза","news":"фон одной фразой или пустая строка"}',

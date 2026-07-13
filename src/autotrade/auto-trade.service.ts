@@ -10,6 +10,7 @@ import { eq } from 'drizzle-orm';
 import { AuditService } from '../audit/audit.service';
 import { DrizzleService } from '../drizzle/drizzle.service';
 import { botState, BotStateRow } from '../drizzle/schema';
+import { fmtPrice } from '../market/price-format.util';
 import { parseSpotExchangeFill } from '../order/balance-telegram.format';
 import {
   SimulationService,
@@ -32,11 +33,25 @@ export type PauseReason =
   | 'loss_streak'
   | 'daily_limit'
   | 'equity_drawdown'
+  | 'equity_check_failed'
+  | 'bank_not_initialized'
   | 'outside_trading_window';
 
+/**
+ * Kill-switch: причина жёсткой блокировки (BotState.blockedReason). Не снимается
+ * сама — только ручное включение (с повторным вводом банка).
+ */
+export type BlockReason = 'equity_drawdown' | 'unreconciled_fill';
+
+function parseBlockReason(raw: string | null | undefined): BlockReason | null {
+  return raw === 'equity_drawdown' || raw === 'unreconciled_fill' ? raw : null;
+}
+
 export interface AutoTradeRuntimeStatus {
-  state: 'ON' | 'PAUSED' | 'OFF';
+  state: 'ON' | 'PAUSED' | 'OFF' | 'BLOCKED';
   reason: PauseReason | null;
+  /** Заполнено только для state='BLOCKED'. */
+  blockReason: BlockReason | null;
   /** Когда пауза снимется сама (loss_streak, окно). null — неизвестно. */
   until: Date | null;
   /** Можно ли снять паузу кнопкой «Возобновить». */
@@ -115,9 +130,15 @@ export class AutoTradeService implements OnModuleInit, OnModuleDestroy {
       .update(botState)
       .set({
         autoTradeEnabled: enabled,
-        // Включение вручную снимает авто-паузу: иначе «включил, а он всё равно стоит».
+        // Включение вручную снимает авто-паузу и kill-switch: это единственный
+        // способ разблокировки, и он проходит через повторный ввод банка.
         ...(enabled
-          ? { lossStreakPauseUntilAt: null, lossStreakAckFingerprint: null }
+          ? {
+              lossStreakPauseUntilAt: null,
+              lossStreakAckFingerprint: null,
+              blockedReason: null,
+              blockedAt: null,
+            }
           : {}),
         ...(notifyChatId != null ? { notifyChatId } : {}),
         updatedAt: new Date(),
@@ -143,7 +164,13 @@ export class AutoTradeService implements OnModuleInit, OnModuleDestroy {
   async getRuntimeStatus(): Promise<AutoTradeRuntimeStatus> {
     const st = await this.getState();
     if (!st.autoTradeEnabled) {
-      return { state: 'OFF', reason: null, until: null, resumable: false };
+      return {
+        state: 'OFF',
+        reason: null,
+        blockReason: null,
+        until: null,
+        resumable: false,
+      };
     }
     const gate = await this.evaluateEntryGate(st, new Date());
     return this.statusFromGate(st, gate);
@@ -154,14 +181,37 @@ export class AutoTradeService implements OnModuleInit, OnModuleDestroy {
     gate: EntryGate,
   ): AutoTradeRuntimeStatus {
     if (!st.autoTradeEnabled) {
-      return { state: 'OFF', reason: null, until: null, resumable: false };
+      return {
+        state: 'OFF',
+        reason: null,
+        blockReason: null,
+        until: null,
+        resumable: false,
+      };
+    }
+    const blockReason = parseBlockReason(st.blockedReason);
+    if (blockReason) {
+      return {
+        state: 'BLOCKED',
+        reason: null,
+        blockReason,
+        until: null,
+        resumable: false,
+      };
     }
     if (gate.allowEntries) {
-      return { state: 'ON', reason: null, until: null, resumable: false };
+      return {
+        state: 'ON',
+        reason: null,
+        blockReason: null,
+        until: null,
+        resumable: false,
+      };
     }
     return {
       state: 'PAUSED',
       reason: gate.reason,
+      blockReason: null,
       until: gate.until,
       // Дневной лимит, просадка и окно снимаются сами — кнопкой их не обойти.
       resumable: gate.reason === 'loss_streak',
@@ -177,7 +227,15 @@ export class AutoTradeService implements OnModuleInit, OnModuleDestroy {
   private async evaluateEntryGate(
     st: BotStateRow,
     now: Date,
+    precomputedCircuit?: Awaited<
+      ReturnType<RiskService['checkAutotradeCircuitBreakers']>
+    >,
   ): Promise<EntryGate> {
+    // Kill-switch: жёсткая блокировка перекрывает всё и не снимается сама.
+    if (parseBlockReason(st.blockedReason)) {
+      return { allowEntries: false, reason: null, until: null };
+    }
+
     const pauseUntil = st.lossStreakPauseUntilAt;
     if (pauseUntil && pauseUntil.getTime() > now.getTime()) {
       return {
@@ -195,6 +253,16 @@ export class AutoTradeService implements OnModuleInit, OnModuleDestroy {
       };
     }
 
+    // Без введённого банка защита от просадки не работает — входы запрещены
+    // (fail-closed), пока банк не введён через «▶️ Включить автоторговлю».
+    if (!(await this.risk.isBankInitialized())) {
+      return {
+        allowEntries: false,
+        reason: 'bank_not_initialized',
+        until: null,
+      };
+    }
+
     const daily = await this.risk.checkAutotradeDailyLimits(now);
     if (!daily.ok) {
       return {
@@ -204,9 +272,17 @@ export class AutoTradeService implements OnModuleInit, OnModuleDestroy {
       };
     }
 
-    const circuit = await this.risk.checkAutotradeCircuitBreakers();
+    const circuit =
+      precomputedCircuit ?? (await this.risk.checkAutotradeCircuitBreakers());
     if (!circuit.ok) {
-      return { allowEntries: false, reason: 'equity_drawdown', until: null };
+      return {
+        allowEntries: false,
+        reason:
+          circuit.reason === 'equity_check_failed'
+            ? 'equity_check_failed'
+            : 'equity_drawdown',
+        until: null,
+      };
     }
 
     return { allowEntries: true, reason: null, until: null };
@@ -238,7 +314,14 @@ export class AutoTradeService implements OnModuleInit, OnModuleDestroy {
     const now = new Date();
     st = await this.applyLossStreakGuard(st);
 
-    const gate = await this.evaluateEntryGate(st, now);
+    const killSwitch = await this.applyKillSwitchGuard(st);
+    st = killSwitch.st;
+
+    const gate = await this.evaluateEntryGate(
+      st,
+      now,
+      killSwitch.circuit ?? undefined,
+    );
     this.auditGate(gate, now);
     await this.notifyStateChange(this.statusFromGate(st, gate));
 
@@ -262,6 +345,59 @@ export class AutoTradeService implements OnModuleInit, OnModuleDestroy {
       const msg = e instanceof Error ? e.message : String(e);
       this.logger.warn(`autotrade tick: ${msg}`);
     }
+  }
+
+  /**
+   * Kill-switch по просадке банка: эквити ниже порога → жёсткая блокировка
+   * новых входов до ручного включения + алерт в Telegram с цифрами.
+   * Автоторговля НЕ выключается: тик продолжает сопровождать открытую
+   * позицию (SL/TP/трейлинг), иначе убыток только вырастет.
+   * Возвращает результат проверки circuit breaker'а, чтобы не дёргать API дважды.
+   */
+  private async applyKillSwitchGuard(st: BotStateRow): Promise<{
+    st: BotStateRow;
+    circuit: Awaited<
+      ReturnType<RiskService['checkAutotradeCircuitBreakers']>
+    > | null;
+  }> {
+    if (st.blockedReason != null) return { st, circuit: null };
+
+    const circuit = await this.risk.checkAutotradeCircuitBreakers();
+    if (circuit.ok || circuit.reason !== 'equity_drawdown_vs_baseline') {
+      return { st, circuit };
+    }
+
+    const now = new Date();
+    await this.drizzle.db
+      .update(botState)
+      .set({ blockedReason: 'equity_drawdown', blockedAt: now, updatedAt: now })
+      .where(eq(botState.id, BOT_STATE_ID));
+
+    const d = circuit.details;
+    await this.audit.log('warn', 'autotrade_blocked_kill_switch', {
+      reason: 'equity_drawdown',
+      baselineUsdt: d?.baselineUsdt ?? null,
+      equityUsdt: d?.equityUsdt ?? null,
+      floorUsdt: d?.floorUsdt ?? null,
+      maxDrawdownPercent: d?.maxDrawdownPercent ?? null,
+    });
+
+    const chatId = await this.resolveNotifyChatId();
+    if (chatId) {
+      const numbers = d
+        ? `\nБанк: ${d.baselineUsdt.toFixed(2)} USDT · Эквити: ${d.equityUsdt.toFixed(2)} USDT · Порог: ${d.floorUsdt.toFixed(2)} USDT (−${d.maxDrawdownPercent}%).`
+        : '';
+      await this.sendTelegram(
+        chatId,
+        '🛑 БОТ ЗАБЛОКИРОВАН: просадка банка превысила лимит.' +
+          numbers +
+          '\nНовые входы запрещены. Открытая позиция сопровождается до выхода по SL/TP.' +
+          '\nРазблокировка — только вручную: «▶️ Включить автоторговлю» (с повторным вводом банка).',
+        await this.currentReplyMarkup(),
+      );
+    }
+
+    return { st: await this.getState(), circuit };
   }
 
   /**
@@ -322,7 +458,9 @@ export class AutoTradeService implements OnModuleInit, OnModuleDestroy {
     const key =
       gate.reason === 'outside_trading_window'
         ? 'lastScheduleSkipAuditAt'
-        : gate.reason === 'equity_drawdown'
+        : gate.reason === 'equity_drawdown' ||
+            gate.reason === 'equity_check_failed' ||
+            gate.reason == null
           ? 'lastCircuitAuditAt'
           : 'lastDailyLimitAuditAt';
     this.maybeAudit(key, () =>
@@ -357,6 +495,12 @@ export class AutoTradeService implements OnModuleInit, OnModuleDestroy {
     if (o.status === 'FAILED') {
       return `${testnetPrefix}⚠️ ${pl?.error ?? 'ошибка'}`;
     }
+    if (o.status === 'UNRECONCILED') {
+      return (
+        `${testnetPrefix}🛑 Ордер отправлен, но исполнение НЕ подтверждено биржей.\n` +
+        'Бот заблокирован и досверяет ордер автоматически. Проверьте баланс на Bybit.'
+      );
+    }
 
     const ex = pl?.exchangeResponse ?? {};
     const { baseQty, quoteQty } = parseSpotExchangeFill(ex);
@@ -367,7 +511,7 @@ export class AutoTradeService implements OnModuleInit, OnModuleDestroy {
     const px = bq > 0 ? qq / bq : NaN;
 
     if (side === 'BUY') {
-      return `${testnetPrefix}🟢 Купил ${fmtStatsQtyBase(bq)} ${ba} @ ${fmtStatsNumber(px, 2, 2)} (−${fmtStatsNumber(qq, 2, 2)}$)`;
+      return `${testnetPrefix}🟢 Купил ${fmtStatsQtyBase(bq)} ${ba} @ ${fmtPrice(px)} (−${fmtStatsNumber(qq, 2, 2)}$)`;
     }
     if (side === 'SELL') {
       const exitKind = pl?.roundtrip?.exitKind;
@@ -385,9 +529,9 @@ export class AutoTradeService implements OnModuleInit, OnModuleDestroy {
         }
       }
       if (exitKind === 'take_profit_partial') {
-        return `${testnetPrefix}${icon} Частично продал ${fmtStatsQtyBase(bq)} ${ba} @ ${fmtStatsNumber(px, 2, 2)}${pnlStr} · SL в БУ`;
+        return `${testnetPrefix}${icon} Частично продал ${fmtStatsQtyBase(bq)} ${ba} @ ${fmtPrice(px)}${pnlStr} · SL в БУ`;
       }
-      return `${testnetPrefix}${icon} Продал ${fmtStatsQtyBase(bq)} ${ba} @ ${fmtStatsNumber(px, 2, 2)}${pnlStr}`;
+      return `${testnetPrefix}${icon} Продал ${fmtStatsQtyBase(bq)} ${ba} @ ${fmtPrice(px)}${pnlStr}`;
     }
     return `${testnetPrefix}✅ Исполнено · ${side ?? '—'}`;
   }
@@ -409,7 +553,7 @@ export class AutoTradeService implements OnModuleInit, OnModuleDestroy {
    * одно и то же не нужно.
    */
   private async notifyStateChange(status: AutoTradeRuntimeStatus) {
-    const key = `${status.state}:${status.reason ?? ''}`;
+    const key = `${status.state}:${status.reason ?? ''}:${status.blockReason ?? ''}`;
     if (key === this.lastStatusNotifyKey) return;
     this.lastStatusNotifyKey = key;
 
@@ -465,15 +609,26 @@ function endOfUtcDay(d: Date): Date {
 export function statusMessage(status: AutoTradeRuntimeStatus): string {
   if (status.state === 'OFF') return '⏹ Автоторговля выключена';
   if (status.state === 'ON') return '▶️ Автоторговля работает';
+  if (status.state === 'BLOCKED') {
+    const why =
+      status.blockReason === 'unreconciled_fill'
+        ? 'ордер отправлен, но исполнение не подтверждено — сверьте баланс на бирже'
+        : 'просадка банка превысила лимит';
+    return `🛑 Бот заблокирован: ${why}. Открытая позиция сопровождается. Разблокировка — «▶️ Включить автоторговлю»`;
+  }
 
   const until = status.until != null ? ` · до ${fmtMsk(status.until)} МСК` : '';
   switch (status.reason) {
     case 'loss_streak':
       return `⏸ Пауза · серия убыточных сделок${until}`;
     case 'daily_limit':
-      return `⏸ Пауза · достигнут дневной лимит${until}`;
+      return `⏸ Пауза · достигнут дневной лимит убытка${until}`;
     case 'equity_drawdown':
-      return '⏸ Пауза · просадка эквити ниже лимита. Возобновится сама, когда эквити восстановится';
+      return '⏸ Пауза · просадка эквити ниже лимита';
+    case 'equity_check_failed':
+      return '⚠️ Пауза · не удаётся проверить эквити (ошибки API биржи). Входы запрещены до восстановления связи';
+    case 'bank_not_initialized':
+      return '⏸ Входы запрещены: банк не введён — защита от просадки не работает. Нажмите «▶️ Включить автоторговлю» и укажите банк';
     case 'outside_trading_window':
       return `🌙 Вне торгового окна · новых входов нет${until}. Открытая позиция сопровождается`;
     default:

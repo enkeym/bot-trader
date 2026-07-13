@@ -57,7 +57,10 @@ const makeConfig = (
     'strategy.maxSlPercent': 10,
     'strategy.minScore': 55,
   };
-  const data: Record<string, number | boolean> = { ...base, ...overrides };
+  const data: Partial<Record<string, number | boolean>> = {
+    ...base,
+    ...overrides,
+  };
   return {
     get: (k: string) => data[k],
   } as unknown as ConfigService;

@@ -22,7 +22,9 @@ export default () => ({
      * сумма не даёт объёму расти вместе с банком. */
     spotMaxQuoteUsdt: parseFloat(process.env.BYBIT_SPOT_MAX_QUOTE_USDT ?? '0'),
     /** Потолок quote в RUB для пар вида USDTRUB (на случай смены пары) */
-    spotMaxQuoteRub: parseFloat(process.env.BYBIT_SPOT_MAX_QUOTE_RUB ?? '50000'),
+    spotMaxQuoteRub: parseFloat(
+      process.env.BYBIT_SPOT_MAX_QUOTE_RUB ?? '50000',
+    ),
     /** 0 = выкл. Лимит стоимости открытой позиции (tracked × avgEntry) в USDT */
     roundtripMaxPositionUsdt: parseFloat(
       process.env.BYBIT_SPOT_ROUNDTRIP_MAX_POSITION_USDT ?? '0',
@@ -66,8 +68,13 @@ export default () => ({
   strategy: {
     /** 0 = выкл. Аварийный номинальный потолок на сделку (USDT). */
     maxNotionalUsdt: parseFloat(process.env.MAX_NOTIONAL_USDT ?? '0'),
-    /** Дневной стоп по суммарному убытку (USDT). 0 = выкл. */
+    /** Дневной стоп по суммарному убытку (USDT). 0 = выкл. Аварийный абсолютный лимит. */
     dailyMaxLossUsdt: parseFloat(process.env.DAILY_MAX_LOSS_USDT ?? '50'),
+    /**
+     * Основной дневной стоп: суммарный убыток за UTC-сутки как % от введённого
+     * банка (baseline). 0 = выкл. Работает только при введённом банке.
+     */
+    dailyMaxLossPercent: parseFloat(process.env.DAILY_MAX_LOSS_PERCENT ?? '5'),
     /** 0 = выкл. Макс. число исполненных Spot-ордеров за сутки (UTC). */
     maxDailySpotTrades: parseInt(process.env.MAX_DAILY_SPOT_TRADES ?? '0', 10),
     /** 0 = выкл. Пауза на lossStreakCooldownMs после N подряд убыточных SELL. */

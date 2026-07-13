@@ -29,6 +29,13 @@
       "when": 1783932897258,
       "tag": "0003_capital_ledger",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1783939095123,
+      "tag": "0004_bot_block_state",
+      "breakpoints": true
     }
   ]
 }

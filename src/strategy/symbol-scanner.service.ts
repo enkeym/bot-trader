@@ -11,6 +11,21 @@ import { adxLast, atrLast, ema, emaLast } from './ta.service';
 
 const UNIVERSE_CACHE_KEY = 'scanner:universe:v1';
 
+/**
+ * Стейбл-пары исключаем явно: огромный оборот затаскивает их в топ вселенной,
+ * а торговать пег 1:1 бессмысленно — фильтр «not_rising» отсеивал их лишь случайно.
+ */
+const STABLE_PAIR_BLACKLIST = new Set([
+  'USDCUSDT',
+  'FDUSDUSDT',
+  'DAIUSDT',
+  'TUSDUSDT',
+  'USDEUSDT',
+  'USDDUSDT',
+  'PYUSDUSDT',
+  'EURUSDT',
+]);
+
 export interface CandidateRank {
   symbol: string;
   score: number;
@@ -179,6 +194,7 @@ export class SymbolScannerService {
       return [];
     }
     const symbols = res.tickers
+      .filter((t) => !STABLE_PAIR_BLACKLIST.has(t.symbol))
       .filter((t) => t.quoteVolume >= minQuoteVol)
       .sort((a, b) => b.quoteVolume - a.quoteVolume)
       .slice(0, universeSize)

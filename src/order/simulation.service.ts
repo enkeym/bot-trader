@@ -1,10 +1,11 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { createHash, randomUUID } from 'crypto';
-import { and, asc, desc, eq, gte } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, lt } from 'drizzle-orm';
 import { AuditService } from '../audit/audit.service';
 import {
   BybitSpotService,
+  SpotOrderFillOutcome,
   SpotTicker24hrResult,
 } from '../bybit/bybit-spot.service';
 import {
@@ -47,7 +48,8 @@ export type SpotExitKind =
   | 'take_profit_partial'
   | 'stop_loss'
   | 'emergency_drawdown'
-  | 'trailing_stop';
+  | 'trailing_stop'
+  | 'slippage_exit';
 
 /**
  * Реальный Spot-ордер: ответ биржи + учётное состояние позиции.
@@ -83,6 +85,21 @@ export type SpotLivePayload = {
     action: 'BUY' | 'SKIP' | null;
     confidence: number | null;
     reason: string;
+  };
+  /** Контекст неподтверждённого ордера — для досверки на следующих тиках. */
+  unreconciled?: {
+    orderId: string;
+    side: 'BUY' | 'SELL';
+    symbol: string;
+    /** План сделки — чтобы восстановить SL/TP (BUY) или завершить выход (SELL). */
+    plan?: {
+      markPrice?: number;
+      slPercent?: number;
+      tp1Percent?: number;
+      tp2Percent?: number;
+      exitKind?: SpotExitKind;
+      isPartial?: boolean;
+    };
   };
   error?: string;
   code?: number;
@@ -137,8 +154,7 @@ export class SimulationService {
   }): Promise<SimulationTickResult> {
     const { notionalCap, allowEntries } = p;
     const spotBaseUrl =
-      this.config.get<string>('bybit.spotBaseUrl') ??
-      'https://api.bybit.com';
+      this.config.get<string>('bybit.spotBaseUrl') ?? 'https://api.bybit.com';
     const isTestnet = spotBaseUrl.includes('testnet');
     const executionMode = this.config.get<string>('executionMode');
     const configSymbol =
@@ -160,6 +176,19 @@ export class SimulationService {
     const tracked = Number(st?.spotTrackedBtc ?? 0);
     const scannerEnabled = this.scanner.enabled();
     const base = { spotBaseUrl, isTestnet, executionMode };
+
+    // Kill-switch «неподтверждённый fill»: пока ордер не досверен — никакой другой
+    // торговли: повторный BUY/SELL по рассинхронизированному состоянию задваивает объём.
+    if (st?.blockedReason === 'unreconciled_fill') {
+      return this.reconcileUnconfirmedFill(st, base);
+    }
+
+    // PENDING-интенты старше порога = краш между отправкой ордера и записью
+    // результата — блокируемся до ручной сверки, деньги могли быть потрачены.
+    const stalePending = await this.failStalePendingIntents();
+    if (stalePending) {
+      return this.skipResult(executionMode, isTestnet);
+    }
 
     // Управление открытой позицией — только по её символу (без ротации).
     if (tracked > 0) {
@@ -297,6 +326,7 @@ export class SimulationService {
       markPrice: meta.markPrice,
       baseAsset: meta.baseAsset,
       quoteAsset: meta.quoteAsset,
+      lot: meta.lot,
       minNotionalQuote: meta.minNotionalQuote,
       notionalCap: opts.notionalCap,
       lastSellAt: opts.lastSellAt,
@@ -575,33 +605,6 @@ export class SimulationService {
     }
 
     if (exitKind == null) {
-      const divMaxPct =
-        this.config.get<number>('bybit.roundtripBalanceDivergenceMaxPct') ??
-        0;
-      if (divMaxPct > 0) {
-        const bal = await this.binanceSpot.getAccountBalances();
-        if (bal.ok) {
-          const row = bal.balances.find((b) => b.asset === baseAsset);
-          const freeB = row != null ? parseFloat(row.free) : 0;
-          const { block, deviationPct } = balanceDivergenceBlocksRoundtrip({
-            freeBase: freeB,
-            trackedBase: tracked,
-            maxDivergencePct: divMaxPct,
-          });
-          if (block) {
-            await this.audit.log('warn', 'tick_skip', {
-              reason: 'balance_divergence',
-              tracked,
-              freeBase: freeB,
-              deviationPct,
-              maxAllowedPct: divMaxPct,
-              baseAsset,
-              symbol,
-            });
-          }
-        }
-      }
-
       const activationMult =
         this.config.get<number>('strategy.atrTrailActivationMult') ?? 0.7;
       const trailMultBeforeTp1 =
@@ -673,6 +676,52 @@ export class SimulationService {
     const row = bal.balances.find((b) => b.asset === baseAsset);
     const freeBase = row != null ? parseFloat(row.free) : 0;
 
+    // Заявленное поведение BYBIT_SPOT_BALANCE_DIVERGENCE_MAX_PCT: сильное
+    // расхождение free базы и учтённой позиции = чужие движения по счёту —
+    // SELL не отправляем, чтобы не продать не своё/не то количество.
+    const divMaxPct =
+      this.config.get<number>('bybit.roundtripBalanceDivergenceMaxPct') ?? 0;
+    if (divMaxPct > 0) {
+      const { block, deviationPct } = balanceDivergenceBlocksRoundtrip({
+        freeBase,
+        trackedBase: tracked,
+        maxDivergencePct: divMaxPct,
+      });
+      if (block) {
+        await this.audit.log('warn', 'sell_blocked_balance_divergence', {
+          tracked,
+          freeBase,
+          deviationPct,
+          maxAllowedPct: divMaxPct,
+          baseAsset,
+          symbol,
+          exitKind,
+        });
+        // TG-алерт не чаще раза в час: идемпотентный ключ по часовому бакету.
+        const alertKey = `spot-SELL-divblock-${symbol}-${Math.floor(Date.now() / 3_600_000)}`;
+        const { record, created } = await this.orders.createIdempotent({
+          idempotencyKey: alertKey,
+          provider: 'binance_spot',
+          side: 'SPOT_SELL_MARKET',
+          status: 'FAILED',
+          payload: {
+            spot: { baseUrl: spotBaseUrl, symbol, side: 'SELL', baseAsset },
+            error:
+              `SELL заблокирован: расхождение баланса ${baseAsset} ` +
+              `(свободно ${freeBase}, учтено ${tracked}, отклонение ${deviationPct.toFixed(2)}%). ` +
+              'Сверьте счёт на Bybit вручную.',
+          } as Record<string, unknown>,
+        });
+        return {
+          ok: true,
+          executionMode,
+          orderCreated: created,
+          order: created ? record : null,
+          isTestnet,
+        };
+      }
+    }
+
     const tp1SellFraction = Math.max(
       0.1,
       Math.min(0.9, this.config.get<number>('strategy.tp1SellFraction') ?? 0.5),
@@ -733,6 +782,29 @@ export class SimulationService {
         if (this.scanner.enabled()) {
           await this.onPositionClosed(symbol, 0);
         }
+        // Уведомить владельца: монеты остаются на балансе, но бот их больше не ведёт.
+        const dustValueUsdt = tracked * markPrice;
+        const { record: dustRecord, created: dustCreated } =
+          await this.orders.createIdempotent({
+            idempotencyKey: `spot-dust-${symbol}-${Date.now()}`,
+            provider: 'binance_spot',
+            side: 'SPOT_SELL_MARKET',
+            status: 'FAILED',
+            payload: {
+              spot: { baseUrl: spotBaseUrl, symbol, side: 'SELL', baseAsset },
+              error:
+                `Позиция брошена как пыль: ${tracked} ${baseAsset} ≈ ` +
+                `${dustValueUsdt.toFixed(2)} ${quoteAsset} ниже минимального ордера биржи. ` +
+                'Монеты остаются на балансе Bybit.',
+            } as Record<string, unknown>,
+          });
+        return {
+          ok: true,
+          executionMode,
+          orderCreated: dustCreated,
+          order: dustCreated ? dustRecord : null,
+          isTestnet,
+        };
       } else {
         await this.audit.log('info', 'tick_skip', {
           reason: 'sell_qty_unavailable',
@@ -741,6 +813,41 @@ export class SimulationService {
           symbol,
         });
       }
+      return {
+        ok: true,
+        executionMode,
+        orderCreated: false,
+        order: null,
+        isTestnet,
+      };
+    }
+
+    // Интент создаётся ДО отправки ордера: дубликат ключа = повтор того же тика,
+    // второй ордер не шлём.
+    const intentKey = `spot-SELL-${this.hashKey(symbol, markPrice)}`;
+    const { record: pendingIntent, created: intentCreated } =
+      await this.orders.createIdempotent({
+        idempotencyKey: intentKey,
+        provider: 'binance_spot',
+        side: 'SPOT_SELL_MARKET',
+        status: 'PENDING',
+        payload: {
+          spot: {
+            baseUrl: spotBaseUrl,
+            symbol,
+            side: 'SELL',
+            quantity,
+            baseAsset,
+            quoteAsset,
+          },
+        } as Record<string, unknown>,
+      });
+    if (!intentCreated) {
+      await this.audit.log('warn', 'tick_skip', {
+        reason: 'duplicate_intent',
+        intentKey,
+        symbol,
+      });
       return {
         ok: true,
         executionMode,
@@ -768,11 +875,75 @@ export class SimulationService {
         error: placed.error,
         code: placed.code,
         markPrice,
+        intentId: pendingIntent.id,
+      });
+    }
+
+    const sellOrderId = strField(placed.data, 'orderId');
+    const sellOutcome =
+      (placed.data['fillOutcome'] as SpotOrderFillOutcome | undefined) ??
+      'unknown';
+    if (sellOutcome === 'empty') {
+      // Ордер завершён без исполнения — позиция не изменилась,
+      // выход повторится на следующем тике.
+      await this.orders.updateById(pendingIntent.id, {
+        status: 'FAILED',
+        payload: {
+          spot: {
+            baseUrl: spotBaseUrl,
+            symbol,
+            side: 'SELL',
+            quantity,
+            baseAsset,
+            quoteAsset,
+          },
+          exchangeResponse: placed.data,
+          error: 'order_not_filled',
+        } as Record<string, unknown>,
+      });
+      await this.audit.log('warn', 'spot_order_not_filled', {
+        symbol,
+        side: 'SELL',
+        orderId: sellOrderId,
+      });
+      return {
+        ok: true,
+        executionMode,
+        orderCreated: false,
+        order: null,
+        isTestnet,
+      };
+    }
+    if (sellOutcome === 'unknown') {
+      // Филл не подтверждён: монеты могли быть проданы — блокируемся и досверяем,
+      // иначе следующий тик продаст то же количество ещё раз.
+      return this.handleUnreconciledFill({
+        intentId: pendingIntent.id,
+        orderId: sellOrderId,
+        side: 'SELL',
+        symbol,
+        spotBaseUrl,
+        isTestnet,
+        executionMode,
+        baseAsset,
+        quoteAsset,
+        exchangeResponse: placed.data,
+        plan: {
+          exitKind: exitKind ?? undefined,
+          isPartial,
+        },
       });
     }
 
     const { executedQty, cumQuote } = parseFill(placed.data);
-    const received = cumQuote;
+    // Комиссия SELL удерживается из выручки в quote — вычитаем из полученного,
+    // иначе PnL завышен и anti-martingale/loss-streak считают убытки прибылью.
+    const sellFeeRaw = parseFloat(strField(placed.data, 'cumExecFee'));
+    const feeQuote =
+      Number.isFinite(sellFeeRaw) && sellFeeRaw > 0
+        ? sellFeeRaw
+        : (cumQuote * feePct) / 100;
+    const received = cumQuote - feeQuote;
     const costBasis = executedQty * avgEntry;
     const realizedEst = received - costBasis;
 
@@ -849,17 +1020,13 @@ export class SimulationService {
       },
     };
 
-    const key = `spot-SELL-${this.hashKey(symbol, markPrice)}`;
-    const { record, created } = await this.orders.createIdempotent({
-      idempotencyKey: key,
-      provider: 'binance_spot',
-      side: 'SPOT_SELL_MARKET',
+    const record = await this.orders.updateById(pendingIntent.id, {
       status: 'EXECUTED',
       payload: payload as Record<string, unknown>,
     });
     await this.audit.log('info', 'spot_order_recorded', {
       orderIntentId: record.id,
-      idempotencyKey: key,
+      idempotencyKey: intentKey,
       symbol,
       orderId: placed.data['orderId'],
       side: 'SELL',
@@ -870,7 +1037,7 @@ export class SimulationService {
     return {
       ok: true,
       executionMode,
-      orderCreated: created,
+      orderCreated: true,
       order: record,
       isTestnet,
     };
@@ -884,6 +1051,7 @@ export class SimulationService {
     markPrice: number;
     baseAsset: string;
     quoteAsset: string;
+    lot: { minQty: number; stepSize: number };
     minNotionalQuote: number;
     notionalCap: number;
     lastSellAt: Date | null;
@@ -895,6 +1063,7 @@ export class SimulationService {
       executionMode,
       baseAsset,
       quoteAsset,
+      lot,
       minNotionalQuote,
       notionalCap,
       lastSellAt,
@@ -937,6 +1106,12 @@ export class SimulationService {
       };
     }
 
+    // Оборот 24ч нужен дважды: в контексте ИИ и в лимите ликвидности ниже.
+    const tick24 = await this.binanceSpot.getTicker24hr(symbol);
+    const quoteVolume24h = tick24.ok
+      ? tick24.volume * tick24.lastPrice
+      : undefined;
+
     const aiDecision = await this.ai.confirmEntry({
       symbol,
       markPrice: regime.markPrice,
@@ -959,6 +1134,10 @@ export class SimulationService {
       trend4hUp: regime.trend4hUp,
       recentCloses1h: regime.recentCloses1h,
       recentCloses4h: regime.recentCloses4h,
+      lastVol1h: regime.lastVol1h,
+      avgVol20: regime.avgVol20,
+      volumeConfirmed: regime.volumeConfirmed,
+      quoteVolume24h,
     });
     const lastClosedTradeLoss = await this.risk.wasLastClosedTradeLoss();
     const minConf = lastClosedTradeLoss
@@ -1068,17 +1247,19 @@ export class SimulationService {
     if (maxPosQuote > 0) caps.push(maxPosQuote);
     const quoteOrderQty = Math.min(...caps);
 
-    // Защита от низкой ликвидности: не заходим крупнее 5% от среднего 1h объёма в quote.
-    const tick24 = await this.binanceSpot.getTicker24hr(symbol);
-    if (tick24.ok) {
-      const quoteVol24h = tick24.volume * tick24.lastPrice;
-      const quoteVol1hAvg = quoteVol24h / 24;
-      const liquidityCap = quoteVol1hAvg * 0.05;
+    // Защита от низкой ликвидности: не заходим крупнее доли среднего 1h оборота
+    // в quote (LIQUIDITY_VOL1H_CAP_PCT, раньше был захардкоженный 5%).
+    const liquidityCapPct =
+      this.config.get<number>('strategy.liquidityVol1hCapPct') ?? 5;
+    if (quoteVolume24h != null && liquidityCapPct > 0) {
+      const quoteVol1hAvg = quoteVolume24h / 24;
+      const liquidityCap = (quoteVol1hAvg * liquidityCapPct) / 100;
       if (liquidityCap > 0 && quoteOrderQty > liquidityCap) {
         await this.audit.log('info', 'tick_skip', {
           reason: 'low_liquidity',
           quoteOrderQty,
-          liquidityCap1hPercent5: liquidityCap,
+          liquidityCap,
+          liquidityCapPct,
           symbol,
         });
         return {
@@ -1129,6 +1310,70 @@ export class SimulationService {
       };
     }
 
+    // Slippage guard (до ордера): цена ушла от расчётной больше лимита —
+    // сетап уже не тот, что оценивали стратегия и ИИ.
+    const maxSlippagePct =
+      this.config.get<number>('strategy.maxBuySlippagePercent') ?? 0.5;
+    if (maxSlippagePct > 0 && regime.markPrice > 0) {
+      const tickNow = await this.binanceSpot.getTickerPrice(symbol);
+      if (tickNow.ok) {
+        const movePct =
+          ((tickNow.price - regime.markPrice) / regime.markPrice) * 100;
+        if (movePct > maxSlippagePct) {
+          await this.audit.log('info', 'tick_skip', {
+            reason: 'price_moved',
+            expected: regime.markPrice,
+            current: tickNow.price,
+            movePct,
+            maxSlippagePct,
+            symbol,
+          });
+          return {
+            ok: true,
+            executionMode,
+            orderCreated: false,
+            order: null,
+            isTestnet,
+          };
+        }
+      }
+    }
+
+    // Интент создаётся ДО отправки ордера: идемпотентность защищает от
+    // повторного ордера, а не только от повторной записи в БД.
+    const intentKey = `spot-BUY-${this.hashKey(symbol, regime.markPrice)}`;
+    const { record: pendingIntent, created: intentCreated } =
+      await this.orders.createIdempotent({
+        idempotencyKey: intentKey,
+        provider: 'binance_spot',
+        side: 'SPOT_BUY_MARKET',
+        status: 'PENDING',
+        payload: {
+          spot: {
+            baseUrl: spotBaseUrl,
+            symbol,
+            side: 'BUY',
+            quoteOrderQty,
+            baseAsset,
+            quoteAsset,
+          },
+        } as Record<string, unknown>,
+      });
+    if (!intentCreated) {
+      await this.audit.log('warn', 'tick_skip', {
+        reason: 'duplicate_intent',
+        intentKey,
+        symbol,
+      });
+      return {
+        ok: true,
+        executionMode,
+        orderCreated: false,
+        order: null,
+        isTestnet,
+      };
+    }
+
     const placed = await this.binanceSpot.placeMarketOrder({
       symbol,
       side: 'BUY',
@@ -1146,18 +1391,121 @@ export class SimulationService {
         error: placed.error,
         code: placed.code,
         markPrice: regime.markPrice,
+        intentId: pendingIntent.id,
+      });
+    }
+
+    const buyOrderId = strField(placed.data, 'orderId');
+    const buyOutcome =
+      (placed.data['fillOutcome'] as SpotOrderFillOutcome | undefined) ??
+      'unknown';
+    if (buyOutcome === 'empty') {
+      // Биржа завершила market-ордер без исполнения — деньги не потрачены.
+      await this.orders.updateById(pendingIntent.id, {
+        status: 'FAILED',
+        payload: {
+          spot: {
+            baseUrl: spotBaseUrl,
+            symbol,
+            side: 'BUY',
+            quoteOrderQty,
+            baseAsset,
+            quoteAsset,
+          },
+          exchangeResponse: placed.data,
+          error: 'order_not_filled',
+        } as Record<string, unknown>,
+      });
+      await this.audit.log('warn', 'spot_order_not_filled', {
+        symbol,
+        side: 'BUY',
+        orderId: buyOrderId,
+      });
+      return {
+        ok: true,
+        executionMode,
+        orderCreated: false,
+        order: null,
+        isTestnet,
+      };
+    }
+    if (buyOutcome === 'unknown') {
+      // Филл не подтверждён: деньги могли быть потрачены — блокируемся и досверяем.
+      return this.handleUnreconciledFill({
+        intentId: pendingIntent.id,
+        orderId: buyOrderId,
+        side: 'BUY',
+        symbol,
+        spotBaseUrl,
+        isTestnet,
+        executionMode,
+        baseAsset,
+        quoteAsset,
+        exchangeResponse: placed.data,
+        plan: {
+          markPrice: regime.markPrice,
+          slPercent: regime.slPercent,
+          tp1Percent: regime.tp1Percent,
+          tp2Percent: regime.tp2Percent,
+        },
       });
     }
 
     const { executedQty, cumQuote } = parseFill(placed.data);
+    // Комиссия BUY удерживается в base-монете: реально доступно меньше executedQty,
+    // а средняя цена входа включает комиссию (costBasis = потраченный quote).
+    const buyFeePct =
+      this.config.get<number>('strategy.spotTakerFeePercent') ?? 0;
+    const buyFeeRaw = parseFloat(strField(placed.data, 'cumExecFee'));
+    const buyFeeBase =
+      Number.isFinite(buyFeeRaw) && buyFeeRaw > 0
+        ? buyFeeRaw
+        : (executedQty * buyFeePct) / 100;
     const fill = applyBuyFill({
       trackedBtc: 0,
       avgEntryUsdt: 0,
-      executedBtc: executedQty,
+      executedBtc: Math.max(0, executedQty - buyFeeBase),
       quoteUsdtSpent: cumQuote,
     });
 
     const entry = fill.avgEntryUsdt;
+
+    // Slippage guard (после филла): фактическая средняя цена против расчётной.
+    const avgFillPrice = executedQty > 0 ? cumQuote / executedQty : NaN;
+    const buySlippagePct =
+      Number.isFinite(avgFillPrice) && regime.markPrice > 0
+        ? ((avgFillPrice - regime.markPrice) / regime.markPrice) * 100
+        : 0;
+    if (maxSlippagePct > 0 && buySlippagePct > maxSlippagePct * 3) {
+      // Экстремальное проскальзывание: немедленный выход — вошли совсем не по той цене.
+      const exited = await this.exitOnExtremeSlippage({
+        symbol,
+        spotBaseUrl,
+        isTestnet,
+        executionMode,
+        baseAsset,
+        quoteAsset,
+        lot,
+        minNotionalQuote,
+        entry,
+        trackedBtc: fill.trackedBtc,
+        avgFillPrice,
+        slippagePct: buySlippagePct,
+        maxSlippagePct,
+        feePct: buyFeePct,
+        intentId: pendingIntent.id,
+      });
+      if (exited) return exited;
+      // Продать не удалось — позиция остаётся под обычным сопровождением SL/TP.
+    } else if (maxSlippagePct > 0 && buySlippagePct > maxSlippagePct) {
+      await this.audit.log('warn', 'buy_slippage_exceeded', {
+        symbol,
+        expected: regime.markPrice,
+        actual: avgFillPrice,
+        slippagePct: buySlippagePct,
+        maxSlippagePct,
+      });
+    }
     const slPrice = entry * (1 - regime.slPercent / 100);
     const tp1Price = entry * (1 + regime.tp1Percent / 100);
     const tp2Price = entry * (1 + regime.tp2Percent / 100);
@@ -1207,20 +1555,17 @@ export class SimulationService {
       },
     };
 
-    const key = `spot-BUY-${this.hashKey(symbol, regime.markPrice)}`;
-    const { record, created } = await this.orders.createIdempotent({
-      idempotencyKey: key,
-      provider: 'binance_spot',
-      side: 'SPOT_BUY_MARKET',
+    const record = await this.orders.updateById(pendingIntent.id, {
       status: 'EXECUTED',
       payload: payload as Record<string, unknown>,
     });
     await this.audit.log('info', 'spot_order_recorded', {
       orderIntentId: record.id,
-      idempotencyKey: key,
+      idempotencyKey: intentKey,
       symbol,
       orderId: placed.data['orderId'],
       side: 'BUY',
+      slippagePct: buySlippagePct,
       ai: aiDecision.consulted ? aiDecision.action : null,
       confidence: aiDecision.confidence,
     });
@@ -1228,7 +1573,7 @@ export class SimulationService {
     return {
       ok: true,
       executionMode,
-      orderCreated: created,
+      orderCreated: true,
       order: record,
       isTestnet,
     };
@@ -1245,6 +1590,8 @@ export class SimulationService {
     error: string;
     code: number | undefined;
     markPrice: number;
+    /** PENDING-интент, созданный до отправки ордера — переводится в FAILED. */
+    intentId?: string;
   }): Promise<SimulationTickResult> {
     const {
       side,
@@ -1257,6 +1604,7 @@ export class SimulationService {
       error,
       code,
       markPrice,
+      intentId,
     } = args;
 
     const payload: SpotLivePayload = {
@@ -1272,6 +1620,21 @@ export class SimulationService {
     };
 
     await this.audit.log('error', 'spot_order_failed', { error, code, symbol });
+
+    if (intentId != null) {
+      const failed = await this.orders.updateById(intentId, {
+        status: 'FAILED',
+        payload: payload as Record<string, unknown>,
+      });
+      return {
+        ok: true,
+        executionMode,
+        orderCreated: true,
+        order: failed,
+        isTestnet,
+      };
+    }
+
     const failId = createHash('sha256')
       .update(`spot-${side}-fail-${symbol}-${markPrice}-${Date.now()}`)
       .digest('hex')
@@ -1297,6 +1660,453 @@ export class SimulationService {
       orderCreated: true,
       order: failed,
       isTestnet,
+    };
+  }
+
+  /**
+   * Fill не подтверждён: ордер мог исполниться, а мог и нет. Сделку НЕ считаем
+   * завершённой: интент → UNRECONCILED, бот жёстко блокируется (kill-switch),
+   * ордер досверяется по orderId на следующих тиках.
+   */
+  private async handleUnreconciledFill(p: {
+    intentId: string;
+    orderId: string;
+    side: 'BUY' | 'SELL';
+    symbol: string;
+    spotBaseUrl: string;
+    isTestnet: boolean;
+    executionMode: string | undefined;
+    baseAsset: string;
+    quoteAsset: string;
+    exchangeResponse: Record<string, unknown>;
+    plan?: NonNullable<SpotLivePayload['unreconciled']>['plan'];
+  }): Promise<SimulationTickResult> {
+    const payload: SpotLivePayload = {
+      spot: {
+        baseUrl: p.spotBaseUrl,
+        symbol: p.symbol,
+        side: p.side,
+        baseAsset: p.baseAsset,
+        quoteAsset: p.quoteAsset,
+      },
+      exchangeResponse: p.exchangeResponse,
+      unreconciled: {
+        orderId: p.orderId,
+        side: p.side,
+        symbol: p.symbol,
+        plan: p.plan,
+      },
+    };
+    const record = await this.orders.updateById(p.intentId, {
+      status: 'UNRECONCILED',
+      payload: payload as Record<string, unknown>,
+    });
+    await this.blockForUnreconciled();
+    await this.audit.log('error', 'spot_fill_unreconciled', {
+      orderIntentId: record.id,
+      orderId: p.orderId,
+      side: p.side,
+      symbol: p.symbol,
+    });
+    return {
+      ok: true,
+      executionMode: p.executionMode,
+      orderCreated: true,
+      order: record,
+      isTestnet: p.isTestnet,
+    };
+  }
+
+  private async blockForUnreconciled() {
+    const now = new Date();
+    await this.drizzle.db
+      .update(botState)
+      .set({
+        blockedReason: 'unreconciled_fill',
+        blockedAt: now,
+        updatedAt: now,
+      })
+      .where(eq(botState.id, BOT_STATE_ID));
+  }
+
+  private async clearUnreconciledBlock(resolution: string) {
+    const now = new Date();
+    await this.drizzle.db
+      .update(botState)
+      .set({ blockedReason: null, blockedAt: null, updatedAt: now })
+      .where(eq(botState.id, BOT_STATE_ID));
+    await this.audit.log('info', 'unreconciled_fill_resolved', { resolution });
+  }
+
+  /**
+   * PENDING-интенты старше порога = краш между отправкой ордера и записью
+   * результата. Проверить исполнение нечем (orderId не сохранился) — блокируемся
+   * до ручной сверки. Возвращает true, если блокировка поставлена.
+   */
+  private async failStalePendingIntents(): Promise<boolean> {
+    const staleBefore = new Date(Date.now() - 5 * 60_000);
+    const stale = await this.drizzle.db
+      .select()
+      .from(orderIntent)
+      .where(
+        and(
+          eq(orderIntent.status, 'PENDING'),
+          lt(orderIntent.createdAt, staleBefore),
+        ),
+      )
+      .limit(5);
+    if (stale.length === 0) return false;
+
+    for (const row of stale) {
+      await this.orders.updateById(row.id, {
+        status: 'FAILED',
+        payload: {
+          ...((row.payload as Record<string, unknown> | null) ?? {}),
+          error: 'stale_pending_crash',
+        },
+      });
+    }
+    await this.blockForUnreconciled();
+    await this.audit.log('error', 'stale_pending_intents_blocked', {
+      count: stale.length,
+      ids: stale.map((r) => r.id),
+    });
+    return true;
+  }
+
+  /**
+   * Досверка неподтверждённого ордера по orderId. filled → восстановить позицию
+   * (BUY) или завершить выход (SELL) и снять блок; empty → интент FAILED и снять
+   * блок; unknown/ошибка — остаёмся заблокированными до следующего тика.
+   */
+  private async reconcileUnconfirmedFill(
+    st: BotStateRow,
+    base: {
+      spotBaseUrl: string;
+      isTestnet: boolean;
+      executionMode: string | undefined;
+    },
+  ): Promise<SimulationTickResult> {
+    const intent = await this.drizzle.db
+      .select()
+      .from(orderIntent)
+      .where(eq(orderIntent.status, 'UNRECONCILED'))
+      .orderBy(desc(orderIntent.createdAt))
+      .limit(1)
+      .then((r) => r[0] ?? null);
+
+    if (!intent) {
+      // Блок стоит, а сверять нечего (stale PENDING) — только ручная разблокировка.
+      await this.audit.log('warn', 'unreconciled_block_manual_only', {});
+      return this.skipResult(base.executionMode, base.isTestnet);
+    }
+
+    const pl = intent.payload as SpotLivePayload | null;
+    const u = pl?.unreconciled;
+    if (!u?.orderId || !u.symbol || !u.side) {
+      await this.audit.log('warn', 'unreconciled_intent_invalid', {
+        orderIntentId: intent.id,
+      });
+      return this.skipResult(base.executionMode, base.isTestnet);
+    }
+
+    const fill = await this.binanceSpot.getOrderFill(u.symbol, u.orderId);
+    if (!fill.ok || fill.outcome === 'unknown') {
+      await this.audit.log('warn', 'unreconciled_still_unknown', {
+        orderIntentId: intent.id,
+        orderId: u.orderId,
+        error: fill.ok ? null : fill.error,
+      });
+      return this.skipResult(base.executionMode, base.isTestnet);
+    }
+
+    if (fill.outcome === 'empty') {
+      await this.orders.updateById(intent.id, {
+        status: 'FAILED',
+        payload: {
+          ...((intent.payload as Record<string, unknown> | null) ?? {}),
+          error: 'order_not_filled',
+        },
+      });
+      await this.clearUnreconciledBlock('order_not_filled');
+      return this.skipResult(base.executionMode, base.isTestnet);
+    }
+
+    const executedQty = parseFloat(fill.cumExecQty);
+    const cumQuote = parseFloat(fill.cumExecValue);
+    const feeRaw = parseFloat(fill.cumExecFee);
+    const feePct = this.config.get<number>('strategy.spotTakerFeePercent') ?? 0;
+    if (!(executedQty > 0) || !(cumQuote > 0)) {
+      await this.audit.log('warn', 'unreconciled_fill_invalid', {
+        orderIntentId: intent.id,
+      });
+      return this.skipResult(base.executionMode, base.isTestnet);
+    }
+
+    const exchangeResponse: Record<string, unknown> = {
+      orderId: u.orderId,
+      executedQty: fill.cumExecQty,
+      cummulativeQuoteQty: fill.cumExecValue,
+      avgPrice: fill.avgPrice,
+      cumExecFee: fill.cumExecFee,
+    };
+
+    if (u.side === 'BUY') {
+      const feeBase =
+        Number.isFinite(feeRaw) && feeRaw > 0
+          ? feeRaw
+          : (executedQty * feePct) / 100;
+      const bought = applyBuyFill({
+        trackedBtc: 0,
+        avgEntryUsdt: 0,
+        executedBtc: Math.max(0, executedQty - feeBase),
+        quoteUsdtSpent: cumQuote,
+      });
+      const entry = bought.avgEntryUsdt;
+      const slPct = u.plan?.slPercent ?? 0;
+      const tp1Pct = u.plan?.tp1Percent ?? 0;
+      const tp2Pct = u.plan?.tp2Percent ?? 0;
+      const slPrice = slPct > 0 ? entry * (1 - slPct / 100) : 0;
+      const tp1Price = tp1Pct > 0 ? entry * (1 + tp1Pct / 100) : 0;
+      const tp2Price = tp2Pct > 0 ? entry * (1 + tp2Pct / 100) : 0;
+      await this.persistState({
+        tracked: bought.trackedBtc,
+        avgEntry: entry,
+        peakMark: entry,
+        trailStop: 0,
+        tpPrice: tp2Price,
+        slPrice,
+        tp1Price,
+        tp2Price,
+        tp1Done: false,
+        initialStopDist: Math.max(0, entry - slPrice),
+        recordSellCooldown: false,
+      });
+      if (this.scanner.enabled()) await this.setActiveSymbol(u.symbol);
+
+      const payload: SpotLivePayload = {
+        spot: pl?.spot ?? {
+          baseUrl: base.spotBaseUrl,
+          symbol: u.symbol,
+          side: 'BUY',
+        },
+        exchangeResponse,
+        roundtrip: {
+          trackedBtcAfter: bought.trackedBtc,
+          avgEntryUsdtAfter: entry,
+          takeProfitPercent: tp2Pct,
+          markPrice: u.plan?.markPrice ?? entry,
+          tpPriceUsdt: tp2Price,
+          tp1PriceUsdt: tp1Price,
+          tp2PriceUsdt: tp2Price,
+          slPriceUsdt: slPrice,
+          trailingStopUsdt: 0,
+        },
+      };
+      const record = await this.orders.updateById(intent.id, {
+        status: 'EXECUTED',
+        payload: payload as Record<string, unknown>,
+      });
+      await this.clearUnreconciledBlock('buy_recovered');
+      await this.audit.log('info', 'unreconciled_buy_recovered', {
+        orderIntentId: record.id,
+        symbol: u.symbol,
+        entry,
+        tracked: bought.trackedBtc,
+      });
+      return {
+        ok: true,
+        executionMode: base.executionMode,
+        orderCreated: true,
+        order: record,
+        isTestnet: base.isTestnet,
+      };
+    }
+
+    // SELL: завершаем выход по данным филла и текущему состоянию позиции.
+    const tracked = Number(st.spotTrackedBtc ?? 0);
+    const avgEntry = Number(st.spotAvgEntryUsdt ?? 0);
+    const feeQuote =
+      Number.isFinite(feeRaw) && feeRaw > 0
+        ? feeRaw
+        : (cumQuote * feePct) / 100;
+    const realizedEst = cumQuote - feeQuote - executedQty * avgEntry;
+    const after = applySellFill({
+      trackedBtc: tracked,
+      avgEntryUsdt: avgEntry,
+      soldBtc: executedQty,
+    });
+    const stillOpen = after.trackedBtc > 1e-12;
+    const wasPartial = Boolean(u.plan?.isPartial) && stillOpen;
+    await this.persistState({
+      tracked: stillOpen ? after.trackedBtc : 0,
+      avgEntry: stillOpen ? after.avgEntryUsdt : 0,
+      peakMark: stillOpen ? Number(st.spotRoundtripPeakMarkUsdt ?? 0) : 0,
+      trailStop: stillOpen ? Number(st.spotTrailingStopUsdt ?? 0) : 0,
+      tpPrice: stillOpen ? Number(st.spotTpPriceUsdt ?? 0) : 0,
+      // После частичного TP1 стоп переезжает в безубыток + комиссии круга.
+      slPrice: wasPartial
+        ? avgEntry * (1 + (2 * feePct) / 100)
+        : stillOpen
+          ? Number(st.spotSlPriceUsdt ?? 0)
+          : 0,
+      tp1Price: stillOpen ? Number(st.spotTp1PriceUsdt ?? 0) : 0,
+      tp2Price: stillOpen ? Number(st.spotTp2PriceUsdt ?? 0) : 0,
+      tp1Done: wasPartial ? true : stillOpen ? Boolean(st.spotTp1Done) : false,
+      initialStopDist: stillOpen ? Number(st.spotInitialStopDistUsdt ?? 0) : 0,
+      recordSellCooldown: !stillOpen,
+    });
+    if (this.scanner.enabled() && !stillOpen) {
+      await this.onPositionClosed(u.symbol, realizedEst);
+    }
+
+    const payload: SpotLivePayload = {
+      spot: pl?.spot ?? {
+        baseUrl: base.spotBaseUrl,
+        symbol: u.symbol,
+        side: 'SELL',
+      },
+      exchangeResponse,
+      roundtrip: {
+        trackedBtcAfter: after.trackedBtc,
+        avgEntryUsdtAfter: after.avgEntryUsdt,
+        takeProfitPercent: 0,
+        markPrice: executedQty > 0 ? cumQuote / executedQty : 0,
+        realizedPnlUsdtEstimate: realizedEst,
+        exitKind: u.plan?.exitKind,
+      },
+    };
+    const record = await this.orders.updateById(intent.id, {
+      status: 'EXECUTED',
+      payload: payload as Record<string, unknown>,
+    });
+    await this.clearUnreconciledBlock('sell_recovered');
+    await this.audit.log('info', 'unreconciled_sell_recovered', {
+      orderIntentId: record.id,
+      symbol: u.symbol,
+      realizedEst,
+      stillOpen: stillOpen ? 1 : 0,
+    });
+    return {
+      ok: true,
+      executionMode: base.executionMode,
+      orderCreated: true,
+      order: record,
+      isTestnet: base.isTestnet,
+    };
+  }
+
+  /**
+   * Аварийный выход при экстремальном проскальзывании BUY (>3× лимита):
+   * позиция куплена совсем не по той цене, что оценивали стратегия и ИИ.
+   * Возвращает результат тика при успешной продаже, null — если продать
+   * не удалось (позиция остаётся под обычным сопровождением SL/TP).
+   */
+  private async exitOnExtremeSlippage(p: {
+    symbol: string;
+    spotBaseUrl: string;
+    isTestnet: boolean;
+    executionMode: string | undefined;
+    baseAsset: string;
+    quoteAsset: string;
+    lot: { minQty: number; stepSize: number };
+    minNotionalQuote: number;
+    entry: number;
+    trackedBtc: number;
+    avgFillPrice: number;
+    slippagePct: number;
+    maxSlippagePct: number;
+    feePct: number;
+    intentId: string;
+  }): Promise<SimulationTickResult | null> {
+    await this.audit.log('error', 'buy_slippage_extreme', {
+      symbol: p.symbol,
+      avgFillPrice: p.avgFillPrice,
+      slippagePct: p.slippagePct,
+      maxSlippagePct: p.maxSlippagePct,
+    });
+
+    const sellCheck = computeSellQuantityRespectingMinNotional({
+      freeBtc: p.trackedBtc,
+      trackedBtc: p.trackedBtc,
+      lot: p.lot,
+      markPriceQuote: p.avgFillPrice,
+      minNotionalQuote: p.minNotionalQuote,
+    });
+    if (sellCheck.quantity <= 0) return null;
+
+    const sold = await this.binanceSpot.placeMarketOrder({
+      symbol: p.symbol,
+      side: 'SELL',
+      quantity: sellCheck.quantity,
+    });
+    if (
+      !sold.ok ||
+      ((sold.data['fillOutcome'] as SpotOrderFillOutcome | undefined) ??
+        'unknown') !== 'filled'
+    ) {
+      // Не удалось подтвердить продажу — не гадаем: позиция остаётся учтённой,
+      // расхождение поймает balance-divergence проверка на следующих тиках.
+      await this.audit.log('warn', 'buy_slippage_exit_failed', {
+        symbol: p.symbol,
+      });
+      return null;
+    }
+
+    const { executedQty, cumQuote } = parseFill(sold.data);
+    const sellFeeRaw = parseFloat(strField(sold.data, 'cumExecFee'));
+    const sellFee =
+      Number.isFinite(sellFeeRaw) && sellFeeRaw > 0
+        ? sellFeeRaw
+        : (cumQuote * p.feePct) / 100;
+    const realized = cumQuote - sellFee - executedQty * p.entry;
+
+    await this.persistState({
+      tracked: 0,
+      avgEntry: 0,
+      peakMark: 0,
+      trailStop: 0,
+      tpPrice: 0,
+      slPrice: 0,
+      tp1Price: 0,
+      tp2Price: 0,
+      tp1Done: false,
+      initialStopDist: 0,
+      recordSellCooldown: true,
+    });
+    if (this.scanner.enabled()) {
+      await this.onPositionClosed(p.symbol, realized);
+    }
+
+    const payload: SpotLivePayload = {
+      spot: {
+        baseUrl: p.spotBaseUrl,
+        symbol: p.symbol,
+        side: 'SELL',
+        quantity: sellCheck.quantity,
+        baseAsset: p.baseAsset,
+        quoteAsset: p.quoteAsset,
+      },
+      exchangeResponse: sold.data,
+      roundtrip: {
+        trackedBtcAfter: 0,
+        avgEntryUsdtAfter: 0,
+        takeProfitPercent: 0,
+        markPrice: p.avgFillPrice,
+        realizedPnlUsdtEstimate: realized,
+        exitKind: 'slippage_exit',
+      },
+    };
+    const record = await this.orders.updateById(p.intentId, {
+      status: 'EXECUTED',
+      payload: payload as Record<string, unknown>,
+    });
+    return {
+      ok: true,
+      executionMode: p.executionMode,
+      orderCreated: true,
+      order: record,
+      isTestnet: p.isTestnet,
     };
   }
 
@@ -1390,8 +2200,7 @@ export class SimulationService {
     const defaultSymbol =
       this.config.get<string>('bybit.spotSymbol') ?? 'SOLUSDT';
     const spotBaseUrl =
-      this.config.get<string>('bybit.spotBaseUrl') ??
-      'https://api.bybit.com';
+      this.config.get<string>('bybit.spotBaseUrl') ?? 'https://api.bybit.com';
     const isTestnet = spotBaseUrl.includes('testnet');
     const hasKeys = this.binanceSpot.spotExecutionAllowed();
 
@@ -1837,6 +2646,14 @@ export class SimulationService {
     }
     return null;
   }
+}
+
+/** Строковое поле из ответа биржи без «[object Object]» при неожиданном типе. */
+function strField(data: Record<string, unknown>, key: string): string {
+  const v = data[key];
+  if (typeof v === 'string') return v;
+  if (typeof v === 'number' && Number.isFinite(v)) return String(v);
+  return '';
 }
 
 function parseFill(data: Record<string, unknown>): {
