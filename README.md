@@ -112,9 +112,12 @@ docker compose up -d --build
 | `GIGA_AUTH` | — | base64(client_id:client_secret) — выдаётся в личном кабинете GigaChat |
 | `GIGA_MODEL` | `GigaChat-2` | Модель GigaChat |
 | `GIGA_MIN_CONFIDENCE` | `60` | Нижний порог уверенности AI |
+| `AI_MIN_CONFIDENCE_AFTER_LOSS` | `75` | Строгий порог уверенности AI для входа сразу после убыточного закрытия |
 | `GIGA_CACHE_MS` | `300000` | TTL кэша решений (5 мин) |
 | `MAX_CONSECUTIVE_LOSS_SELLS` | `5` | N убытков подряд → пауза |
 | `LOSS_STREAK_COOLDOWN_MS` | `1800000` | Пауза 30 мин по умолчанию |
+| `SCANNER_SYMBOL_LOSS_COOLDOWN_MS` | `3600000` | Бан символа на 1 час после убыточного закрытия по нему |
+| `SCANNER_SYMBOL_REENTRY_COOLDOWN_MS` | `900000` | Бан только что закрытого символа независимо от исхода (15 мин) — без него сканер почти всегда переоткрывает ту же валюту сразу после закрытия |
 | `DAILY_MAX_LOSS_USDT` | `50` | Дневной стоп |
 | `AUTO_TRADE_INTERVAL_MS` | `180000` | Тик автоторговли |
 | `TRADING_WINDOW_MSK` | пусто | Окно входов по МСК, напр. `09:00-23:00`. Приоритетнее UTC-варианта. Вне окна новых входов нет, позиция сопровождается |

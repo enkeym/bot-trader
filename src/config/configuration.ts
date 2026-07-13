@@ -225,6 +225,13 @@ export default () => ({
       insecureTls: (process.env.GIGA_INSECURE_TLS ?? 'true') === 'true',
       /** Минимальная уверенность для подтверждения BUY (0..100). */
       minConfidence: parseFloat(process.env.GIGA_MIN_CONFIDENCE ?? '60'),
+      /**
+       * Более строгий порог уверенности для входа, следующего сразу после
+       * убыточного закрытия — доп. защита поверх cooldown на смену символа.
+       */
+      minConfidenceAfterLoss: parseFloat(
+        process.env.AI_MIN_CONFIDENCE_AFTER_LOSS ?? '75',
+      ),
       /** TTL кэша решений (мс). При тике 3 мин и pullback-стратегии 5 мин достаточно. */
       cacheMs: parseInt(process.env.GIGA_CACHE_MS ?? '300000', 10),
     },
@@ -305,6 +312,15 @@ export default () => ({
     /** Бан символа после убытка по нему (мс). */
     symbolLossCooldownMs: parseInt(
       process.env.SCANNER_SYMBOL_LOSS_COOLDOWN_MS ?? '3600000',
+      10,
+    ),
+    /**
+     * Бан только что закрытого символа независимо от исхода (прибыль/убыток) —
+     * без этого сканер на следующем тике почти всегда выбирает тот же символ,
+     * т.к. моментум за один тик не успевает измениться.
+     */
+    symbolReentryCooldownMs: parseInt(
+      process.env.SCANNER_SYMBOL_REENTRY_COOLDOWN_MS ?? '900000',
       10,
     ),
     /** TTL кэша вселенной (сек). */
