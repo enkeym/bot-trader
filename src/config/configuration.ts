@@ -258,7 +258,25 @@ export default () => ({
       process.env.AUTO_TRADE_MAX_EQUITY_DRAWDOWN_PERCENT ?? '15',
     ),
   },
+  capital: {
+    /**
+     * Допуск (в % от ожидаемого банка), в пределах которого расхождение введённой
+     * суммы с ожидаемой считается шумом торговли (комиссии, проскальзывание), а не
+     * пополнением/выводом. Выше допуска — бот спрашивает подтверждение.
+     */
+    diffTolerancePercent: parseFloat(
+      process.env.CAPITAL_DIFF_TOLERANCE_PCT ?? '1',
+    ),
+    /** Нижняя граница допуска в USDT: на малом банке процент вырождается. */
+    minToleranceUsdt: parseFloat(process.env.CAPITAL_MIN_TOLERANCE_USDT ?? '1'),
+    /** TTL диалога ввода банка в Telegram (мс). */
+    promptTtlMs: parseInt(process.env.CAPITAL_PROMPT_TTL_MS ?? '600000', 10),
+  },
   stats: {
+    /**
+     * Legacy-база для % прибыли. Используется, только пока банк не введён вручную:
+     * источник правды — журнал CapitalLedger (см. CapitalService.getBaselineUsdt).
+     */
     equityBaselineQuote: (() => {
       const v = process.env.STATS_EQUITY_BASELINE_USDT?.trim();
       if (!v) return null;
