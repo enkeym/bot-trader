@@ -24,9 +24,11 @@ export default () => ({
       process.env.BINANCE_PUBLIC_KLINES_URL ?? 'https://api.binance.com'
     ).trim(),
     spotSymbol: process.env.BINANCE_SPOT_SYMBOL ?? 'SOLUSDT',
-    /** Потолок quote на один MARKET BUY (USDT) */
+    /** 0 = выкл. Аварийный потолок quote на один MARKET BUY (USDT). Основной
+     * ограничитель — MAX_NOTIONAL_EQUITY_PERCENT (доля эквити), иначе фиксированная
+     * сумма не даёт объёму расти вместе с банком. */
     spotMaxQuoteUsdt: parseFloat(
-      process.env.BINANCE_SPOT_MAX_QUOTE_USDT ?? '20',
+      process.env.BINANCE_SPOT_MAX_QUOTE_USDT ?? '0',
     ),
     /** Потолок quote в RUB для пар вида USDTRUB (на случай смены пары) */
     spotMaxQuoteRub: parseFloat(
@@ -66,8 +68,8 @@ export default () => ({
     (process.env.EXECUTION_MODE as ExecutionMode) ??
     ExecutionMode.AUTO_EXCHANGE_ONLY,
   strategy: {
-    /** Номинальный потолок на сделку (USDT). Сайзинг по риску урежет ниже. */
-    maxNotionalUsdt: parseFloat(process.env.MAX_NOTIONAL_USDT ?? '20'),
+    /** 0 = выкл. Аварийный номинальный потолок на сделку (USDT). */
+    maxNotionalUsdt: parseFloat(process.env.MAX_NOTIONAL_USDT ?? '0'),
     /** Дневной стоп по суммарному убытку (USDT). 0 = выкл. */
     dailyMaxLossUsdt: parseFloat(process.env.DAILY_MAX_LOSS_USDT ?? '50'),
     /** 0 = выкл. Макс. число исполненных Spot-ордеров за сутки (UTC). */
@@ -89,6 +91,32 @@ export default () => ({
     /** Риск на сделку как % от эквити (для сайзинга: notional = risk / SL%). */
     riskPerTradePercent: parseFloat(
       process.env.RISK_PER_TRADE_PERCENT ?? '1.5',
+    ),
+    /**
+     * Anti-martingale: риск на сделку растёт после прибыли и откатывается после
+     * убытка. Стартовое значение; при пустом RISK_BASE_PERCENT берём legacy
+     * RISK_PER_TRADE_PERCENT, чтобы не ломать существующие .env.
+     */
+    riskBasePercent: parseFloat(
+      process.env.RISK_BASE_PERCENT ??
+        process.env.RISK_PER_TRADE_PERCENT ??
+        '1',
+    ),
+    /** Пол риска: ниже не опускаемся даже после серии убытков. */
+    riskMinPercent: parseFloat(process.env.RISK_MIN_PERCENT ?? '0.5'),
+    /** Потолок риска: выше не поднимаемся даже после серии прибылей. */
+    riskMaxPercent: parseFloat(process.env.RISK_MAX_PERCENT ?? '2'),
+    /** Множитель риска после прибыльной сделки. */
+    riskWinMult: parseFloat(process.env.RISK_WIN_MULT ?? '1.25'),
+    /** Множитель риска после убыточной сделки. */
+    riskLossMult: parseFloat(process.env.RISK_LOSS_MULT ?? '0.5'),
+    /**
+     * Потолок одной сделки как доля эквити (%). Именно он масштабирует объём
+     * вместе с банком; абсолютные MAX_NOTIONAL_USDT / BINANCE_SPOT_MAX_QUOTE_USDT
+     * остаются аварийным ограничителем (0 = выкл).
+     */
+    maxNotionalEquityPercent: parseFloat(
+      process.env.MAX_NOTIONAL_EQUITY_PERCENT ?? '25',
     ),
     /** Минимальная чистая прибыль TP сверх 2× комиссии (%). */
     minNetTpPercent: parseFloat(process.env.MIN_NET_TP_PERCENT ?? '0.3'),
@@ -208,6 +236,13 @@ export default () => ({
     tradingWindowUtc: process.env.TRADING_WINDOW_UTC ?? '',
     /** UTC дни: `1-5` (Пн–Пт), пусто = все дни */
     tradingDaysUtc: process.env.TRADING_DAYS_UTC ?? '',
+    /**
+     * Окно в МСК `09:00-23:00`; приоритетнее UTC-варианта. Ограничивает только
+     * ВХОД в позицию — сопровождение (SL/TP/трейлинг) работает круглосуточно.
+     */
+    tradingWindowMsk: process.env.TRADING_WINDOW_MSK ?? '',
+    /** Дни недели по МСК: `1-5` (Пн–Пт), пусто = все дни */
+    tradingDaysMsk: process.env.TRADING_DAYS_MSK ?? '',
     /**
      * 0 = выкл. При заданном STATS_EQUITY_BASELINE_USDT — пауза автоторговли,
      * если эквити упало ниже baseline более чем на N %.

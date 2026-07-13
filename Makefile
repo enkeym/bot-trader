@@ -1,6 +1,6 @@
 
 
-.PHONY: help up infra down restart rebuild destroy logs ps \
+.PHONY: help up infra down restart rebuild destroy reset-db logs ps \
 	install build dev prod start app \
 	migrate migrate-dev \
 	clean clean-data clean-all lint test
@@ -22,8 +22,9 @@ help:
 	@echo "    make infra       — только Postgres + Redis (локально под npm run start:dev)"
 	@echo "    make down        — остановить контейнеры (данные в volume сохраняются)"
 	@echo "    make restart     — перезапустить контейнеры"
-	@echo "    make rebuild     — down -v → clean → up (образ + пустая БД)"
-	@echo "    make destroy     — остановить и УДАЛИТЬ volumes (то же для БД, без пересборки)"
+	@echo "    make rebuild     — пересобрать образ + миграции + up. ДАННЫЕ БД СОХРАНЯЮТСЯ"
+	@echo "    make reset-db    — УДАЛИТЬ данные БД и создать заново (с подтверждением)"
+	@echo "    make destroy     — остановить и УДАЛИТЬ volumes (с подтверждением)"
 	@echo "    make logs        — логи контейнеров (follow)"
 	@echo "    make ps          — статус контейнеров"
 	@echo ""
@@ -64,13 +65,23 @@ down:
 restart:
 	@$(COMPOSE) restart
 
-# Порядок: стек + volumes → prune Docker → up (иначе миграции падают: таблицы есть, журнал drizzle пуст)
+# Пересборка образа без потери данных: volume pgdata не трогаем, миграции идемпотентны.
 rebuild:
-	@$(MAKE) destroy
-	@$(MAKE) clean
+	@$(COMPOSE) down
+	@$(COMPOSE) build --no-cache bot-trader
 	@$(MAKE) up
 
+# Единственный «санкционированный» способ стереть БД.
+reset-db:
+	@printf 'Удалить ВСЕ данные Postgres (volume pgdata) и создать БД заново? [y/N] ' && read ans && [ "$$ans" = "y" ] || { echo "Отменено."; exit 1; }
+	@$(COMPOSE) down -v
+	@$(COMPOSE) up -d postgres redis
+	@$(SLEEP_DB)
+	@$(COMPOSE) run --rm bot-trader node dist/src/migrate.js
+	@echo "БД пересоздана."
+
 destroy:
+	@printf 'Остановить стек и УДАЛИТЬ volumes (данные Postgres будут потеряны)? [y/N] ' && read ans && [ "$$ans" = "y" ] || { echo "Отменено."; exit 1; }
 	@$(COMPOSE) down -v
 
 logs:
@@ -115,10 +126,14 @@ migrate-dev:
 
 # --- Clean ---
 
+# Никакого `docker system prune --volumes`: он сносит volumes всех проектов, включая pgdata.
 clean:
 	@rm -rf dist
+	@$(COMPOSE) rm -f -s bot-trader 2>/dev/null || true
+	@docker image rm -f $(COMPOSE_PROJECT_NAME)-bot-trader 2>/dev/null || true
+
+clean-all: clean
 	@rm -rf node_modules
-	@docker system prune -af --volumes
 
 
 clean-data:

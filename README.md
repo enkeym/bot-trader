@@ -31,9 +31,13 @@ Node.js + NestJS + TypeScript. Торгует **Spot SOL/USDT** по страт�
 5. **Трейлинг** — после профита `ATR_TRAIL_ACTIVATION_MULT × ATR` трейл подтягивается.
    До TP1 дистанция = начальный SL; после TP1 ужимается до `0.6 × initialSlDist`,
    чтобы фиксировать прибыль раннера.
-6. **Сайзинг по риску** — `notional ≈ (equity × RISK_PER_TRADE_PERCENT%) / SL%`,
-   ограничен `MAX_NOTIONAL_USDT` и `BINANCE_SPOT_MAX_QUOTE_USDT`. Если ATR-стоп
-   шире `MAX_SL_PERCENT` — skip `wide_stop`.
+6. **Сайзинг по риску (anti-martingale)** — `notional ≈ (equity × risk%) / SL%`, где
+   `risk%` хранится в `BotState.currentRiskPercent` и адаптируется после каждой
+   закрытой сделки: прибыль → `× RISK_WIN_MULT` (до `RISK_MAX_PERCENT`), убыток →
+   `× RISK_LOSS_MULT` (до `RISK_MIN_PERCENT`). Стартовое значение — `RISK_BASE_PERCENT`.
+   Потолок сделки — доля эквити `MAX_NOTIONAL_EQUITY_PERCENT`, поэтому объём растёт
+   вместе с банком. `MAX_NOTIONAL_USDT` и `BINANCE_SPOT_MAX_QUOTE_USDT` — аварийные
+   абсолютные лимиты, `0` = выключены. Если ATR-стоп шире `MAX_SL_PERCENT` — skip `wide_stop`.
 7. **AI-подтверждение (GigaChat-2)** — если `GIGA_ENABLED=true` и `GIGA_AUTH` задан,
    после зелёной техничке запрос к Сбер-GigaChat с структурированным промптом
    и чеклистом риск-флагов (падающий нож, истощение тренда, контртренд 4h,
@@ -44,10 +48,16 @@ Node.js + NestJS + TypeScript. Торгует **Spot SOL/USDT** по страт�
 - Дневной стоп `DAILY_MAX_LOSS_USDT`.
 - Пауза на `LOSS_STREAK_COOLDOWN_MS` после `MAX_CONSECUTIVE_LOSS_SELLS` убытков подряд.
 - Аварийный выход `BINANCE_SPOT_ROUNDTRIP_EMERGENCY_DRAWDOWN_PERCENT` от пика.
-- Расписание `TRADING_WINDOW_UTC` / `TRADING_DAYS_UTC`.
+- Расписание `TRADING_WINDOW_MSK` / `TRADING_DAYS_MSK` (или UTC-варианты).
 - Circuit breaker по эквити vs `STATS_EQUITY_BASELINE_USDT`.
 - Liquidity guard: не заходим крупнее 5% от среднего 1h объёма.
 - `inFlight` guard: тик не перекрывается сам с собой.
+
+**Важно:** любая из этих защит блокирует только **новые входы**. Открытая позиция
+сопровождается всегда — SL, TP и трейлинг работают 24/7, в том числе ночью и на паузе.
+О каждом переходе состояния (`ON` → пауза → `OFF`) бот присылает причину
+в `TELEGRAM_ALERT_CHAT_ID`, а клавиатура в Telegram показывает реальное состояние:
+`▶️ Включить` / `⏹ Выключить` / `▶️ Возобновить` (снять паузу после серии убытков).
 
 ---
 
@@ -74,9 +84,15 @@ docker compose up -d --build
 |---|---|---|
 | `BINANCE_SPOT_BASE_URL` | `https://api.binance.com` | Testnet: `https://testnet.binance.vision` |
 | `BINANCE_SPOT_SYMBOL` | `SOLUSDT` | Пара Spot |
-| `BINANCE_SPOT_MAX_QUOTE_USDT` | `20` | Потолок notional на один BUY |
-| `MAX_NOTIONAL_USDT` | `20` | Верхний лимит (сайзинг по риску может быть меньше). При большом эквити поднимите для реальной активации сайзинга. |
-| `RISK_PER_TRADE_PERCENT` | `1.5` | % эквити на риск в одной сделке (активный режим) |
+| `BINANCE_SPOT_MAX_QUOTE_USDT` | `0` | Аварийный абсолютный потолок notional на один BUY. `0` = выкл (размер задаёт доля эквити) |
+| `MAX_NOTIONAL_USDT` | `0` | Аварийный абсолютный верхний лимит сделки. `0` = выкл |
+| `MAX_NOTIONAL_EQUITY_PERCENT` | `25` | **Основной** потолок сделки как доля эквити (%) — растёт вместе с банком |
+| `RISK_BASE_PERCENT` | `1` | Стартовый риск на сделку, % эквити (fallback — `RISK_PER_TRADE_PERCENT`) |
+| `RISK_MIN_PERCENT` | `0.5` | Пол риска после убытков |
+| `RISK_MAX_PERCENT` | `2` | Потолок риска после серии прибылей |
+| `RISK_WIN_MULT` | `1.25` | Множитель риска после прибыльной сделки |
+| `RISK_LOSS_MULT` | `0.5` | Множитель риска после убыточной сделки |
+| `RISK_PER_TRADE_PERCENT` | `1.5` | Legacy: используется как база, если не задан `RISK_BASE_PERCENT` |
 | `SPOT_TAKER_FEE_PERCENT` | `0.1` | Комиссия Binance Spot на одну сторону |
 | `MIN_NET_TP_PERCENT` | `0.3` | Минимальная чистая прибыль TP сверх 2×комиссии |
 | `STRATEGY_MIN_SCORE` | `55` | Минимальный скор для входа (0..~100) |
@@ -101,8 +117,10 @@ docker compose up -d --build
 | `LOSS_STREAK_COOLDOWN_MS` | `1800000` | Пауза 30 мин по умолчанию |
 | `DAILY_MAX_LOSS_USDT` | `50` | Дневной стоп |
 | `AUTO_TRADE_INTERVAL_MS` | `180000` | Тик автоторговли |
-| `TRADING_WINDOW_UTC` | пусто | `08:00-21:00` или пусто |
-| `TRADING_DAYS_UTC` | пусто | `1-5` или пусто |
+| `TRADING_WINDOW_MSK` | пусто | Окно входов по МСК, напр. `09:00-23:00`. Приоритетнее UTC-варианта. Вне окна новых входов нет, позиция сопровождается |
+| `TRADING_DAYS_MSK` | пусто | Дни недели по МСК: `1-5` или пусто |
+| `TRADING_WINDOW_UTC` | пусто | `08:00-21:00` или пусто (если МСК не задан) |
+| `TRADING_DAYS_UTC` | пусто | `1-5` или пусто (если МСК не задан) |
 | `STATS_EQUITY_BASELINE_USDT` | — | База для % прибыли в `/stats` |
 
 Полный список — в [.env.example](.env.example).

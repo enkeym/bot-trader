@@ -92,6 +92,14 @@ export const botState = pgTable('BotState', {
   searchCooldownUntilAt: timestamp('searchCooldownUntilAt', { precision: 3 }),
   /** Карта символ → epoch(ms) до окончания бана после убытка по нему. */
   symbolCooldowns: jsonb('symbolCooldowns'),
+  /**
+   * Anti-martingale: текущий риск на сделку (% от эквити). Растёт после прибыли,
+   * откатывается после убытка. null = ещё не инициализирован → RISK_BASE_PERCENT.
+   */
+  currentRiskPercent: numeric('currentRiskPercent', {
+    precision: 6,
+    scale: 3,
+  }),
   updatedAt: timestamp('updatedAt', { precision: 3 }).notNull(),
 });
 

@@ -2,13 +2,17 @@ import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { and, count, desc, eq, gte, lt, like } from 'drizzle-orm';
 import {
+  isWithinTradingScheduleMsk,
   isWithinTradingScheduleUtc,
+  nextWindowOpenMsk,
   parseTradingDaysUtc,
   parseTradingWindowUtc,
+  TradingWindowUtc,
 } from '../config/trading-schedule.util';
 import { BinanceSpotService } from '../binance/binance-spot.service';
 import { DrizzleService } from '../drizzle/drizzle.service';
-import { botState, orderIntent } from '../drizzle/schema';
+import { botState, BotStateRow, orderIntent } from '../drizzle/schema';
+import { clampRiskPercent, RiskLadder } from './risk-sizing.util';
 
 export type AutotradeCircuitReason = 'equity_drawdown_vs_baseline';
 
@@ -54,40 +58,95 @@ export class RiskService {
     return this.config.get<number>('strategy.minOrderNotionalUsdt') ?? 10;
   }
 
-  riskBasedNotional(params: { equityUsdt: number; slPercent: number }): number {
-    const { equityUsdt, slPercent } = params;
-    const riskPct =
-      this.config.get<number>('strategy.riskPerTradePercent') ?? 1;
+  /** Границы и множители anti-martingale-лестницы риска. */
+  get riskLadder(): RiskLadder {
+    return {
+      base: this.config.get<number>('strategy.riskBasePercent') ?? 1,
+      min: this.config.get<number>('strategy.riskMinPercent') ?? 0.5,
+      max: this.config.get<number>('strategy.riskMaxPercent') ?? 2,
+      winMult: this.config.get<number>('strategy.riskWinMult') ?? 1.25,
+      lossMult: this.config.get<number>('strategy.riskLossMult') ?? 0.5,
+    };
+  }
+
+  /** Риск текущей сделки: из BotState, иначе база. Всегда в границах лестницы. */
+  getCurrentRiskPercent(st: BotStateRow | null): number {
+    const ladder = this.riskLadder;
+    const stored =
+      st?.currentRiskPercent != null ? Number(st.currentRiskPercent) : NaN;
+    return clampRiskPercent(stored, ladder);
+  }
+
+  /**
+   * Потолок одной сделки. Основной ограничитель — доля эквити (растёт вместе с
+   * банком); абсолютные лимиты применяются, только если заданы (> 0).
+   */
+  notionalCapForEquity(equityUsdt: number): number {
+    if (!(equityUsdt > 0) || !Number.isFinite(equityUsdt)) return 0;
+    const pct =
+      this.config.get<number>('strategy.maxNotionalEquityPercent') ?? 25;
+    const caps = [
+      pct > 0 ? (equityUsdt * pct) / 100 : Infinity,
+      this.maxNotionalUsdt > 0 ? this.maxNotionalUsdt : Infinity,
+    ];
+    const cap = Math.min(...caps);
+    return Number.isFinite(cap) ? cap : equityUsdt;
+  }
+
+  /** Объём сделки по риску: risk% эквити делим на ширину стопа. */
+  riskBasedNotional(params: {
+    equityUsdt: number;
+    slPercent: number;
+    riskPercent: number;
+  }): number {
+    const { equityUsdt, slPercent, riskPercent } = params;
     if (
       !(equityUsdt > 0) ||
       !(slPercent > 0) ||
-      !(riskPct > 0) ||
+      !(riskPercent > 0) ||
       !Number.isFinite(equityUsdt) ||
       !Number.isFinite(slPercent)
     ) {
       return 0;
     }
-    const riskUsdt = (equityUsdt * riskPct) / 100;
+    const riskUsdt = (equityUsdt * riskPercent) / 100;
     const raw = riskUsdt / (slPercent / 100);
-    return Math.min(raw, this.maxNotionalUsdt);
+    return Math.min(raw, this.notionalCapForEquity(equityUsdt));
   }
 
-  private getTradingWindowParsed() {
-    const raw = this.config.get<string>('autoTrade.tradingWindowUtc') ?? '';
-    return parseTradingWindowUtc(raw);
+  /** Окно задано в МСК? Тогда оно приоритетнее UTC-варианта. */
+  private get usesMskSchedule(): boolean {
+    const w = this.config.get<string>('autoTrade.tradingWindowMsk') ?? '';
+    const d = this.config.get<string>('autoTrade.tradingDaysMsk') ?? '';
+    return w.trim() !== '' || d.trim() !== '';
   }
 
-  private getTradingDaysParsed() {
-    const raw = this.config.get<string>('autoTrade.tradingDaysUtc') ?? '';
-    return parseTradingDaysUtc(raw);
+  private getTradingWindowParsed(): TradingWindowUtc | null {
+    const key = this.usesMskSchedule
+      ? 'autoTrade.tradingWindowMsk'
+      : 'autoTrade.tradingWindowUtc';
+    return parseTradingWindowUtc(this.config.get<string>(key) ?? '');
+  }
+
+  private getTradingDaysParsed(): Set<number> | null {
+    const key = this.usesMskSchedule
+      ? 'autoTrade.tradingDaysMsk'
+      : 'autoTrade.tradingDaysUtc';
+    return parseTradingDaysUtc(this.config.get<string>(key) ?? '');
   }
 
   isWithinAutotradeTradingSchedule(now: Date = new Date()): boolean {
-    return isWithinTradingScheduleUtc(
-      now,
-      this.getTradingWindowParsed(),
-      this.getTradingDaysParsed(),
-    );
+    const window = this.getTradingWindowParsed();
+    const days = this.getTradingDaysParsed();
+    return this.usesMskSchedule
+      ? isWithinTradingScheduleMsk(now, window, days)
+      : isWithinTradingScheduleUtc(now, window, days);
+  }
+
+  /** Когда окно откроется снова. null — окна нет либо оно задано в UTC. */
+  nextTradingWindowOpenAt(now: Date = new Date()): Date | null {
+    if (!this.usesMskSchedule) return null;
+    return nextWindowOpenMsk(now, this.getTradingWindowParsed());
   }
 
   async checkAutotradeDailyLimits(
