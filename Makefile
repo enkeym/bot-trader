@@ -3,7 +3,8 @@
 .PHONY: help up infra down restart rebuild destroy reset-db logs ps \
 	install build dev prod start app \
 	migrate migrate-dev \
-	clean clean-data clean-all lint test
+	clean clean-data clean-all lint test \
+	prepare-live
 
 export COMPOSE_BAKE ?= false
 COMPOSE := docker compose
@@ -47,6 +48,11 @@ help:
 	@echo "    make clean-all   — clean + node_modules/"
 	@echo "    make lint        — eslint"
 	@echo "    make test        — jest"
+	@echo ""
+	@echo "  Go-live (переход на реальные ключи Bybit):"
+	@echo "    make prepare-live — остановить bot-trader, очистить тестовые данные (в т.ч. банк),"
+	@echo "                        применить миграции, пересоздать bot-trader с текущим .env."
+	@echo "                        Postgres/Redis и другие контейнеры на VPS не трогает."
 
 # --- Docker ---
 
@@ -137,10 +143,30 @@ clean-all: clean
 
 
 clean-data:
-	@echo "Очистка PostgreSQL (таблицы OrderIntent, AuditLog, TelegramUser, BotState)..."
-	@$(COMPOSE) exec -T postgres psql -U $(POSTGRES_USER) -d $(POSTGRES_DB) -v ON_ERROR_STOP=1 -c 'TRUNCATE TABLE "OrderIntent", "AuditLog", "TelegramUser", "BotState" RESTART IDENTITY CASCADE;'
+	@echo "Очистка PostgreSQL (таблицы OrderIntent, CapitalLedger, AuditLog, TelegramUser, BotState)..."
+	@$(COMPOSE) exec -T postgres psql -U $(POSTGRES_USER) -d $(POSTGRES_DB) -v ON_ERROR_STOP=1 -c 'TRUNCATE TABLE "OrderIntent", "CapitalLedger", "AuditLog", "TelegramUser", "BotState" RESTART IDENTITY CASCADE;'
 	@echo "Очистка Redis (docker compose service redis)..."
 	@$(COMPOSE) exec -T redis redis-cli FLUSHALL
+
+# Полная подготовка к боевому запуску: стоп только bot-trader (postgres/redis не трогаем,
+# другие проекты/контейнеры на VPS — тем более, docker compose скоуплен на этот стек),
+# очистка тестовых данных (включая банк CapitalLedger), миграции схемы, пересоздание
+# контейнера — чтобы подхватить новые ключи BYBIT_API_KEY/SECRET из .env.
+prepare-live:
+	@echo "⚠️  НЕОБРАТИМО: удалит историю сделок, банк (CapitalLedger), состояние позиции,"
+	@echo "    пользователей Telegram и аудит-лог. Postgres/Redis продолжат работать,"
+	@echo "    другие контейнеры на VPS не затрагиваются."
+	@printf 'Продолжить? [y/N] ' && read ans && [ "$$ans" = "y" ] || { echo "Отменено."; exit 1; }
+	@echo "1/4 Останавливаю bot-trader..."
+	@$(COMPOSE) stop bot-trader
+	@$(COMPOSE) rm -f bot-trader
+	@echo "2/4 Очищаю тестовые данные (Postgres + Redis)..."
+	@$(MAKE) clean-data
+	@echo "3/4 Применяю миграции схемы..."
+	@$(COMPOSE) run --rm bot-trader node dist/src/migrate.js
+	@echo "4/4 Пересоздаю bot-trader (подхватит новые ключи из .env)..."
+	@$(COMPOSE) up -d --force-recreate bot-trader
+	@echo "Готово. В Telegram: /start → «▶️ Включить автоторговлю» → ввести банк заново."
 
 
 lint:
