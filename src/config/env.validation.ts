@@ -34,11 +34,11 @@ class EnvironmentVariables {
 
   @IsOptional()
   @IsString()
-  BINANCE_API_KEY?: string;
+  BYBIT_API_KEY?: string;
 
   @IsOptional()
   @IsString()
-  BINANCE_API_SECRET?: string;
+  BYBIT_API_SECRET?: string;
 
   @IsEnum(ExecutionMode)
   EXECUTION_MODE!: ExecutionMode;
@@ -143,10 +143,6 @@ class EnvironmentVariables {
   @IsNumber()
   @Min(0)
   AI_MIN_CONFIDENCE_AFTER_LOSS?: number;
-
-  @IsOptional()
-  @IsString()
-  BINANCE_PUBLIC_KLINES_URL?: string;
 
   @IsOptional()
   @IsNumber()

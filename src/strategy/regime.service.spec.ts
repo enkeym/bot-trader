@@ -1,6 +1,6 @@
 import { ConfigService } from '@nestjs/config';
 import { RegimeService, computeBuyScore } from './regime.service';
-import type { BinancePublicService } from '../binance/binance-public.service';
+import type { BybitPublicService as BinancePublicService } from '../bybit/bybit-public.service';
 
 function makeKlineArr(
   n: number,

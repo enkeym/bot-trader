@@ -1,35 +1,70 @@
-# Выбор P2P API (валидация для RUB / СНГ)
+# Биржевой API: Bybit V5 Spot (реальная торговля)
 
-## Рекомендуемая основная площадка: **Binance P2P (C2C)**
+Бот торгует **реальными** спот-ордерами на **Bybit** (Unified Trading Account,
+`category=spot`). Вся биржевая логика инкапсулирована в двух сервисах:
 
-Обоснование для MVP мониторинга и симуляции:
+- `src/bybit/bybit-spot.service.ts` (`BybitSpotService`) — подпись, ордера,
+  балансы, эквити, лот-фильтры, юниверс сканера.
+- `src/bybit/bybit-public.service.ts` (`BybitPublicService`) — публичные свечи.
 
-| Критерий | Binance P2P |
-|----------|-------------|
-| Ликвидность USDT/RUB | Высокая среди глобальных площадок |
-| Публичный поиск объявлений | Да, без API-ключа (`/bapi/c2c/v2/friendly/c2c/adv/search`) |
-| Подписанные операции | SAPI `sapi/v1/c2c/...` — требуют API key + права; часть эндпоинтов только для **merchant** |
+## Базовый URL
 
-### Публичный рынок (без ключа)
+| Окружение | URL |
+|-----------|-----|
+| Mainnet (боевой) | `https://api.bybit.com` |
+| Testnet | `https://api-testnet.bybit.com` |
 
-- **POST** `https://p2p.binance.com/bapi/c2c/v2/friendly/c2c/adv/search`
-- Тело: `asset` (напр. `USDT`), `fiat` (`RUB`), `tradeType` (`BUY` | `SELL`), `page`, `rows`
-- Используется в адаптере `src/p2p/providers/binance-c2c.provider.ts` для лучших цен и оценки спреда
+Задаётся через `BYBIT_BASE_URL`. Синхронизация часов: `GET /v5/market/time`.
 
-### Подписанные вызовы (HMAC SHA256)
+## Подпись запросов (HMAC SHA256)
 
-- База: `https://api.binance.com` (Spot API) и отдельные SAPI пути для C2C
-- Требования: ключ с минимальными правами; **не включать вывод** без необходимости
-- Лимиты: см. [Binance API](https://binance-docs.github.io/apidocs/spot/en/) — weight и IP limits
+Заголовки подписанного запроса:
+`X-BAPI-API-KEY`, `X-BAPI-TIMESTAMP` (мс), `X-BAPI-RECV-WINDOW`, `X-BAPI-SIGN`.
 
-### Альтернатива для второй фазы
+Строка подписи: `HMAC_SHA256(secret, timestamp + apiKey + recvWindow + payload)`,
+hex в нижнем регистре. Для GET `payload` = queryString, для POST — сырое JSON-тело.
 
-- **Bybit** — P2P REST в документации Bybit; структура отличается → отдельная реализация `P2PProvider`
-- **OKX** — аналогично, свой REST
+Ключи задаются в `BYBIT_API_KEY` / `BYBIT_API_SECRET`. Права: только Spot Trade
+(и чтение баланса). **Вывод средств включать не нужно.**
 
-Интерфейс `P2PProvider` в коде позволяет подключить вторую биржу без смены стратегии.
+## Используемые эндпоинты
 
-## Ограничения автоматизации
+| Назначение | Эндпоинт |
+|-----------|----------|
+| Рыночный ордер | `POST /v5/order/create` (`category=spot`, `orderType=Market`) |
+| Детали исполнения | `GET /v5/order/realtime` / `GET /v5/order/history` |
+| Баланс/эквити | `GET /v5/account/wallet-balance?accountType=UNIFIED` |
+| Тикеры | `GET /v5/market/tickers?category=spot` |
+| Свечи | `GET /v5/market/kline?category=spot` |
+| Лот-фильтры | `GET /v5/market/instruments-info?category=spot` |
 
-- Управление объявлениями и сделками по API зависит от статуса аккаунта (в т.ч. merchant) и актуальных правил биржи.
-- Банковский перевод RUB (СБП/карта) не автоматизируется биржей полностью; в приложении заложены режимы `AUTO_EXCHANGE_ONLY` и `REQUIRE_HUMAN_BANK_CONFIRM` (см. [MVP.md](./MVP.md)).
+- **BUY** — по quote-валюте (USDT): `marketUnit=quoteCoin`, `qty` = сумма USDT.
+- **SELL** — по базовому активу: `marketUnit=baseCoin`, `qty` округляется к
+  `basePrecision`.
+- Ответ `order/create` содержит только `orderId`; детали филла (`cumExecQty`,
+  `cumExecValue`, `avgPrice`) добираются отдельным запросом с коротким поллингом
+  (создание асинхронно).
+- Свечи Bybit приходят **новые→старые** и разворачиваются в старые→новые под
+  TA-парсер.
+
+## Пополнение рублями → торговля в USDT
+
+Спот Bybit не котирует пару USDTRUB — торговать «в рублях» нельзя. Схема:
+
+1. Заводите **рубли** на Bybit (P2P или карта).
+2. Покупаете **USDT** (P2P/конвертация) — USDT лежит в Unified-аккаунте.
+3. Бот торгует парами к **USDT** (напр. `SOLUSDT`).
+
+Учёт банка ведётся **в USDT** (`CapitalLedger.amountUsdt`, эквити
+`getSpotEquityUsdt` = `totalEquity` аккаунта). Рубли — только витрина: в `/bank`
+суммы дублируются «≈ N ₽» по курсу `USDT_RUB_RATE` (или live-эндпоинту
+`FX_USDT_RUB_URL`); если курс не задан — рублёвая строка скрывается, на торговлю
+это не влияет. См. `src/fx/fx.service.ts`.
+
+## Go-live
+
+1. Задать `BYBIT_API_KEY` / `BYBIT_API_SECRET` в `.env`, `BYBIT_BASE_URL=https://api.bybit.com`.
+2. (Опционально) выставить `USDT_RUB_RATE` для рублёвой витрины банка.
+3. Очистить историю Binance-периода: `scripts/reset-testdata.sql` (необратимо).
+4. На старте ограничить объём (малый `MAX_NOTIONAL_EQUITY_PERCENT` или
+   `BYBIT_SPOT_MAX_QUOTE_USDT` ≈ мин. notional) и проверить один цикл BUY→SELL.

@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { BinancePublicService } from '../binance/binance-public.service';
+import { BybitPublicService } from '../bybit/bybit-public.service';
 import { RedisService } from '../redis/redis.service';
 import {
   buildHourlyWindows,
@@ -40,7 +40,7 @@ export class MarketStatsService {
 
   constructor(
     private readonly config: ConfigService,
-    private readonly publicApi: BinancePublicService,
+    private readonly publicApi: BybitPublicService,
     private readonly redis: RedisService,
   ) {}
 
@@ -53,8 +53,8 @@ export class MarketStatsService {
 
   private spotPublicBaseUrl(): string {
     return (
-      this.config.get<string>('binance.spotBaseUrl') ??
-      'https://api.binance.com'
+      this.config.get<string>('bybit.spotBaseUrl') ??
+      'https://api.bybit.com'
     ).replace(/\/$/, '');
   }
 
@@ -68,7 +68,7 @@ export class MarketStatsService {
     const preferred =
       (symbol != null && symbol.trim() !== '' ? symbol.trim() : null) ??
       (fromEnv !== '' ? fromEnv : null) ??
-      this.config.get<string>('binance.spotSymbol') ??
+      this.config.get<string>('bybit.spotSymbol') ??
       'SOLUSDT';
     let sym = preferred.toUpperCase().replace(/\s+/g, '');
     const ttl = this.cacheTtlSec();
@@ -167,7 +167,7 @@ export class MarketStatsService {
     };
     const caution = cautionFromStats(windows);
     const baseDisclaimer =
-      'Справочная аналитика по публичным свечам Binance, не инвестиционная рекомендация.';
+      'Справочная аналитика по публичным свечам Bybit, не инвестиционная рекомендация.';
     const report: MarketStatsReport = {
       symbol: sym,
       interval: '1h',
@@ -182,7 +182,7 @@ export class MarketStatsService {
     };
 
     const spotSymConfigured = (
-      this.config.get<string>('binance.spotSymbol') ?? 'SOLUSDT'
+      this.config.get<string>('bybit.spotSymbol') ?? 'SOLUSDT'
     )
       .toUpperCase()
       .replace(/\s+/g, '');

@@ -1,5 +1,6 @@
 /**
  * Чистые функции для режима roundtrip Spot (учёт позиции, округление лота).
+ * Биржа-агностик: используется адаптером Bybit и торговым ядром.
  */
 
 export type LotSizeFilter = {
@@ -7,7 +8,7 @@ export type LotSizeFilter = {
   stepSize: number;
 };
 
-/** Округление вниз к кратности stepSize (Binance LOT_SIZE). */
+/** Округление вниз к кратности stepSize (шаг лота базового актива). */
 export function floorToLotSize(qty: number, stepSize: number): number {
   if (stepSize <= 0 || !Number.isFinite(qty) || qty <= 0) return 0;
   const steps = Math.floor(qty / stepSize);
@@ -40,7 +41,7 @@ export function computeSellQuantity(params: {
 }
 
 /**
- * То же, что computeSellQuantity, плюс фильтр MIN_NOTIONAL / NOTIONAL Binance Spot
+ * То же, что computeSellQuantity, плюс фильтр min notional спота
  * (оценка: quantity × markPriceUsdt).
  */
 export function computeSellQuantityRespectingMinNotional(params: {

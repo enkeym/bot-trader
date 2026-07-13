@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { BinancePublicService } from '../binance/binance-public.service';
+import { BybitPublicService } from '../bybit/bybit-public.service';
 import {
   parseBinanceKline,
   type KlineCandle,
@@ -83,7 +83,7 @@ export class RegimeService {
 
   constructor(
     private readonly config: ConfigService,
-    private readonly publicApi: BinancePublicService,
+    private readonly publicApi: BybitPublicService,
   ) {}
 
   private cfgNum(key: string, fallback: number): number {

@@ -4,9 +4,9 @@ import { createHash, randomUUID } from 'crypto';
 import { and, asc, desc, eq, gte } from 'drizzle-orm';
 import { AuditService } from '../audit/audit.service';
 import {
-  BinanceSpotService,
+  BybitSpotService,
   SpotTicker24hrResult,
-} from '../binance/binance-spot.service';
+} from '../bybit/bybit-spot.service';
 import {
   applyBuyFill,
   applySellFill,
@@ -17,7 +17,7 @@ import {
   priceHitsEmergencyDrawdown,
   priceHitsStopLoss,
   priceHitsTakeProfit,
-} from '../binance/spot-roundtrip.util';
+} from '../bybit/spot-roundtrip.util';
 import { DrizzleService } from '../drizzle/drizzle.service';
 import {
   auditLog,
@@ -119,7 +119,8 @@ export class SimulationService {
     private readonly audit: AuditService,
     private readonly config: ConfigService,
     private readonly drizzle: DrizzleService,
-    private readonly binanceSpot: BinanceSpotService,
+    // Адаптер биржи Bybit (историческое имя поля сохранено ради минимального диффа).
+    private readonly binanceSpot: BybitSpotService,
     private readonly regime: RegimeService,
     private readonly ai: DeepSeekService,
     private readonly scanner: SymbolScannerService,
@@ -136,16 +137,16 @@ export class SimulationService {
   }): Promise<SimulationTickResult> {
     const { notionalCap, allowEntries } = p;
     const spotBaseUrl =
-      this.config.get<string>('binance.spotBaseUrl') ??
-      'https://api.binance.com';
+      this.config.get<string>('bybit.spotBaseUrl') ??
+      'https://api.bybit.com';
     const isTestnet = spotBaseUrl.includes('testnet');
     const executionMode = this.config.get<string>('executionMode');
     const configSymbol =
-      this.config.get<string>('binance.spotSymbol') ?? 'SOLUSDT';
+      this.config.get<string>('bybit.spotSymbol') ?? 'SOLUSDT';
 
     if (!this.binanceSpot.spotExecutionAllowed()) {
       await this.audit.log('warn', 'spot_execution_blocked', {
-        message: 'Нет BINANCE_API_KEY / BINANCE_API_SECRET.',
+        message: 'Нет BYBIT_API_KEY / BYBIT_API_SECRET.',
       });
       return this.skipResult(executionMode, isTestnet);
     }
@@ -488,7 +489,7 @@ export class SimulationService {
     } = p;
 
     const emergencyPct =
-      this.config.get<number>('binance.roundtripEmergencyDrawdownPercent') ?? 0;
+      this.config.get<number>('bybit.roundtripEmergencyDrawdownPercent') ?? 0;
 
     const feePct = this.config.get<number>('strategy.spotTakerFeePercent') ?? 0;
     const minNetTpPct =
@@ -575,7 +576,7 @@ export class SimulationService {
 
     if (exitKind == null) {
       const divMaxPct =
-        this.config.get<number>('binance.roundtripBalanceDivergenceMaxPct') ??
+        this.config.get<number>('bybit.roundtripBalanceDivergenceMaxPct') ??
         0;
       if (divMaxPct > 0) {
         const bal = await this.binanceSpot.getAccountBalances();
@@ -900,7 +901,7 @@ export class SimulationService {
     } = p;
 
     const cooldownMs =
-      this.config.get<number>('binance.buyCooldownAfterSellMs') ?? 0;
+      this.config.get<number>('bybit.buyCooldownAfterSellMs') ?? 0;
     if (cooldownMs > 0 && lastSellAt != null) {
       const elapsed = Date.now() - lastSellAt.getTime();
       if (elapsed < cooldownMs) {
@@ -1056,9 +1057,9 @@ export class SimulationService {
     // Потолок в долях эквити — растёт вместе с банком. Абсолютные лимиты
     // (BINANCE_SPOT_MAX_QUOTE_USDT, MAX_NOTIONAL_USDT) применяются, только если заданы.
     const equityCap = this.risk.notionalCapForEquity(equity);
-    const maxQuote = this.config.get<number>('binance.spotMaxQuoteUsdt') ?? 0;
+    const maxQuote = this.config.get<number>('bybit.spotMaxQuoteUsdt') ?? 0;
     const maxPosQuote =
-      this.config.get<number>('binance.roundtripMaxPositionUsdt') ?? 0;
+      this.config.get<number>('bybit.roundtripMaxPositionUsdt') ?? 0;
 
     // Нулевой лимит = «выключен», а не «торговать на ноль» — в min такие не берём.
     const caps = [riskNotional, equityCap];
@@ -1387,10 +1388,10 @@ export class SimulationService {
    */
   async buildTelegramTradingReport(): Promise<string> {
     const defaultSymbol =
-      this.config.get<string>('binance.spotSymbol') ?? 'SOLUSDT';
+      this.config.get<string>('bybit.spotSymbol') ?? 'SOLUSDT';
     const spotBaseUrl =
-      this.config.get<string>('binance.spotBaseUrl') ??
-      'https://api.binance.com';
+      this.config.get<string>('bybit.spotBaseUrl') ??
+      'https://api.bybit.com';
     const isTestnet = spotBaseUrl.includes('testnet');
     const hasKeys = this.binanceSpot.spotExecutionAllowed();
 
@@ -1632,7 +1633,7 @@ export class SimulationService {
   }
 
   async buildTelegramTradingHistoryReport(): Promise<string> {
-    const symbol = this.config.get<string>('binance.spotSymbol') ?? 'SOLUSDT';
+    const symbol = this.config.get<string>('bybit.spotSymbol') ?? 'SOLUSDT';
     const pairFil = await this.binanceSpot.getLotSizeFilter(symbol);
     const baseAsset = pairFil.ok
       ? pairFil.baseAsset

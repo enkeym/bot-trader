@@ -3,7 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { randomUUID } from 'crypto';
 import { and, asc, eq } from 'drizzle-orm';
 import { AuditService } from '../audit/audit.service';
-import { BinanceSpotService } from '../binance/binance-spot.service';
+import { BybitSpotService } from '../bybit/bybit-spot.service';
 import { DrizzleService } from '../drizzle/drizzle.service';
 import { botState, capitalLedger, orderIntent } from '../drizzle/schema';
 import {
@@ -59,7 +59,8 @@ export class CapitalService {
   constructor(
     private readonly config: ConfigService,
     private readonly drizzle: DrizzleService,
-    private readonly binanceSpot: BinanceSpotService,
+    // Адаптер биржи Bybit (историческое имя поля сохранено ради минимального диффа).
+    private readonly binanceSpot: BybitSpotService,
     private readonly audit: AuditService,
   ) {}
 
@@ -240,7 +241,7 @@ export class CapitalService {
 
     const symbol =
       st?.activeSymbol ??
-      this.config.get<string>('binance.spotSymbol') ??
+      this.config.get<string>('bybit.spotSymbol') ??
       'SOLUSDT';
     const tick = await this.binanceSpot.getTickerPrice(symbol);
     if (!tick.ok) return 0;

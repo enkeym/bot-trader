@@ -11,58 +11,54 @@ export default () => ({
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean),
-  binance: {
-    apiKey: process.env.BINANCE_API_KEY,
-    apiSecret: process.env.BINANCE_API_SECRET,
-    /** База Spot API; по умолчанию продакшен Binance */
-    spotBaseUrl: process.env.BINANCE_SPOT_BASE_URL ?? 'https://api.binance.com',
-    /**
-     * Отдельная база для публичных klines: testnet возвращает мало истории
-     * (EMA200/ADX не считаются). По умолчанию mainnet.
-     */
-    publicKlinesBaseUrl: (
-      process.env.BINANCE_PUBLIC_KLINES_URL ?? 'https://api.binance.com'
-    ).trim(),
-    spotSymbol: process.env.BINANCE_SPOT_SYMBOL ?? 'SOLUSDT',
+  bybit: {
+    apiKey: process.env.BYBIT_API_KEY,
+    apiSecret: process.env.BYBIT_API_SECRET,
+    /** База API Bybit V5; по умолчанию продакшен (mainnet). */
+    spotBaseUrl: process.env.BYBIT_BASE_URL ?? 'https://api.bybit.com',
+    spotSymbol: process.env.BYBIT_SPOT_SYMBOL ?? 'SOLUSDT',
     /** 0 = выкл. Аварийный потолок quote на один MARKET BUY (USDT). Основной
      * ограничитель — MAX_NOTIONAL_EQUITY_PERCENT (доля эквити), иначе фиксированная
      * сумма не даёт объёму расти вместе с банком. */
-    spotMaxQuoteUsdt: parseFloat(
-      process.env.BINANCE_SPOT_MAX_QUOTE_USDT ?? '0',
-    ),
+    spotMaxQuoteUsdt: parseFloat(process.env.BYBIT_SPOT_MAX_QUOTE_USDT ?? '0'),
     /** Потолок quote в RUB для пар вида USDTRUB (на случай смены пары) */
-    spotMaxQuoteRub: parseFloat(
-      process.env.BINANCE_SPOT_MAX_QUOTE_RUB ?? '50000',
-    ),
+    spotMaxQuoteRub: parseFloat(process.env.BYBIT_SPOT_MAX_QUOTE_RUB ?? '50000'),
     /** 0 = выкл. Лимит стоимости открытой позиции (tracked × avgEntry) в USDT */
     roundtripMaxPositionUsdt: parseFloat(
-      process.env.BINANCE_SPOT_ROUNDTRIP_MAX_POSITION_USDT ?? '0',
+      process.env.BYBIT_SPOT_ROUNDTRIP_MAX_POSITION_USDT ?? '0',
     ),
     /** 0 = выкл. То же в RUB для пар с RUB */
     roundtripMaxPositionRub: parseFloat(
-      process.env.BINANCE_SPOT_ROUNDTRIP_MAX_POSITION_RUB ?? '0',
+      process.env.BYBIT_SPOT_ROUNDTRIP_MAX_POSITION_RUB ?? '0',
     ),
     /** 0 = выкл. Аварийный выход: падение марка от пика на N % */
     roundtripEmergencyDrawdownPercent: parseFloat(
-      process.env.BINANCE_SPOT_ROUNDTRIP_EMERGENCY_DRAWDOWN_PERCENT ?? '3',
+      process.env.BYBIT_SPOT_ROUNDTRIP_EMERGENCY_DRAWDOWN_PERCENT ?? '3',
     ),
     /** 0 = выкл. Cooldown после SELL, закрывшего позицию, перед следующим BUY (мс) */
     buyCooldownAfterSellMs: parseInt(
-      process.env.BINANCE_SPOT_BUY_COOLDOWN_AFTER_SELL_MS ?? '600000',
+      process.env.BYBIT_SPOT_BUY_COOLDOWN_AFTER_SELL_MS ?? '600000',
       10,
     ),
     /** 0 = выкл. Расхождение free базы vs учётной позиции в % (блокирует SELL если < tracked) */
     roundtripBalanceDivergenceMaxPct: parseFloat(
-      process.env.BINANCE_SPOT_BALANCE_DIVERGENCE_MAX_PCT ?? '3',
+      process.env.BYBIT_SPOT_BALANCE_DIVERGENCE_MAX_PCT ?? '3',
     ),
-    /** Окно допустимого сдвига timestamp для подписанных запросов (мс), макс. 60000 */
+    /** Окно допустимого сдвига timestamp для подписанных запросов (мс). */
     recvWindowMs: Math.min(
       60_000,
-      Math.max(
-        5_000,
-        parseInt(process.env.BINANCE_RECV_WINDOW_MS ?? '60000', 10),
-      ),
+      Math.max(1_000, parseInt(process.env.BYBIT_RECV_WINDOW_MS ?? '5000', 10)),
     ),
+  },
+  fx: {
+    /** Статический курс USDT/RUB для витрины банка (0 = выкл, рубли не показываются). */
+    usdtRubRate: parseFloat(process.env.USDT_RUB_RATE ?? '0'),
+    /** Опциональный публичный JSON-эндпоинт курса (перекрывает статический). */
+    usdtRubUrl: (process.env.FX_USDT_RUB_URL ?? '').trim(),
+    /** Имя числового поля в ответе эндпоинта курса. */
+    usdtRubField: (process.env.FX_USDT_RUB_FIELD ?? 'price').trim(),
+    /** TTL кэша курса (сек). */
+    cacheTtlSec: parseInt(process.env.FX_CACHE_TTL_SEC ?? '600', 10),
   },
   executionMode:
     (process.env.EXECUTION_MODE as ExecutionMode) ??
