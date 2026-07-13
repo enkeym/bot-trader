@@ -244,6 +244,26 @@ export class RiskService {
     return { active: true, fingerprint: rows.map((r) => r.id).join(':') };
   }
 
+  /** Была ли последняя закрытая (EXECUTED SELL) сделка убыточной — независимо от символа. */
+  async wasLastClosedTradeLoss(): Promise<boolean> {
+    const [row] = await this.drizzle.db
+      .select({ payload: orderIntent.payload })
+      .from(orderIntent)
+      .where(
+        and(
+          like(orderIntent.provider, 'binance_spot'),
+          like(orderIntent.status, 'EXECUTED'),
+          like(orderIntent.side, '%SELL%'),
+        ),
+      )
+      .orderBy(desc(orderIntent.createdAt))
+      .limit(1);
+
+    const est = (row?.payload as SpotPayloadForLoss | null)?.roundtrip
+      ?.realizedPnlUsdtEstimate;
+    return est != null && typeof est === 'number' && est < 0;
+  }
+
   private async checkEquityDrawdownVsBaseline(): Promise<
     { ok: true } | AutotradeCircuitBlocked
   > {

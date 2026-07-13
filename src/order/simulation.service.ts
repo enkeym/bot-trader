@@ -22,6 +22,7 @@ import { DrizzleService } from '../drizzle/drizzle.service';
 import { botState, orderIntent, type BotStateRow } from '../drizzle/schema';
 import { RegimeService } from '../strategy/regime.service';
 import { SymbolScannerService } from '../strategy/symbol-scanner.service';
+import { computeSymbolCooldownUntil } from '../strategy/symbol-cooldown.util';
 import { RiskService } from '../risk/risk.service';
 import { nextRiskPercent } from '../risk/risk-sizing.util';
 import { GigaChatService } from '../ai/gigachat.service';
@@ -400,11 +401,14 @@ export class SimulationService {
     for (const [k, until] of Object.entries(cooldowns)) {
       if (until <= now) delete cooldowns[k];
     }
-    if (realizedPnl < 0) {
-      const ban =
-        this.config.get<number>('scanner.symbolLossCooldownMs') ?? 3_600_000;
-      cooldowns[symbol] = now + ban;
-    }
+    cooldowns[symbol] = computeSymbolCooldownUntil({
+      now,
+      realizedPnl,
+      reentryCooldownMs:
+        this.config.get<number>('scanner.symbolReentryCooldownMs') ?? 900_000,
+      lossCooldownMs:
+        this.config.get<number>('scanner.symbolLossCooldownMs') ?? 3_600_000,
+    });
 
     const ladder = this.risk.riskLadder;
     const riskPercent = nextRiskPercent({
@@ -947,7 +951,10 @@ export class SimulationService {
       recentCloses1h: regime.recentCloses1h,
       recentCloses4h: regime.recentCloses4h,
     });
-    const minConf = this.config.get<number>('ai.gigachat.minConfidence') ?? 60;
+    const lastClosedTradeLoss = await this.risk.wasLastClosedTradeLoss();
+    const minConf = lastClosedTradeLoss
+      ? (this.config.get<number>('ai.gigachat.minConfidenceAfterLoss') ?? 75)
+      : (this.config.get<number>('ai.gigachat.minConfidence') ?? 60);
     if (
       aiDecision.consulted &&
       (aiDecision.action === 'SKIP' || (aiDecision.confidence ?? 0) < minConf)
@@ -956,6 +963,8 @@ export class SimulationService {
         action: aiDecision.action,
         confidence: aiDecision.confidence,
         reason: aiDecision.reason,
+        minConfidence: minConf,
+        strictAfterLoss: lastClosedTradeLoss,
         symbol,
       });
       return {
