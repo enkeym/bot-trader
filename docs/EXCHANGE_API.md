@@ -65,6 +65,9 @@ hex в нижнем регистре. Для GET `payload` = queryString, для
 
 1. Задать `BYBIT_API_KEY` / `BYBIT_API_SECRET` в `.env`, `BYBIT_BASE_URL=https://api.bybit.com`.
 2. (Опционально) выставить `USDT_RUB_RATE` для рублёвой витрины банка.
-3. Очистить историю Binance-периода: `scripts/reset-testdata.sql` (необратимо).
+3. Очистить историю Binance-периода: `make prepare-live` на VPS (необратимо,
+   см. [RESET_ON_VPS.md](./RESET_ON_VPS.md)) — останавливает только
+   `bot-trader`, чистит данные, применяет миграции, пересоздаёт контейнер с
+   новыми ключами из `.env`.
 4. На старте ограничить объём (малый `MAX_NOTIONAL_EQUITY_PERCENT` или
    `BYBIT_SPOT_MAX_QUOTE_USDT` ≈ мин. notional) и проверить один цикл BUY→SELL.
