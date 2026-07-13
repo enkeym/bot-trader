@@ -1,8 +1,8 @@
-# Trader — Spot-бот на Binance (ATR + GigaChat)
+# Trader — Spot-бот на Binance (ATR + DeepSeek)
 
 Node.js + NestJS + TypeScript. Торгует **Spot SOL/USDT** по стратегии «**откат в тренде**»
 (pullback-to-trend) со скоринговой моделью входа, ATR-нормализованными SL/TP, частичной
-фиксацией прибыли (TP1 50% + TP2 остаток с трейлингом) и AI-проверкой через GigaChat-2.
+фиксацией прибыли (TP1 50% + TP2 остаток с трейлингом) и AI-проверкой через DeepSeek-V4.
 Постгрес для учёта, опциональный Redis для антиспама Telegram.
 
 > При заданных `BINANCE_API_KEY` / `BINANCE_API_SECRET` бот шлёт **реальные** MARKET-ордера.
@@ -38,11 +38,17 @@ Node.js + NestJS + TypeScript. Торгует **Spot SOL/USDT** по страт�
    Потолок сделки — доля эквити `MAX_NOTIONAL_EQUITY_PERCENT`, поэтому объём растёт
    вместе с банком. `MAX_NOTIONAL_USDT` и `BINANCE_SPOT_MAX_QUOTE_USDT` — аварийные
    абсолютные лимиты, `0` = выключены. Если ATR-стоп шире `MAX_SL_PERCENT` — skip `wide_stop`.
-7. **AI-подтверждение (GigaChat-2)** — если `GIGA_ENABLED=true` и `GIGA_AUTH` задан,
-   после зелёной техничке запрос к Сбер-GigaChat с структурированным промптом
+7. **AI-подтверждение (DeepSeek-V4)** — если `DEEPSEEK_ENABLED=true` и `DEEPSEEK_API_KEY` задан,
+   после зелёной технички идёт запрос к DeepSeek со структурированным промптом
    и чеклистом риск-флагов (падающий нож, истощение тренда, контртренд 4h,
-   перекупленность, слабая структура). Ответ `SKIP` или
-   `confidence < GIGA_MIN_CONFIDENCE` — вход пропускается. Сбой/таймаут/квота → **fail-open**.
+   перекупленность, слабая структура, новостной риск). При `DEEPSEEK_WEB_SEARCH=true`
+   модель сначала ищет в интернете новости последних 24 часов по монете и рынку
+   (серверный инструмент DeepSeek, работает через Anthropic-совместимый эндпоинт;
+   если аккаунт его не отдаёт — сервис молча продолжает без поиска). Ответ `SKIP` или
+   `confidence < DEEPSEEK_MIN_CONFIDENCE` — вход пропускается. Сбой/таймаут/квота →
+   **fail-open** (торгует техника), либо **fail-closed** при `DEEPSEEK_REQUIRED=true`.
+   Каждое решение пишется в `AuditLog` (`action='ai_decision'`) — по нему `/stats`
+   показывает, какая доля входов реально прошла через ИИ.
 
 ### Защиты
 - Дневной стоп `DAILY_MAX_LOSS_USDT`.
@@ -108,12 +114,19 @@ docker compose up -d --build
 | `PULLBACK_EMA_BUFFER_PCT` | `0.25` | Буфер «зоны касания» EMA20(1h) при определении отката |
 | `RSI_ENTRY_MIN` / `RSI_ENTRY_MAX` | `40` / `65` | Границы зон скоринга RSI |
 | `SWING_LOOKBACK_4H` | `12` | Свечей 4h для swing low |
-| `GIGA_ENABLED` | `true` | Включает AI-фильтр GigaChat |
-| `GIGA_AUTH` | — | base64(client_id:client_secret) — выдаётся в личном кабинете GigaChat |
-| `GIGA_MODEL` | `GigaChat-2` | Модель GigaChat |
-| `GIGA_MIN_CONFIDENCE` | `60` | Нижний порог уверенности AI |
+| `DEEPSEEK_ENABLED` | `true` | Включает AI-фильтр DeepSeek |
+| `DEEPSEEK_API_KEY` | — | Ключ из [platform.deepseek.com](https://platform.deepseek.com) (списывается с баланса) |
+| `DEEPSEEK_MODEL` | `deepseek-v4-pro` | Модель: `deepseek-v4-pro` (точнее) или `deepseek-v4-flash` (дешевле) |
+| `DEEPSEEK_BASE_URL` | `https://api.deepseek.com` | База API |
+| `DEEPSEEK_WEB_SEARCH` | `true` | Серверный веб-поиск новостей перед входом |
+| `DEEPSEEK_WEB_SEARCH_MAX_USES` | `3` | Потолок поисковых запросов на одно решение |
+| `DEEPSEEK_REQUIRED` | `false` | `true` = без ответа ИИ входы запрещены (fail-closed) |
+| `DEEPSEEK_TEMPERATURE` | `0.2` | Низкая — решение должно быть воспроизводимым |
+| `DEEPSEEK_MAX_TOKENS` | `1200` | Запас на рассуждение + JSON |
+| `DEEPSEEK_TIMEOUT_MS` | `45000` | Таймаут (thinking + поиск дольше обычного чата) |
+| `DEEPSEEK_MIN_CONFIDENCE` | `60` | Нижний порог уверенности AI |
 | `AI_MIN_CONFIDENCE_AFTER_LOSS` | `75` | Строгий порог уверенности AI для входа сразу после убыточного закрытия |
-| `GIGA_CACHE_MS` | `300000` | TTL кэша решений (5 мин) |
+| `DEEPSEEK_CACHE_MS` | `300000` | TTL кэша решений (5 мин) |
 | `MAX_CONSECUTIVE_LOSS_SELLS` | `5` | N убытков подряд → пауза |
 | `LOSS_STREAK_COOLDOWN_MS` | `1800000` | Пауза 30 мин по умолчанию |
 | `SCANNER_SYMBOL_LOSS_COOLDOWN_MS` | `3600000` | Бан символа на 1 час после убыточного закрытия по нему |
@@ -136,7 +149,10 @@ docker compose up -d --build
 ## Telegram
 
 - `/start`, `/menu` — меню.
-- `/stats` — компактный баланс, прибыль день/неделя/30д с %, текущая позиция и WR.
+- `/stats` — компактный баланс, прибыль день/неделя/30д с %, текущая позиция, WR и пункт **«🤖 ИИ»**:
+  живой ping DeepSeek (кэш 60 с), модель, включён ли веб-поиск, режим fail-open/fail-closed
+  и сколько решений за 24 ч реально приняла модель (`consulted`) против сбоев — так видно,
+  идёт ли торговля через ИИ прямо сейчас, а не только «настроен ли ключ».
 - `/history` — последние сделки по одной строке.
 - `/market SYMBOL` — статистика свечей 1h за 24h/7d/30d.
 - `/autotrade on|off|status` — управление автоторговлей (админ).
@@ -183,8 +199,9 @@ docker compose up -d --build
 - **Binance Spot**: `binance.com → API Management`. Для тестнета —
   [testnet.binance.vision](https://testnet.binance.vision) (логин через GitHub),
   разрешите **только** Spot Trading без вывода.
-- **GigaChat**: [developers.sber.ru/portal/products/gigachat-api](https://developers.sber.ru/portal/products/gigachat-api),
-  бесплатный тариф `GIGACHAT_API_PERS`. Получите `client_id:client_secret`, закодируйте в base64 → `GIGA_AUTH`.
+- **DeepSeek**: [platform.deepseek.com](https://platform.deepseek.com) → `API keys`. Пополните баланс,
+  создайте ключ `sk-...` → `DEEPSEEK_API_KEY`. Тарифы: `deepseek-v4-flash` $0.14/$0.28 за 1M токенов,
+  `deepseek-v4-pro` $0.435/$0.87 ([docs](https://api-docs.deepseek.com/quick_start/pricing/)).
 
 ---
 

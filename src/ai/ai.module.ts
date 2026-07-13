@@ -1,10 +1,10 @@
 import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
-import { GigaChatService } from './gigachat.service';
+import { DeepSeekService } from './deepseek.service';
 
 @Module({
   imports: [ConfigModule],
-  providers: [GigaChatService],
-  exports: [GigaChatService],
+  providers: [DeepSeekService],
+  exports: [DeepSeekService],
 })
 export class AiModule {}

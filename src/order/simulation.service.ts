@@ -1,7 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { createHash, randomUUID } from 'crypto';
-import { and, asc, desc, eq } from 'drizzle-orm';
+import { and, asc, desc, eq, gte } from 'drizzle-orm';
 import { AuditService } from '../audit/audit.service';
 import {
   BinanceSpotService,
@@ -19,18 +19,24 @@ import {
   priceHitsTakeProfit,
 } from '../binance/spot-roundtrip.util';
 import { DrizzleService } from '../drizzle/drizzle.service';
-import { botState, orderIntent, type BotStateRow } from '../drizzle/schema';
+import {
+  auditLog,
+  botState,
+  orderIntent,
+  type BotStateRow,
+} from '../drizzle/schema';
 import { RegimeService } from '../strategy/regime.service';
 import { SymbolScannerService } from '../strategy/symbol-scanner.service';
 import { computeSymbolCooldownUntil } from '../strategy/symbol-cooldown.util';
 import { RiskService } from '../risk/risk.service';
 import { nextRiskPercent } from '../risk/risk-sizing.util';
-import { GigaChatService } from '../ai/gigachat.service';
+import { DeepSeekService } from '../ai/deepseek.service';
 import { CapitalService } from '../capital/capital.service';
 import { parseSpotExchangeFill } from './balance-telegram.format';
 import { OrderIntentService } from './order-intent.service';
 import {
   buildTelegramStatsHistoryBlocks,
+  fmtDurationShort,
   fmtStatsNumber,
   fmtUptimeProcess,
   TelegramStatsHistoryRow,
@@ -115,7 +121,7 @@ export class SimulationService {
     private readonly drizzle: DrizzleService,
     private readonly binanceSpot: BinanceSpotService,
     private readonly regime: RegimeService,
-    private readonly ai: GigaChatService,
+    private readonly ai: DeepSeekService,
     private readonly scanner: SymbolScannerService,
     private readonly capital: CapitalService,
   ) {}
@@ -955,8 +961,39 @@ export class SimulationService {
     });
     const lastClosedTradeLoss = await this.risk.wasLastClosedTradeLoss();
     const minConf = lastClosedTradeLoss
-      ? (this.config.get<number>('ai.gigachat.minConfidenceAfterLoss') ?? 75)
-      : (this.config.get<number>('ai.gigachat.minConfidence') ?? 60);
+      ? (this.config.get<number>('ai.deepseek.minConfidenceAfterLoss') ?? 75)
+      : (this.config.get<number>('ai.deepseek.minConfidence') ?? 60);
+
+    // Каждое решение попадает в журнал: по нему /stats считает, какая доля входов
+    // прошла через ИИ, а какая — мимо него (fail-open).
+    await this.audit.log('info', 'ai_decision', {
+      consulted: aiDecision.consulted,
+      action: aiDecision.action,
+      confidence: aiDecision.confidence,
+      reason: aiDecision.reason,
+      news: aiDecision.news,
+      sources: aiDecision.sources,
+      minConfidence: minConf,
+      strictAfterLoss: lastClosedTradeLoss,
+      symbol,
+    });
+
+    // fail-closed: без живого ответа модели вход запрещён вовсе.
+    if (!aiDecision.consulted && this.ai.isRequired()) {
+      await this.audit.log('warn', 'tick_skip_ai', {
+        reason: 'ai_unavailable_and_required',
+        detail: aiDecision.reason,
+        symbol,
+      });
+      return {
+        ok: true,
+        executionMode,
+        orderCreated: false,
+        order: null,
+        isTestnet,
+      };
+    }
+
     if (
       aiDecision.consulted &&
       (aiDecision.action === 'SKIP' || (aiDecision.confidence ?? 0) < minConf)
@@ -965,6 +1002,7 @@ export class SimulationService {
         action: aiDecision.action,
         confidence: aiDecision.confidence,
         reason: aiDecision.reason,
+        news: aiDecision.news,
         minConfidence: minConf,
         strictAfterLoss: lastClosedTradeLoss,
         symbol,
@@ -1504,7 +1542,93 @@ export class SimulationService {
       `📈 Серия: ${streak} · Uptime: ${fmtUptimeProcess(process.uptime())}`,
     );
 
+    out.push('');
+    for (const line of await this.buildAiStatusLines()) out.push(line);
+
     return out.join('\n');
+  }
+
+  /**
+   * Пункт «ИИ» в /stats. Три независимых сигнала, чтобы понять, идёт ли торговля
+   * через ИИ прямо сейчас: (1) ключ и флаг заданы; (2) API реально отвечает
+   * (пинг /models, кэш 60с); (3) сколько решений модель приняла за 24 часа по
+   * журналу — именно это отличает «настроен» от «работает».
+   */
+  private async buildAiStatusLines(): Promise<string[]> {
+    const status = await this.ai.getRuntimeStatus();
+    if (!status.configured) {
+      return [
+        '🤖 ИИ: ⛔ выключен — входы фильтрует только техника',
+        '   Задайте DEEPSEEK_API_KEY и DEEPSEEK_ENABLED=true',
+      ];
+    }
+
+    const dayAgo = new Date(Date.now() - 24 * 60 * 60 * 1000);
+    const c = await this.countAiDecisionsSince(dayAgo);
+
+    const head =
+      status.blockedUntil != null
+        ? `⏸ пауза (лимит запросов) ещё ${fmtDurationShort(status.blockedUntil.getTime() - Date.now())}`
+        : status.reachable === false
+          ? `⚠️ не отвечает (${status.lastError?.reason ?? 'нет связи'})`
+          : '✅ активен';
+    const search = status.webSearch ? 'веб-поиск ✓' : 'веб-поиск ✗';
+    const guard = status.required ? 'без ИИ входы запрещены' : 'fail-open';
+    const ping = status.pingMs != null ? ` · ${status.pingMs} мс` : '';
+
+    const lines = [
+      `🤖 ИИ: ${head} · ${status.model} (${search})${ping}`,
+      `   Режим: ${guard}`,
+    ];
+
+    if (c.total === 0) {
+      lines.push('   За 24ч решений не было — техфильтр не предлагал вход');
+    } else {
+      const ago =
+        status.lastConsultedAt != null
+          ? ` · последнее ${fmtDurationShort(Date.now() - status.lastConsultedAt.getTime())} назад`
+          : '';
+      lines.push(
+        `   За 24ч: ${c.consulted}/${c.total} решений через ИИ (BUY ${c.buy} / SKIP ${c.skip}), сбоев ${c.failed}${ago}`,
+      );
+    }
+    if (status.lastDecision != null) {
+      const d = status.lastDecision;
+      lines.push(
+        `   Последнее: ${d.action} ${d.confidence.toFixed(0)}% по ${d.symbol}`,
+      );
+    }
+    return lines;
+  }
+
+  /** Сколько решений ИИ реально принял (consulted) против fail-open за период. */
+  private async countAiDecisionsSince(since: Date): Promise<{
+    total: number;
+    consulted: number;
+    failed: number;
+    buy: number;
+    skip: number;
+  }> {
+    const rows = await this.drizzle.db
+      .select({ meta: auditLog.meta })
+      .from(auditLog)
+      .where(
+        and(eq(auditLog.action, 'ai_decision'), gte(auditLog.createdAt, since)),
+      );
+
+    const out = { total: 0, consulted: 0, failed: 0, buy: 0, skip: 0 };
+    for (const r of rows) {
+      const m = r.meta as { consulted?: unknown; action?: unknown } | null;
+      out.total++;
+      if (m?.consulted === true) {
+        out.consulted++;
+        if (m.action === 'BUY') out.buy++;
+        if (m.action === 'SKIP') out.skip++;
+      } else {
+        out.failed++;
+      }
+    }
+    return out;
   }
 
   async buildTelegramTradingHistoryReport(): Promise<string> {
