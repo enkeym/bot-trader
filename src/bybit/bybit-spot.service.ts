@@ -513,20 +513,6 @@ export class BybitSpotService {
     }
   }
 
-  /** Все цены Spot одним запросом (GET /v5/market/tickers?category=spot). */
-  async getAllTickerPrices(): Promise<
-    { ok: true; prices: Map<string, number> } | { ok: false; error: string }
-  > {
-    const rows = await this.fetchTickers();
-    if (!rows.ok) return { ok: false, error: rows.error };
-    const prices = new Map<string, number>();
-    for (const r of rows.list) {
-      const n = r.lastPrice != null ? parseFloat(r.lastPrice) : NaN;
-      if (r.symbol && Number.isFinite(n) && n > 0) prices.set(r.symbol, n);
-    }
-    return { ok: true, prices };
-  }
-
   /**
    * Юниверс спота для сканера: все *USDT-пары с оборотом за 24ч (turnover24h —
    * quote-объём). Совместимо с контрактом BinanceSpotService.getUsdtSpotUniverse.

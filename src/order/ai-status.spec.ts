@@ -11,6 +11,8 @@ const baseStatus: AiRuntimeStatus = {
   configured: true,
   model: 'deepseek-v4-pro',
   webSearch: true,
+  webSearchDisabledAtRuntime: false,
+  tokensUsedSinceStart: 0,
   required: false,
   reachable: true,
   pingMs: 120,

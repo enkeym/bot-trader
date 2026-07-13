@@ -4,7 +4,6 @@ import {
   computeSellQuantityRespectingMinNotional,
   effectiveTakeProfitPercent,
   priceHitsEmergencyDrawdown,
-  scaleQuoteByVolatility,
 } from './spot-roundtrip.util';
 
 describe('spot-roundtrip.util emergency & sizing', () => {
@@ -108,27 +107,6 @@ describe('spot-roundtrip.util emergency & sizing', () => {
         drawdownPercent: 5,
       }),
     ).toBe(false);
-  });
-
-  it('scaleQuoteByVolatility', () => {
-    expect(
-      scaleQuoteByVolatility({
-        maxQuoteUsdt: 20,
-        returnStdevPp: 0.4,
-        refStdevPp: 0.2,
-        minScale: 0.25,
-        enabled: true,
-      }),
-    ).toBe(10);
-    expect(
-      scaleQuoteByVolatility({
-        maxQuoteUsdt: 20,
-        returnStdevPp: 0.1,
-        refStdevPp: 0.2,
-        minScale: 0.25,
-        enabled: true,
-      }),
-    ).toBe(20);
   });
 
   it('computeSellQuantityRespectingMinNotional rejects dust', () => {

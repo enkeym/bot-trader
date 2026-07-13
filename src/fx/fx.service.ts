@@ -42,13 +42,6 @@ export class FxService {
     return null;
   }
 
-  /** Перевод суммы USDT в рубли, либо null если курс недоступен. */
-  async toRub(amountUsdt: number): Promise<number | null> {
-    const rate = await this.getUsdtRubRate();
-    if (rate == null || !Number.isFinite(amountUsdt)) return null;
-    return amountUsdt * rate;
-  }
-
   private async fetchLiveRate(): Promise<number | null> {
     const url = this.config.get<string>('fx.usdtRubUrl')?.trim();
     if (!url) return null;

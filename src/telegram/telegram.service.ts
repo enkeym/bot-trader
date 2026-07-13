@@ -23,6 +23,7 @@ import { RedisService } from '../redis/redis.service';
 import { SimulationService } from '../order/simulation.service';
 import { TradeExportService } from '../order/trade-export.service';
 import { FxService } from '../fx/fx.service';
+import { RiskService } from '../risk/risk.service';
 
 import {
   BTN_AUTO_OFF,
@@ -68,6 +69,7 @@ export class TelegramService
     private readonly tradeExport: TradeExportService,
     private readonly capital: CapitalService,
     private readonly fx: FxService,
+    private readonly risk: RiskService,
   ) {}
 
   onApplicationBootstrap() {
@@ -485,10 +487,21 @@ export class TelegramService
       sync: `✅ Банк сверен: ${fmtUsd(p.declaredUsdt)} USDT`,
     };
 
+    // Ниже этого банка каждый вход упирается в notional_below_min — молча (§4.1).
+    const minBank = this.risk.minWorkingBankUsdt;
+    const belowMinBank = minBank > 0 && summary.netContributedUsdt < minBank;
+
     await ctx.reply(
       [
         head[p.kind],
         `Вложенный капитал: ${fmtUsd(summary.netContributedUsdt)} USDT`,
+        ...(belowMinBank
+          ? [
+              '',
+              `⚠️ С банком ${fmtUsd(summary.netContributedUsdt)} USDT входы будут невозможны или очень редки — ` +
+                `минимум ≈ ${fmtUsd(minBank)} USDT при текущих настройках риска.`,
+            ]
+          : []),
         '',
         '▶️ Работает',
       ].join('\n'),

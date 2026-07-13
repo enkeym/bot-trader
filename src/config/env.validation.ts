@@ -200,7 +200,7 @@ export function validateEnv(config: Record<string, unknown>) {
   if (coerce.EXECUTION_MODE == null)
     coerce.EXECUTION_MODE = ExecutionMode.AUTO_EXCHANGE_ONLY;
   if (coerce.MAX_NOTIONAL_USDT == null) coerce.MAX_NOTIONAL_USDT = '0';
-  if (coerce.DAILY_MAX_LOSS_USDT == null) coerce.DAILY_MAX_LOSS_USDT = '50';
+  if (coerce.DAILY_MAX_LOSS_USDT == null) coerce.DAILY_MAX_LOSS_USDT = '0';
   if (coerce.MAX_DAILY_SPOT_TRADES == null)
     coerce.MAX_DAILY_SPOT_TRADES = undefined;
   if (coerce.SPOT_TAKER_FEE_PERCENT == null)

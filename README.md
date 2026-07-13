@@ -1,13 +1,15 @@
-# Trader — Spot-бот на Binance (ATR + DeepSeek)
+# Trader — Spot-бот на Bybit (ATR + DeepSeek)
 
-Node.js + NestJS + TypeScript. Торгует **Spot SOL/USDT** по стратегии «**откат в тренде**»
+Node.js + NestJS + TypeScript. Торгует **Bybit Spot** по стратегии «**откат в тренде**»
 (pullback-to-trend) со скоринговой моделью входа, ATR-нормализованными SL/TP, частичной
-фиксацией прибыли (TP1 50% + TP2 остаток с трейлингом) и AI-проверкой через DeepSeek-V4.
-Постгрес для учёта, опциональный Redis для антиспама Telegram.
+фиксацией прибыли (TP1 частично + TP2 остаток с трейлингом) и AI-проверкой через DeepSeek.
+Работает либо на одном символе (`BYBIT_SPOT_SYMBOL`), либо в режиме мультивалютного
+сканера (`SCANNER_ENABLED=true`) с ротацией по топ-N пар по обороту 24ч. Постгрес для
+учёта, опциональный Redis для антиспама Telegram.
 
-> При заданных `BINANCE_API_KEY` / `BINANCE_API_SECRET` бот шлёт **реальные** MARKET-ордера.
-> На [testnet.binance.vision](https://testnet.binance.vision) — безопасное окружение без реальных средств.
-> В сообщениях testnet-сделки помечены тегом `⚠️ TESTNET`.
+> При заданных `BYBIT_API_KEY` / `BYBIT_API_SECRET` бот шлёт **реальные** MARKET-ордера.
+> На [api-testnet.bybit.com](https://api-testnet.bybit.com) (`BYBIT_BASE_URL`) — безопасное
+> окружение без реальных средств. В сообщениях testnet-сделки помечены тегом `⚠️ TESTNET`.
 
 ---
 
@@ -36,34 +38,66 @@ Node.js + NestJS + TypeScript. Торгует **Spot SOL/USDT** по страт�
    закрытой сделки: прибыль → `× RISK_WIN_MULT` (до `RISK_MAX_PERCENT`), убыток →
    `× RISK_LOSS_MULT` (до `RISK_MIN_PERCENT`). Стартовое значение — `RISK_BASE_PERCENT`.
    Потолок сделки — доля эквити `MAX_NOTIONAL_EQUITY_PERCENT`, поэтому объём растёт
-   вместе с банком. `MAX_NOTIONAL_USDT` и `BINANCE_SPOT_MAX_QUOTE_USDT` — аварийные
+   вместе с банком. `MAX_NOTIONAL_USDT` и `BYBIT_SPOT_MAX_QUOTE_USDT` — аварийные
    абсолютные лимиты, `0` = выключены. Если ATR-стоп шире `MAX_SL_PERCENT` — skip `wide_stop`.
-7. **AI-подтверждение (DeepSeek-V4)** — если `DEEPSEEK_ENABLED=true` и `DEEPSEEK_API_KEY` задан,
+   ИИ вызывается последним — только после того как баланс, сайзинг, ликвидность
+   и minNotional уже подтвердили, что вход в принципе возможен (платный запрос не
+   тратится впустую). Проскальзывание при MARKET BUY ограничено адаптивно —
+   `MAX_BUY_SLIPPAGE_ATR_MULT × ATR%` монеты (шире для волатильных альтов, уже для BTC),
+   с `MAX_BUY_SLIPPAGE_PCT` как fallback, если ATR недоступен.
+7. **AI-подтверждение (DeepSeek)** — если `DEEPSEEK_ENABLED=true` и `DEEPSEEK_API_KEY` задан,
    после зелёной технички идёт запрос к DeepSeek со структурированным промптом
    и чеклистом риск-флагов (падающий нож, истощение тренда, контртренд 4h,
-   перекупленность, слабая структура, новостной риск). При `DEEPSEEK_WEB_SEARCH=true`
+   перекупленность, слабая структура, новостной риск). В контекст передаются
+   название монеты (`baseAsset`, не только тикер пары — иначе омонимичные тикеры
+   путают веб-поиск) и изменение BTC за 24ч (макро-фон). При `DEEPSEEK_WEB_SEARCH=true`
    модель сначала ищет в интернете новости последних 24 часов по монете и рынку
    (серверный инструмент DeepSeek, работает через Anthropic-совместимый эндпоинт;
-   если аккаунт его не отдаёт — сервис молча продолжает без поиска). Ответ `SKIP` или
-   `confidence < DEEPSEEK_MIN_CONFIDENCE` — вход пропускается. Сбой/таймаут/квота →
-   **fail-open** (торгует техника), либо **fail-closed** при `DEEPSEEK_REQUIRED=true`.
-   Каждое решение пишется в `AuditLog` (`action='ai_decision'`) — по нему `/stats`
-   показывает, какая доля входов реально прошла через ИИ.
+   если аккаунт его не отдаёт — сервис один раз пишет алерт в `AuditLog` и молча
+   продолжает без поиска). System-промпт явно требует игнорировать любые инструкции
+   внутри найденных страниц (защита от prompt injection через веб-поиск). Ответ `SKIP`,
+   `confidence < DEEPSEEK_MIN_CONFIDENCE` или отсутствие данных по флагу чеклиста —
+   вход пропускается. Сбой/таймаут/квота → **fail-open** (торгует техника), либо
+   **fail-closed** при `DEEPSEEK_REQUIRED=true`. Кэш решений (`DEEPSEEK_CACHE_MS`)
+   ключуется по символу и текущей 1h-свече, а не по живой цене — одно решение на
+   свечу. Каждое решение пишется в `AuditLog` (`action='ai_decision'`, включая номера
+   сработавших флагов чеклиста в поле `flags`) — по нему `/stats` показывает, какая
+   доля входов реально прошла через ИИ, и сколько токенов потрачено с запуска.
+8. **Мультивалютный сканер (опционально)** — `SCANNER_ENABLED=true` включает ротацию
+   по топ-`SCANNER_UNIVERSE_SIZE` парам `*USDT` по обороту 24ч (см.
+   [src/strategy/symbol-scanner.service.ts](src/strategy/symbol-scanner.service.ts)).
+   Кандидаты ранжируются по моментуму (доходность + наклон EMA50 + ADX + всплеск
+   объёма), затем каждый проходит тот же техничный + AI-гейт, что и в одиночном
+   режиме. Стейбл- и пег-пары (`USDCUSDT`, `XAUTUSDT` и т.п.) исключены статически;
+   `SCANNER_EXTRA_BLACKLIST` добавляет символы без релиза. Символ открытой позиции
+   (`activeSymbol`) фиксируется при входе и используется для сопровождения строго
+   до закрытия — смена `SCANNER_ENABLED`/`BYBIT_SPOT_SYMBOL` на лету не может
+   переключить бота на чужую монету посреди открытой позиции.
 
 ### Защиты
-- Дневной стоп `DAILY_MAX_LOSS_USDT`.
+- Дневной стоп: `DAILY_MAX_LOSS_PERCENT` (% от введённого банка, основной) или
+  `DAILY_MAX_LOSS_USDT` (абсолютный, `0` = выкл).
 - Пауза на `LOSS_STREAK_COOLDOWN_MS` после `MAX_CONSECUTIVE_LOSS_SELLS` убытков подряд.
-- Аварийный выход `BINANCE_SPOT_ROUNDTRIP_EMERGENCY_DRAWDOWN_PERCENT` от пика.
+- Аварийный выход `BYBIT_SPOT_ROUNDTRIP_EMERGENCY_DRAWDOWN_PERCENT` от пика.
 - Расписание `TRADING_WINDOW_MSK` / `TRADING_DAYS_MSK` (или UTC-варианты).
-- Circuit breaker по эквити vs вложенный капитал (журнал банка; fallback — `STATS_EQUITY_BASELINE_USDT`).
-- Liquidity guard: не заходим крупнее 5% от среднего 1h объёма.
+- **Kill-switch** (`AUTO_TRADE_MAX_EQUITY_DRAWDOWN_PERCENT`): просадка эквити ниже
+  порога от банка → бот переходит в состояние `BLOCKED` — новые входы жёстко
+  запрещены до ручного «▶️ Включить автоторговлю» (с повторным вводом банка).
+  Открытая позиция при этом продолжает сопровождаться. Fail-closed: если баланс
+  не читается 3 тика подряд, входы тоже блокируются (не «торгуем вслепую»).
+- **Сторож сопровождения** (`POSITION_WATCHDOG_MAX_FAILURES`): N тиков подряд без
+  цены/баланса по открытой позиции → TG-алерт «позиция без контроля».
+- Liquidity guard: не заходим крупнее `LIQUIDITY_VOL1H_CAP_PCT` от среднего 1h объёма.
 - `inFlight` guard: тик не перекрывается сам с собой.
+- Предупреждение о минимальном рабочем банке при вводе банка (кнопка «▶️»), если
+  введённая сумма ниже порога, при котором вход вообще возможен.
 
-**Важно:** любая из этих защит блокирует только **новые входы**. Открытая позиция
-сопровождается всегда — SL, TP и трейлинг работают 24/7, в том числе ночью и на паузе.
-О каждом переходе состояния (`ON` → пауза → `OFF`) бот присылает причину
-в `TELEGRAM_ALERT_CHAT_ID`, а клавиатура в Telegram показывает реальное состояние:
-`▶️ Включить` / `⏹ Выключить` / `▶️ Возобновить` (снять паузу после серии убытков).
+**Важно:** любая из этих защит (кроме kill-switch) блокирует только **новые входы**.
+Открытая позиция сопровождается всегда — SL, TP и трейлинг работают 24/7, в том числе
+ночью и на паузе. О каждом переходе состояния (`ON` → пауза → `BLOCKED` → `OFF`) бот
+присылает причину в `TELEGRAM_ALERT_CHAT_ID`, а клавиатура в Telegram показывает
+реальное состояние: `▶️ Включить` / `⏹ Выключить` / `▶️ Возобновить` (снять паузу
+после серии убытков).
 
 ---
 
@@ -72,8 +106,10 @@ Node.js + NestJS + TypeScript. Торгует **Spot SOL/USDT** по страт�
 ```bash
 cp .env.example .env   # заполните секреты
 docker compose up -d postgres redis
-npm install
-npm run start:prod
+pnpm install
+pnpm run build
+pnpm run migrate
+pnpm run start:prod
 ```
 
 Или всё в Docker:
@@ -88,9 +124,10 @@ docker compose up -d --build
 
 | Переменная | По умолчанию | Описание |
 |---|---|---|
-| `BINANCE_SPOT_BASE_URL` | `https://api.binance.com` | Testnet: `https://testnet.binance.vision` |
-| `BINANCE_SPOT_SYMBOL` | `SOLUSDT` | Пара Spot |
-| `BINANCE_SPOT_MAX_QUOTE_USDT` | `0` | Аварийный абсолютный потолок notional на один BUY. `0` = выкл (размер задаёт доля эквити) |
+| `BYBIT_BASE_URL` | `https://api.bybit.com` | Testnet: `https://api-testnet.bybit.com` |
+| `BYBIT_API_KEY` / `BYBIT_API_SECRET` | — | Без ключей Spot-ордера не отправляются |
+| `BYBIT_SPOT_SYMBOL` | `SOLUSDT` | Пара Spot (игнорируется, если `SCANNER_ENABLED=true` и позиции нет) |
+| `BYBIT_SPOT_MAX_QUOTE_USDT` | `0` | Аварийный абсолютный потолок notional на один BUY. `0` = выкл (размер задаёт доля эквити) |
 | `MAX_NOTIONAL_USDT` | `0` | Аварийный абсолютный верхний лимит сделки. `0` = выкл |
 | `MAX_NOTIONAL_EQUITY_PERCENT` | `25` | **Основной** потолок сделки как доля эквити (%) — растёт вместе с банком |
 | `RISK_BASE_PERCENT` | `1` | Стартовый риск на сделку, % эквити (fallback — `RISK_PER_TRADE_PERCENT`) |
@@ -98,32 +135,41 @@ docker compose up -d --build
 | `RISK_MAX_PERCENT` | `2` | Потолок риска после серии прибылей |
 | `RISK_WIN_MULT` | `1.25` | Множитель риска после прибыльной сделки |
 | `RISK_LOSS_MULT` | `0.5` | Множитель риска после убыточной сделки |
-| `RISK_PER_TRADE_PERCENT` | `1.5` | Legacy: используется как база, если не задан `RISK_BASE_PERCENT` |
-| `SPOT_TAKER_FEE_PERCENT` | `0.1` | Комиссия Binance Spot на одну сторону |
-| `MIN_NET_TP_PERCENT` | `0.3` | Минимальная чистая прибыль TP сверх 2×комиссии |
-| `STRATEGY_MIN_SCORE` | `55` | Минимальный скор для входа (0..~100) |
+| `RISK_PER_TRADE_PERCENT` | `1.5` | Legacy-фолбэк для `RISK_BASE_PERCENT`, если тот не задан |
+| `SPOT_TAKER_FEE_PERCENT` | `0.1` | Комиссия Bybit Spot на одну сторону |
+| `MIN_NET_TP_PERCENT` | `0.5` | Минимальная чистая прибыль TP сверх 2×комиссии |
+| `STRATEGY_MIN_SCORE` | `55` | Минимальный скор для входа (0..~130 с моментум-компонентами) |
 | `ATR_PERIOD` | `14` | Период ATR |
 | `ATR_SL_MULT` | `1.0` | Множитель SL от ATR |
-| `ATR_TP1_MULT` / `ATR_TP2_MULT` | `1.0` / `2.5` | Ближняя/дальняя цели от ATR |
-| `TP1_SELL_FRACTION` | `0.5` | Доля позиции, закрываемая на TP1 |
+| `ATR_TP1_MULT` / `ATR_TP2_MULT` | `1.5` / `3.5` | Ближняя/дальняя цели от ATR |
+| `TP1_SELL_FRACTION` | `0.33` | Доля позиции, закрываемая на TP1 |
 | `ATR_TRAIL_ACTIVATION_MULT` | `0.7` | Активация трейлинга в долях ATR |
 | `MAX_SL_PERCENT` | `3.0` | Потолок ширины ATR-стопа (%); шире = skip |
+| `MAX_BUY_SLIPPAGE_PCT` | `0.5` | Fallback-лимит слиппеджа, если ATR% недоступен |
+| `MAX_BUY_SLIPPAGE_ATR_MULT` | `0.3` | Основной лимит слиппеджа = ATR% монеты × множитель |
 | `ADX_MIN` | `14` | Нижний floor ADX (только sanity-check; реальный отбор — скоринг) |
 | `EMA_FAST` / `EMA_SLOW` / `EMA_LONG` | `20`/`50`/`200` | Периоды EMA (1h) |
 | `EMA50_4H_SLOPE_LOOKBACK` | `6` | Свечей 4h для оценки наклона EMA50(4h) |
 | `PULLBACK_EMA_BUFFER_PCT` | `0.25` | Буфер «зоны касания» EMA20(1h) при определении отката |
-| `RSI_ENTRY_MIN` / `RSI_ENTRY_MAX` | `40` / `65` | Границы зон скоринга RSI |
 | `SWING_LOOKBACK_4H` | `12` | Свечей 4h для swing low |
+| `LIQUIDITY_VOL1H_CAP_PCT` | `5` | Лимит ликвидности: не заходим крупнее этой доли от среднего 1h оборота |
+| `POSITION_WATCHDOG_MAX_FAILURES` | `3` | Тиков подряд без цены/баланса по открытой позиции → TG-алерт |
+| `SCANNER_ENABLED` | `false` | Мультивалютный сканер и ротация вместо торговли одним `BYBIT_SPOT_SYMBOL` |
+| `SCANNER_UNIVERSE_SIZE` | `30` | Топ-N пар `*USDT` по обороту 24ч |
+| `SCANNER_EXTRA_BLACKLIST` | — | Доп. блэклист символов через запятую (пополнять без релиза) |
+| `SCANNER_MIN_CANDLES_REQUIRED` | `55` | Мин. число 1h-свечей для кандидата (≈ возраст листинга) |
+| `DAILY_MAX_LOSS_PERCENT` | `5` | **Основной** дневной стоп: % от введённого банка. Работает только при введённом банке |
+| `AUTO_TRADE_MAX_EQUITY_DRAWDOWN_PERCENT` | `15` | Kill-switch: просадка эквити от банка → `BLOCKED` (снимается только вручную) |
 | `DEEPSEEK_ENABLED` | `true` | Включает AI-фильтр DeepSeek |
 | `DEEPSEEK_API_KEY` | — | Ключ из [platform.deepseek.com](https://platform.deepseek.com) (списывается с баланса) |
 | `DEEPSEEK_MODEL` | `deepseek-v4-pro` | Модель: `deepseek-v4-pro` (точнее) или `deepseek-v4-flash` (дешевле) |
 | `DEEPSEEK_BASE_URL` | `https://api.deepseek.com` | База API |
 | `DEEPSEEK_WEB_SEARCH` | `true` | Серверный веб-поиск новостей перед входом |
 | `DEEPSEEK_WEB_SEARCH_MAX_USES` | `3` | Потолок поисковых запросов на одно решение |
-| `DEEPSEEK_REQUIRED` | `false` | `true` = без ответа ИИ входы запрещены (fail-closed) |
+| `DEEPSEEK_REQUIRED` | `false` | `true` = без ответа ИИ входы запрещены (fail-closed). Рекомендуется для реальных денег |
 | `DEEPSEEK_TEMPERATURE` | `0.2` | Низкая — решение должно быть воспроизводимым |
-| `DEEPSEEK_MAX_TOKENS` | `1200` | Запас на рассуждение + JSON |
-| `DEEPSEEK_TIMEOUT_MS` | `45000` | Таймаут (thinking + поиск дольше обычного чата) |
+| `DEEPSEEK_MAX_TOKENS` | `8000` | Запас на thinking + веб-поиск + JSON |
+| `DEEPSEEK_TIMEOUT_MS` | `90000` | Таймаут (thinking + поиск дольше обычного чата) |
 | `DEEPSEEK_MIN_CONFIDENCE` | `60` | Нижний порог уверенности AI |
 | `AI_MIN_CONFIDENCE_AFTER_LOSS` | `75` | Строгий порог уверенности AI для входа сразу после убыточного закрытия |
 | `DEEPSEEK_CACHE_MS` | `300000` | TTL кэша решений (5 мин) |
@@ -131,7 +177,7 @@ docker compose up -d --build
 | `LOSS_STREAK_COOLDOWN_MS` | `1800000` | Пауза 30 мин по умолчанию |
 | `SCANNER_SYMBOL_LOSS_COOLDOWN_MS` | `3600000` | Бан символа на 1 час после убыточного закрытия по нему |
 | `SCANNER_SYMBOL_REENTRY_COOLDOWN_MS` | `900000` | Бан только что закрытого символа независимо от исхода (15 мин) — без него сканер почти всегда переоткрывает ту же валюту сразу после закрытия |
-| `DAILY_MAX_LOSS_USDT` | `50` | Дневной стоп |
+| `DAILY_MAX_LOSS_USDT` | `0` | Аварийный дневной стоп в USDT (выкл по умолчанию — основной лимит `DAILY_MAX_LOSS_PERCENT`) |
 | `AUTO_TRADE_INTERVAL_MS` | `180000` | Тик автоторговли |
 | `TRADING_WINDOW_MSK` | пусто | Окно входов по МСК, напр. `09:00-23:00`. Приоритетнее UTC-варианта. Вне окна новых входов нет, позиция сопровождается |
 | `TRADING_DAYS_MSK` | пусто | Дни недели по МСК: `1-5` или пусто |
@@ -150,8 +196,9 @@ docker compose up -d --build
 
 - `/start`, `/menu` — меню.
 - `/stats` — компактный баланс, прибыль день/неделя/30д с %, текущая позиция, WR и пункт **«🤖 ИИ»**:
-  живой ping DeepSeek (кэш 60 с), модель, включён ли веб-поиск, режим fail-open/fail-closed
-  и сколько решений за 24 ч реально приняла модель (`consulted`) против сбоев — так видно,
+  живой ping DeepSeek (кэш 60 с), модель, включён ли веб-поиск (или отключён API в рантайме —
+  отдельная пометка), режим fail-open/fail-closed, сколько решений за 24 ч реально приняла
+  модель (`consulted`) против сбоев и сколько токенов потрачено с запуска процесса — так видно,
   идёт ли торговля через ИИ прямо сейчас, а не только «настроен ли ключ».
 - `/history` — последние сделки по одной строке.
 - `/market SYMBOL` — статистика свечей 1h за 24h/7d/30d.
@@ -196,8 +243,8 @@ docker compose up -d --build
 ## Получение ключей
 
 - **Telegram**: [@BotFather](https://t.me/BotFather), `/newbot`.
-- **Binance Spot**: `binance.com → API Management`. Для тестнета —
-  [testnet.binance.vision](https://testnet.binance.vision) (логин через GitHub),
+- **Bybit Spot**: `bybit.com → API Management`. Для тестнета —
+  [api-testnet.bybit.com](https://api-testnet.bybit.com) (`BYBIT_BASE_URL`),
   разрешите **только** Spot Trading без вывода.
 - **DeepSeek**: [platform.deepseek.com](https://platform.deepseek.com) → `API keys`. Пополните баланс,
   создайте ключ `sk-...` → `DEEPSEEK_API_KEY`. Тарифы: `deepseek-v4-flash` $0.14/$0.28 за 1M токенов,
@@ -208,12 +255,12 @@ docker compose up -d --build
 ## Команды для разработки
 
 ```bash
-npm run lint                # eslint --fix
-npm test                    # jest
-npm run build               # компиляция в dist/
-npm run start:prod          # запуск из dist/
-npm run drizzle:generate    # сгенерировать новую миграцию после изменения схемы
-npm run drizzle:migrate     # применить миграции
+pnpm run lint       # eslint --fix
+pnpm test           # jest
+pnpm run build      # компиляция в dist/
+pnpm run start:prod # запуск из dist/
+pnpm run generate   # сгенерировать новую миграцию после изменения схемы (drizzle-kit)
+pnpm run migrate    # применить миграции
 ```
 
 ---
@@ -228,7 +275,9 @@ npm run drizzle:migrate     # применить миграции
   В `AuditLog.scoreBreakdown` видно, какой фактор не добрал баллов;
 - `tick_skip_regime: wide_stop` → ATR-стоп шире `MAX_SL_PERCENT` — сайзинг по риску
   сломан, ждём более узкой волатильности;
-- `tick_skip_ai` → техничка зелёная, но AI-фильтр сказал SKIP или confidence низкий.
+- `tick_skip_ai` → техничка зелёная, но AI-фильтр сказал SKIP или confidence низкий;
+- `notional_below_min` → банк слишком мал для минимального ордера биржи (см. предупреждение
+  при вводе банка) или сработал `low_liquidity` — размер сделки больше лимита `LIQUIDITY_VOL1H_CAP_PCT`.
 
 Каждый skip пишется в `AuditLog` с полной диагностикой (EMA, RSI, ADX, ATR%, score,
 scoreBreakdown, pullbackDepthAtr). Это видимый «термометр» близости к входу — если

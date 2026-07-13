@@ -1,12 +1,4 @@
-import {
-  adxLast,
-  atrLast,
-  ema,
-  emaLast,
-  rsi,
-  swingHigh,
-  swingLow,
-} from './ta.service';
+import { adxLast, atrLast, ema, emaLast, rsi, swingLow } from './ta.service';
 import type { KlineCandle } from '../market/market-stats.util';
 
 const flatCandle = (i: number, price: number): KlineCandle => ({
@@ -94,13 +86,12 @@ describe('ta.service', () => {
     }
   });
 
-  it('swingLow/High: exclude current candle', () => {
+  it('swingLow: exclude current candle', () => {
     const candles = [
       trendCandle(0, 100, 102, 98, 101),
       trendCandle(1, 101, 103, 97, 102),
       trendCandle(2, 102, 104, 95, 103),
     ];
     expect(swingLow(candles, 5)).toBe(97);
-    expect(swingHigh(candles, 5)).toBe(103);
   });
 });

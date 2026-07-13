@@ -179,28 +179,6 @@ export function priceHitsEmergencyDrawdown(params: {
   return markPrice <= threshold;
 }
 
-/**
- * Уменьшение quote при высокой волатильности (stdev доходностей 1h, п.п.).
- */
-export function scaleQuoteByVolatility(params: {
-  maxQuoteUsdt: number;
-  /** Текущая σ за 24h (п.п.); если NaN — без масштабирования */
-  returnStdevPp: number;
-  refStdevPp: number;
-  minScale: number;
-  enabled: boolean;
-}): number {
-  const { maxQuoteUsdt, returnStdevPp, refStdevPp, minScale, enabled } = params;
-  if (!enabled || !Number.isFinite(returnStdevPp) || returnStdevPp <= 0) {
-    return maxQuoteUsdt;
-  }
-  const ref = Math.max(refStdevPp, 1e-9);
-  const factor = Math.min(1, ref / returnStdevPp);
-  const floor = Math.max(0, Math.min(1, minScale));
-  const scaled = maxQuoteUsdt * Math.max(floor, factor);
-  return Number(scaled.toFixed(8));
-}
-
 /** После BUY: новая средняя и tracked BTC. */
 export function applyBuyFill(params: {
   trackedBtc: number;
