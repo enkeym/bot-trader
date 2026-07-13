@@ -88,7 +88,7 @@ export class AutoTradeService implements OnModuleInit, OnModuleDestroy {
     const ms = this.config.get<number>('autoTrade.intervalMs') ?? 180_000;
     this.intervalRef = setInterval(() => void this.tick(), ms);
     this.logger.log(
-      `Auto-trade tick каждые ${ms} ms · ${this.config.get<string>('binance.spotBaseUrl') ?? 'https://api.binance.com'}`,
+      `Auto-trade tick каждые ${ms} ms · ${this.config.get<string>('bybit.spotBaseUrl') ?? 'https://api.bybit.com'}`,
     );
   }
 

@@ -1,7 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { BinancePublicService } from '../binance/binance-public.service';
-import { BinanceSpotService } from '../binance/binance-spot.service';
+import { BybitPublicService } from '../bybit/bybit-public.service';
+import { BybitSpotService } from '../bybit/bybit-spot.service';
 import { RedisService } from '../redis/redis.service';
 import {
   parseBinanceKline,
@@ -150,8 +150,8 @@ export class SymbolScannerService {
 
   constructor(
     private readonly config: ConfigService,
-    private readonly spot: BinanceSpotService,
-    private readonly publicApi: BinancePublicService,
+    private readonly spot: BybitSpotService,
+    private readonly publicApi: BybitPublicService,
     private readonly redis: RedisService,
   ) {}
 

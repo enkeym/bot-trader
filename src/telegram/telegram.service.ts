@@ -22,6 +22,7 @@ import {
 import { RedisService } from '../redis/redis.service';
 import { SimulationService } from '../order/simulation.service';
 import { TradeExportService } from '../order/trade-export.service';
+import { FxService } from '../fx/fx.service';
 
 import {
   BTN_AUTO_OFF,
@@ -66,6 +67,7 @@ export class TelegramService
     private readonly marketStats: MarketStatsService,
     private readonly tradeExport: TradeExportService,
     private readonly capital: CapitalService,
+    private readonly fx: FxService,
   ) {}
 
   onApplicationBootstrap() {
@@ -126,7 +128,7 @@ export class TelegramService
       if (!this.isTelegramAdmin(ctx)) return;
       await this.upsertUser(ctx);
       await ctx.reply(
-        'Трейдер Binance Spot · /stats /history /market /autotrade',
+        'Трейдер Bybit Spot · /stats /history /market /autotrade',
         { reply_markup: await this.mainKeyboardForUser(ctx) },
       );
     });
@@ -179,7 +181,7 @@ export class TelegramService
       const arg = ctx.message?.text?.trim().split(/\s+/)[1];
       const report = await this.marketStats.getReport(arg);
       if (!report) {
-        await ctx.reply('Свечи недоступны (проверьте BINANCE_SPOT_BASE_URL).', {
+        await ctx.reply('Свечи недоступны (проверьте BYBIT_BASE_URL).', {
           reply_markup: await this.mainKeyboardForUser(ctx),
         });
         return;
@@ -219,7 +221,7 @@ export class TelegramService
       if (!arg || arg === 'status') {
         const status = await this.autoTrade.getRuntimeStatus();
         const hasKeys = Boolean(
-          this.config.get<string>('binance.apiKey')?.trim(),
+          this.config.get<string>('bybit.apiKey')?.trim(),
         );
         await ctx.reply(
           `${statusMessage(status)} · ${hasKeys ? 'ключи ✓' : 'без ключей'}`,
@@ -502,13 +504,20 @@ export class TelegramService
     }
 
     const s = snap.summary;
+    const rubRate = await this.fx.getUsdtRubRate();
+    // Учёт всегда в USDT; рубли — витрина по live-курсу (скрывается, если курс недоступен).
+    const rub = (usdt: number): string =>
+      rubRate != null
+        ? ` (≈ ${Math.round(usdt * rubRate).toLocaleString('ru-RU')} ₽)`
+        : '';
+
     const lines = [
       `🏦 Первый банк: ${fmtUsd(s.firstBankUsdt)} USDT${s.firstEntryAt ? ` (${s.firstEntryAt.toLocaleDateString('ru-RU')})` : ''}`,
       `💵 Пополнения: ${fmtUsd(s.depositsUsdt)} · 🏧 Выводы: ${fmtUsd(s.withdrawalsUsdt)}`,
-      `📥 Вложено (net): ${fmtUsd(s.netContributedUsdt)} USDT`,
+      `📥 Вложено (net): ${fmtUsd(s.netContributedUsdt)} USDT${rub(s.netContributedUsdt)}`,
       '',
       snap.equityUsdt != null
-        ? `💼 Сейчас на счёте: ${fmtUsd(snap.equityUsdt)} USDT`
+        ? `💼 Сейчас на счёте: ${fmtUsd(snap.equityUsdt)} USDT${rub(snap.equityUsdt)}`
         : '💼 Сейчас на счёте: эквити недоступно',
     ];
 
@@ -520,6 +529,9 @@ export class TelegramService
     lines.push(
       `📊 По сделкам: ${fmtSigned(snap.realizedPnlUsdt)} USDT закрыто · ${fmtSigned(snap.unrealizedPnlUsdt)} USDT в позиции`,
     );
+    if (rubRate != null) {
+      lines.push(`💱 Курс: 1 USDT ≈ ${rubRate.toLocaleString('ru-RU')} ₽`);
+    }
     return lines.join('\n');
   }
 

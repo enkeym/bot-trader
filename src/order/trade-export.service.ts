@@ -56,10 +56,10 @@ export class TradeExportService {
     maxRows: number = DEFAULT_MAX_ROWS,
   ): Promise<TradeExportBundle> {
     const spotSymbol =
-      this.config.get<string>('binance.spotSymbol') ?? 'SOLUSDT';
+      this.config.get<string>('bybit.spotSymbol') ?? 'SOLUSDT';
     const spotBaseUrl =
-      this.config.get<string>('binance.spotBaseUrl') ??
-      'https://api.binance.com';
+      this.config.get<string>('bybit.spotBaseUrl') ??
+      'https://api.bybit.com';
 
     const rows = await this.drizzle.db
       .select()
