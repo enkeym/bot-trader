@@ -26,6 +26,7 @@ import { computeSymbolCooldownUntil } from '../strategy/symbol-cooldown.util';
 import { RiskService } from '../risk/risk.service';
 import { nextRiskPercent } from '../risk/risk-sizing.util';
 import { GigaChatService } from '../ai/gigachat.service';
+import { CapitalService } from '../capital/capital.service';
 import { parseSpotExchangeFill } from './balance-telegram.format';
 import { OrderIntentService } from './order-intent.service';
 import {
@@ -116,6 +117,7 @@ export class SimulationService {
     private readonly regime: RegimeService,
     private readonly ai: GigaChatService,
     private readonly scanner: SymbolScannerService,
+    private readonly capital: CapitalService,
   ) {}
 
   /**
@@ -1395,9 +1397,15 @@ export class SimulationService {
       tracked > 0 && avgE > 0 && Number.isFinite(mark)
         ? tracked * (mark - avgE)
         : 0;
-    const totalPnl = agg.profitFromSellsUsdt + unrealRt;
+    // Банк — точка отсчёта статистики: прибыль = эквити − вложенный капитал,
+    // иначе пополнение счёта выглядит как заработок.
+    const capital = await this.capital.getSnapshot();
     const equityBaseline =
-      this.config.get<number | null>('stats.equityBaselineQuote') ?? null;
+      capital.summary.netContributedUsdt > 0
+        ? capital.summary.netContributedUsdt
+        : (this.config.get<number | null>('stats.equityBaselineQuote') ?? null);
+    const tradePnl = agg.profitFromSellsUsdt + unrealRt;
+    const totalPnl = capital.pnlUsdt ?? tradePnl;
 
     const now = new Date();
     const dayAgo = new Date(now.getTime() - 24 * 60 * 60 * 1000);
@@ -1424,7 +1432,9 @@ export class SimulationService {
         (bRow ? parseFloat(bRow.free) : 0) +
         (bRow ? parseFloat(bRow.locked) : 0);
       const baseVal = Number.isFinite(mark) ? bTot * mark : 0;
-      const equity = qTot + baseVal;
+      // Эквити по ВСЕМУ счёту, а не только по активной паре: остатки других монет
+      // тоже часть банка.
+      const equity = capital.equityUsdt ?? qTot + baseVal;
       out.push(
         `💲 ${quoteAsset}: ${fmtMoney(qTot)} · ${baseAsset}: ${fmtQty(bTot)} (~${fmtMoney(baseVal)}$)`,
       );
@@ -1432,6 +1442,11 @@ export class SimulationService {
     }
 
     out.push('');
+    if (capital.summary.netContributedUsdt > 0) {
+      out.push(
+        `🏦 Банк (вложено): ${fmtMoney(capital.summary.netContributedUsdt)}$`,
+      );
+    }
     out.push(`💰 Всего: ${fmtPnl(totalPnl, equityBaseline)}`);
     out.push(
       `📅 День: ${fmtPnl(profitDay, equityBaseline)} · Неделя: ${fmtPnl(profitWeek, equityBaseline)} · 30д: ${fmtPnl(profitMonth, equityBaseline)}`,

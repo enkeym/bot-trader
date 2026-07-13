@@ -5,7 +5,7 @@ import {
   OnModuleDestroy,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { Bot, Context, InputFile, Keyboard } from 'grammy';
+import { Bot, Context, InlineKeyboard, InputFile, Keyboard } from 'grammy';
 import {
   AutoTradeService,
   statusMessage,
@@ -14,6 +14,11 @@ import { MarketStatsService } from '../market/market-stats.service';
 import { randomUUID } from 'crypto';
 import { DrizzleService } from '../drizzle/drizzle.service';
 import { telegramUser } from '../drizzle/schema';
+import { CapitalService } from '../capital/capital.service';
+import {
+  CapitalEntryKind,
+  parseBankAmount,
+} from '../capital/capital-ledger.util';
 import { RedisService } from '../redis/redis.service';
 import { SimulationService } from '../order/simulation.service';
 import { TradeExportService } from '../order/trade-export.service';
@@ -30,6 +35,15 @@ import {
 
 const MAX_MSG = 4000;
 
+/** Незавершённый диалог ввода банка: сумма получена, ждём подтверждения типа операции. */
+interface BankPrompt {
+  chatId: string;
+  declaredUsdt?: number;
+  amountUsdt?: number;
+  kind?: CapitalEntryKind;
+  exchangeEquityUsdt?: number | null;
+}
+
 @Injectable()
 export class TelegramService
   implements OnApplicationBootstrap, OnModuleDestroy
@@ -37,6 +51,11 @@ export class TelegramService
   private readonly logger = new Logger(TelegramService.name);
   private bot?: Bot;
   private readonly claimedUpdateIdsLocal = new Set<number>();
+  /** Fallback для диалога ввода банка, когда Redis недоступен. */
+  private readonly bankPromptsLocal = new Map<
+    number,
+    { value: BankPrompt; expiresAt: number }
+  >();
 
   constructor(
     private readonly config: ConfigService,
@@ -46,6 +65,7 @@ export class TelegramService
     private readonly redis: RedisService,
     private readonly marketStats: MarketStatsService,
     private readonly tradeExport: TradeExportService,
+    private readonly capital: CapitalService,
   ) {}
 
   onApplicationBootstrap() {
@@ -169,13 +189,10 @@ export class TelegramService
       });
     });
 
+    // Запуск только через ввод банка: без актуальной точки отсчёта статистика врёт.
     this.bot.hears(BTN_AUTO_ON, async (ctx) => {
       if (!this.isTelegramAdmin(ctx)) return;
-      const chatId = String(ctx.chat?.id ?? ctx.from?.id ?? '');
-      await this.autoTrade.setEnabled(true, chatId);
-      await ctx.reply('▶️ Работает', {
-        reply_markup: await this.mainKeyboardForUser(ctx),
-      });
+      await this.startBankPrompt(ctx);
     });
 
     this.bot.hears(BTN_AUTO_OFF, async (ctx) => {
@@ -211,11 +228,7 @@ export class TelegramService
         return;
       }
       if (arg === 'on') {
-        const chatId = String(ctx.chat?.id ?? ctx.from?.id ?? '');
-        await this.autoTrade.setEnabled(true, chatId);
-        await ctx.reply('▶️ Работает', {
-          reply_markup: await this.mainKeyboardForUser(ctx),
-        });
+        await this.startBankPrompt(ctx);
         return;
       }
       if (arg === 'off') {
@@ -228,11 +241,47 @@ export class TelegramService
       await ctx.reply('/autotrade on | off | status');
     });
 
+    this.bot.command('bank', async (ctx) => {
+      if (!this.isTelegramAdmin(ctx)) return;
+      await ctx.reply(await this.buildBankReport(), {
+        reply_markup: await this.mainKeyboardForUser(ctx),
+      });
+    });
+
+    this.bot.command('cancel', async (ctx) => {
+      if (!this.isTelegramAdmin(ctx)) return;
+      const uid = ctx.from?.id;
+      if (uid == null) return;
+      await this.clearBankPrompt(uid);
+      await ctx.reply('Ввод банка отменён — автоторговля не включена.', {
+        reply_markup: await this.mainKeyboardForUser(ctx),
+      });
+    });
+
+    this.bot.on('callback_query:data', async (ctx) => {
+      if (!this.isTelegramAdmin(ctx)) {
+        await ctx.answerCallbackQuery();
+        return;
+      }
+      await this.handleBankCallback(ctx);
+    });
+
+    // Последним: любой текст админа при активном диалоге — это сумма банка.
+    this.bot.on('message:text', async (ctx) => {
+      if (!this.isTelegramAdmin(ctx)) return;
+      const uid = ctx.from?.id;
+      if (uid == null) return;
+      const pending = await this.readBankPrompt(uid);
+      if (!pending) return;
+      await this.handleBankAmount(ctx, pending, ctx.message.text);
+    });
+
     void this.bot.api
       .setMyCommands([
         { command: 'start', description: 'Меню' },
         { command: 'stats', description: 'Статистика' },
         { command: 'history', description: 'История' },
+        { command: 'bank', description: 'Банк и вложенный капитал' },
         { command: 'market', description: 'Свечи 24h/7d/30d' },
         { command: 'autotrade', description: 'Автоторговля' },
       ])
@@ -277,6 +326,261 @@ export class TelegramService
       for (const text of row) kb.text(text);
     });
     return kb.resized().persistent();
+  }
+
+  /** Спросить банк. Автоторговля включится только после записи в журнал капитала. */
+  private async startBankPrompt(ctx: Context) {
+    const uid = ctx.from?.id;
+    if (uid == null) return;
+    const chatId = String(ctx.chat?.id ?? uid);
+
+    const snap = await this.capital.getSnapshot();
+    await this.writeBankPrompt(uid, { chatId });
+
+    const lines = [
+      '💼 Укажите текущий банк в USDT — с него считается статистика.',
+      snap.equityUsdt != null
+        ? `На бирже сейчас: ${fmtUsd(snap.equityUsdt)} USDT`
+        : 'Эквити с биржи недоступно (нет ключей или API молчит).',
+    ];
+    if (snap.summary.entryCount > 0) {
+      lines.push(
+        `Вложено ранее: ${fmtUsd(snap.summary.netContributedUsdt)} USDT · ожидаемый банк: ${fmtUsd(snap.expectedUsdt)} USDT`,
+      );
+    } else {
+      lines.push('Это первая запись — она станет точкой отсчёта прибыли.');
+    }
+    lines.push('', 'Пришлите число сообщением. Отмена — /cancel');
+
+    await ctx.reply(lines.join('\n'));
+  }
+
+  /** Сумма получена: сверяем с ожидаемой и решаем, деньги это или результат торговли. */
+  private async handleBankAmount(
+    ctx: Context,
+    pending: BankPrompt,
+    text: string,
+  ) {
+    const uid = ctx.from?.id;
+    if (uid == null) return;
+
+    const declared = parseBankAmount(text);
+    if (declared == null) {
+      await ctx.reply(
+        'Не понял сумму. Пришлите положительное число, например 250 или 1 250,50. Отмена — /cancel',
+      );
+      return;
+    }
+
+    const preview = await this.capital.previewDeclaration(declared);
+    const { classification, equityUsdt, expectedUsdt } = preview;
+
+    // Первая запись и сверка не двигают капитал — подтверждать нечего.
+    if (classification.kind === 'initial' || classification.kind === 'sync') {
+      await this.commitBank(ctx, {
+        kind: classification.kind,
+        amountUsdt: classification.amountUsdt,
+        declaredUsdt: declared,
+        exchangeEquityUsdt: equityUsdt,
+        chatId: pending.chatId,
+      });
+      return;
+    }
+
+    await this.writeBankPrompt(uid, {
+      chatId: pending.chatId,
+      declaredUsdt: declared,
+      amountUsdt: classification.amountUsdt,
+      kind: classification.kind,
+      exchangeEquityUsdt: equityUsdt,
+    });
+
+    const isDeposit = classification.kind === 'deposit';
+    const lines = [
+      `Введено: ${fmtUsd(declared)} USDT`,
+      `Ожидалось: ${fmtUsd(expectedUsdt)} USDT (вложено ${fmtUsd(preview.summary.netContributedUsdt)} + результат торговли)`,
+      equityUsdt != null ? `На бирже: ${fmtUsd(equityUsdt)} USDT` : '',
+      '',
+      isDeposit
+        ? `Разница +${fmtUsd(classification.amountUsdt)} USDT. Это пополнение счёта?`
+        : `Разница −${fmtUsd(classification.amountUsdt)} USDT. Это вывод средств?`,
+      isDeposit
+        ? 'Пополнение не станет прибылью — оно увеличит вложенный капитал.'
+        : 'Вывод не станет убытком — он уменьшит вложенный капитал.',
+    ].filter(Boolean);
+
+    const kb = new InlineKeyboard()
+      .text(isDeposit ? '💵 Да, пополнение' : '🏧 Да, вывод', 'bank:confirm')
+      .row()
+      .text('📈 Нет, это результат торговли', 'bank:sync')
+      .row()
+      .text('✖️ Отмена', 'bank:cancel');
+
+    await ctx.reply(lines.join('\n'), { reply_markup: kb });
+  }
+
+  private async handleBankCallback(ctx: Context) {
+    const data = ctx.callbackQuery?.data;
+    const uid = ctx.from?.id;
+    if (data == null || !data.startsWith('bank:') || uid == null) {
+      await ctx.answerCallbackQuery();
+      return;
+    }
+
+    const pending = await this.readBankPrompt(uid);
+    if (!pending || pending.declaredUsdt == null) {
+      await ctx.answerCallbackQuery('Диалог устарел — начните заново');
+      return;
+    }
+    await ctx.answerCallbackQuery();
+
+    if (data === 'bank:cancel') {
+      await this.clearBankPrompt(uid);
+      await ctx.reply('Ввод банка отменён — автоторговля не включена.', {
+        reply_markup: await this.mainKeyboardForUser(ctx),
+      });
+      return;
+    }
+
+    const kind: CapitalEntryKind =
+      data === 'bank:sync' ? 'sync' : (pending.kind ?? 'sync');
+    await this.commitBank(ctx, {
+      kind,
+      amountUsdt: kind === 'sync' ? 0 : (pending.amountUsdt ?? 0),
+      declaredUsdt: pending.declaredUsdt,
+      exchangeEquityUsdt: pending.exchangeEquityUsdt ?? null,
+      chatId: pending.chatId,
+    });
+  }
+
+  /** Запись в журнал + запуск автоторговли: одно без другого не имеет смысла. */
+  private async commitBank(
+    ctx: Context,
+    p: {
+      kind: CapitalEntryKind;
+      amountUsdt: number;
+      declaredUsdt: number;
+      exchangeEquityUsdt: number | null;
+      chatId: string;
+    },
+  ) {
+    const uid = ctx.from?.id;
+    const summary = await this.capital.recordEntry({
+      kind: p.kind,
+      amountUsdt: p.amountUsdt,
+      declaredUsdt: p.declaredUsdt,
+      exchangeEquityUsdt: p.exchangeEquityUsdt,
+      telegramId: uid != null ? String(uid) : undefined,
+    });
+    if (uid != null) await this.clearBankPrompt(uid);
+
+    await this.autoTrade.setEnabled(true, p.chatId);
+
+    const head: Record<CapitalEntryKind, string> = {
+      initial: `✅ Стартовый банк: ${fmtUsd(p.declaredUsdt)} USDT`,
+      deposit: `✅ Пополнение +${fmtUsd(p.amountUsdt)} USDT учтено`,
+      withdrawal: `✅ Вывод −${fmtUsd(p.amountUsdt)} USDT учтён`,
+      sync: `✅ Банк сверен: ${fmtUsd(p.declaredUsdt)} USDT`,
+    };
+
+    await ctx.reply(
+      [
+        head[p.kind],
+        `Вложенный капитал: ${fmtUsd(summary.netContributedUsdt)} USDT`,
+        '',
+        '▶️ Работает',
+      ].join('\n'),
+      { reply_markup: await this.mainKeyboardForUser(ctx) },
+    );
+  }
+
+  /** Отчёт /bank: сколько вложено, сколько на счёте, сколько заработано. */
+  private async buildBankReport(): Promise<string> {
+    const snap = await this.capital.getSnapshot();
+    if (snap.summary.entryCount === 0) {
+      return 'Банк не задан. Нажмите «▶️ Включить автоторговлю» и укажите сумму — с неё начнётся статистика.';
+    }
+
+    const s = snap.summary;
+    const lines = [
+      `🏦 Первый банк: ${fmtUsd(s.firstBankUsdt)} USDT${s.firstEntryAt ? ` (${s.firstEntryAt.toLocaleDateString('ru-RU')})` : ''}`,
+      `💵 Пополнения: ${fmtUsd(s.depositsUsdt)} · 🏧 Выводы: ${fmtUsd(s.withdrawalsUsdt)}`,
+      `📥 Вложено (net): ${fmtUsd(s.netContributedUsdt)} USDT`,
+      '',
+      snap.equityUsdt != null
+        ? `💼 Сейчас на счёте: ${fmtUsd(snap.equityUsdt)} USDT`
+        : '💼 Сейчас на счёте: эквити недоступно',
+    ];
+
+    if (snap.pnlUsdt != null) {
+      const pct =
+        snap.pnlPercent != null ? ` (${fmtSigned(snap.pnlPercent)}%)` : '';
+      lines.push(`💰 Прибыль от банка: ${fmtSigned(snap.pnlUsdt)} USDT${pct}`);
+    }
+    lines.push(
+      `📊 По сделкам: ${fmtSigned(snap.realizedPnlUsdt)} USDT закрыто · ${fmtSigned(snap.unrealizedPnlUsdt)} USDT в позиции`,
+    );
+    return lines.join('\n');
+  }
+
+  private bankPromptKey(uid: number): string {
+    return `telegram:bank_prompt:${uid}`;
+  }
+
+  private get bankPromptTtlMs(): number {
+    return this.config.get<number>('capital.promptTtlMs') ?? 600_000;
+  }
+
+  private async writeBankPrompt(uid: number, value: BankPrompt) {
+    const client = this.redis.getClient();
+    if (client) {
+      try {
+        await client.set(
+          this.bankPromptKey(uid),
+          JSON.stringify(value),
+          'PX',
+          this.bankPromptTtlMs,
+        );
+        return;
+      } catch {
+        /* fall through to local cache */
+      }
+    }
+    this.bankPromptsLocal.set(uid, {
+      value,
+      expiresAt: Date.now() + this.bankPromptTtlMs,
+    });
+  }
+
+  private async readBankPrompt(uid: number): Promise<BankPrompt | null> {
+    const client = this.redis.getClient();
+    if (client) {
+      try {
+        const raw = await client.get(this.bankPromptKey(uid));
+        return raw ? (JSON.parse(raw) as BankPrompt) : null;
+      } catch {
+        /* fall through to local cache */
+      }
+    }
+    const local = this.bankPromptsLocal.get(uid);
+    if (!local) return null;
+    if (local.expiresAt <= Date.now()) {
+      this.bankPromptsLocal.delete(uid);
+      return null;
+    }
+    return local.value;
+  }
+
+  private async clearBankPrompt(uid: number) {
+    const client = this.redis.getClient();
+    if (client) {
+      try {
+        await client.del(this.bankPromptKey(uid));
+      } catch {
+        /* fall through to local cache */
+      }
+    }
+    this.bankPromptsLocal.delete(uid);
   }
 
   async onModuleDestroy() {
@@ -331,4 +635,15 @@ export class TelegramService
 
 function clip(s: string): string {
   return s.length > MAX_MSG ? s.slice(0, MAX_MSG) + '…' : s;
+}
+
+function fmtUsd(n: number): string {
+  return n.toLocaleString('ru-RU', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+}
+
+function fmtSigned(n: number): string {
+  return `${n >= 0 ? '+' : '−'}${fmtUsd(Math.abs(n))}`;
 }

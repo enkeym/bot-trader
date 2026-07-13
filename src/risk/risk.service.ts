@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { and, count, desc, eq, gte, lt, like } from 'drizzle-orm';
+import { and, count, desc, gte, lt, like } from 'drizzle-orm';
 import {
   isWithinTradingScheduleMsk,
   isWithinTradingScheduleUtc,
@@ -10,8 +10,9 @@ import {
   TradingWindowUtc,
 } from '../config/trading-schedule.util';
 import { BinanceSpotService } from '../binance/binance-spot.service';
+import { CapitalService } from '../capital/capital.service';
 import { DrizzleService } from '../drizzle/drizzle.service';
-import { botState, BotStateRow, orderIntent } from '../drizzle/schema';
+import { BotStateRow, orderIntent } from '../drizzle/schema';
 import { clampRiskPercent, RiskLadder } from './risk-sizing.util';
 
 export type AutotradeCircuitReason = 'equity_drawdown_vs_baseline';
@@ -40,6 +41,7 @@ export class RiskService {
     private readonly config: ConfigService,
     private readonly drizzle: DrizzleService,
     private readonly binanceSpot: BinanceSpotService,
+    private readonly capital: CapitalService,
   ) {}
 
   get maxNotionalUsdt(): number {
@@ -267,43 +269,18 @@ export class RiskService {
   private async checkEquityDrawdownVsBaseline(): Promise<
     { ok: true } | AutotradeCircuitBlocked
   > {
-    const baseline =
-      this.config.get<number | null>('stats.equityBaselineQuote') ?? null;
+    const baseline = await this.capital.getBaselineUsdt();
     const maxDd =
       this.config.get<number>('autoTrade.maxEquityDrawdownPercent') ?? 0;
     if (baseline == null || baseline <= 0 || !(maxDd > 0)) {
       return { ok: true };
     }
 
-    const stateRow = await this.drizzle.db
-      .select({ activeSymbol: botState.activeSymbol })
-      .from(botState)
-      .where(eq(botState.id, 'default'))
-      .limit(1)
-      .then((r) => r[0] ?? null);
-    const symbol =
-      stateRow?.activeSymbol ??
-      this.config.get<string>('binance.spotSymbol') ??
-      'SOLUSDT';
-    const tick = await this.binanceSpot.getTickerPrice(symbol);
-    if (!tick.ok) return { ok: true };
+    const equity = await this.binanceSpot.getSpotEquityUsdt();
+    if (!equity.ok) return { ok: true };
 
-    const pairFil = await this.binanceSpot.getLotSizeFilter(symbol);
-    if (!pairFil.ok) return { ok: true };
-
-    const bal = await this.binanceSpot.getAccountBalances();
-    if (!bal.ok) return { ok: true };
-
-    const { quoteAsset, baseAsset } = pairFil;
-    const qRow = bal.balances.find((b) => b.asset === quoteAsset);
-    const bRow = bal.balances.find((b) => b.asset === baseAsset);
-    const quoteTot =
-      parseFloat(qRow?.free ?? '0') + parseFloat(qRow?.locked ?? '0');
-    const baseTot =
-      parseFloat(bRow?.free ?? '0') + parseFloat(bRow?.locked ?? '0');
-    const equity = quoteTot + baseTot * tick.price;
     const floor = baseline * (1 - maxDd / 100);
-    if (equity < floor) {
+    if (equity.equityUsdt < floor) {
       return { ok: false, reason: 'equity_drawdown_vs_baseline' };
     }
     return { ok: true };

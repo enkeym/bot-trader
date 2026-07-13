@@ -273,6 +273,80 @@ export class BinanceSpotService {
     }
   }
 
+  /** Все цены Spot одним запросом (GET /api/v3/ticker/price без symbol). */
+  async getAllTickerPrices(): Promise<
+    { ok: true; prices: Map<string, number> } | { ok: false; error: string }
+  > {
+    const base = this.getBaseUrl().replace(/\/$/, '');
+    try {
+      const res = await axios.get(`${base}/api/v3/ticker/price`, {
+        timeout: 20_000,
+        validateStatus: () => true,
+      });
+      if (res.status < 200 || res.status >= 300) {
+        const err = res.data as { msg?: string };
+        return { ok: false, error: err?.msg ?? `HTTP ${res.status}` };
+      }
+      const rows = res.data as Array<{ symbol?: string; price?: string }>;
+      if (!Array.isArray(rows)) {
+        return { ok: false, error: 'Неожиданный ответ ticker/price' };
+      }
+      const prices = new Map<string, number>();
+      for (const r of rows) {
+        const n = r.price != null ? parseFloat(r.price) : NaN;
+        if (r.symbol && Number.isFinite(n) && n > 0) prices.set(r.symbol, n);
+      }
+      return { ok: true, prices };
+    } catch (e) {
+      const err = e as AxiosError<{ msg?: string }>;
+      return {
+        ok: false,
+        error: err.response?.data?.msg ?? err.message ?? 'Unknown error',
+      };
+    }
+  }
+
+  /**
+   * Эквити всего Spot-счёта в USDT — база для статистики банка. Считаем по ВСЕМ
+   * активам (не только по активной паре): иначе монета, купленная вне бота или
+   * оставшаяся от прошлой пары, выпадет из банка и исказит PnL.
+   * Активы без пары к USDT/BTC (пыль, делистинг) пропускаем.
+   */
+  async getSpotEquityUsdt(): Promise<
+    { ok: true; equityUsdt: number } | { ok: false; error: string }
+  > {
+    const bal = await this.getAccountBalances();
+    if (!bal.ok) return { ok: false, error: bal.error };
+
+    const tickers = await this.getAllTickerPrices();
+    if (!tickers.ok) return { ok: false, error: tickers.error };
+
+    const { prices } = tickers;
+    const btcUsdt = prices.get('BTCUSDT') ?? NaN;
+    let equity = 0;
+
+    for (const b of bal.balances) {
+      const total = parseFloat(b.free) + parseFloat(b.locked);
+      if (!Number.isFinite(total) || total <= 0) continue;
+
+      if (b.asset === 'USDT') {
+        equity += total;
+        continue;
+      }
+      const direct = prices.get(`${b.asset}USDT`);
+      if (direct != null) {
+        equity += total * direct;
+        continue;
+      }
+      const viaBtc = prices.get(`${b.asset}BTC`);
+      if (viaBtc != null && Number.isFinite(btcUsdt)) {
+        equity += total * viaBtc * btcUsdt;
+      }
+    }
+
+    return { ok: true, equityUsdt: Number(equity.toFixed(8)) };
+  }
+
   /** Публичный тикер (без ключей). Та же база, что и Spot (testnet или prod). */
   async getTickerPrice(
     symbol: string,

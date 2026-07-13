@@ -103,7 +103,37 @@ export const botState = pgTable('BotState', {
   updatedAt: timestamp('updatedAt', { precision: 3 }).notNull(),
 });
 
+/**
+ * Журнал капитала: единственный источник правды по «банку». Прибыль считается как
+ * `эквити − чистый вложенный капитал`, поэтому пополнение (deposit) не создаёт
+ * фиктивной прибыли, а вывод (withdrawal) — фиктивного убытка.
+ */
+export const capitalLedger = pgTable('CapitalLedger', {
+  id: text('id').primaryKey(),
+  /** initial — первая запись банка; deposit/withdrawal — движение денег; sync — только сверка. */
+  kind: text('kind').notNull(),
+  /** Сумма операции (USDT): initial и deposit — вложено, withdrawal — изъято, sync — 0. */
+  amountUsdt: numeric('amountUsdt', { precision: 18, scale: 8 })
+    .notNull()
+    .default('0'),
+  /** Банк, который ввёл пользователь при запуске. */
+  declaredEquityUsdt: numeric('declaredEquityUsdt', {
+    precision: 18,
+    scale: 8,
+  }).notNull(),
+  /** Эквити по данным биржи на момент записи. null — нет ключей / биржа недоступна. */
+  exchangeEquityUsdt: numeric('exchangeEquityUsdt', {
+    precision: 18,
+    scale: 8,
+  }),
+  /** Telegram-id админа, сделавшего запись. */
+  telegramId: text('telegramId'),
+  note: text('note'),
+  createdAt: timestamp('createdAt', { precision: 3 }).notNull().defaultNow(),
+});
+
 export type OrderIntentRow = typeof orderIntent.$inferSelect;
 export type AuditLogRow = typeof auditLog.$inferSelect;
 export type TelegramUserRow = typeof telegramUser.$inferSelect;
 export type BotStateRow = typeof botState.$inferSelect;
+export type CapitalLedgerRow = typeof capitalLedger.$inferSelect;

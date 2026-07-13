@@ -7,6 +7,7 @@ import { AiModule } from './ai/ai.module';
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
 import { AuditModule } from './audit/audit.module';
+import { CapitalModule } from './capital/capital.module';
 import { OrderModule } from './order/order.module';
 import { DrizzleModule } from './drizzle/drizzle.module';
 import { RedisModule } from './redis/redis.module';
@@ -25,6 +26,7 @@ import { TelegramModule } from './telegram/telegram.module';
     DrizzleModule,
     RedisModule,
     AuditModule,
+    CapitalModule,
     RiskModule,
     StrategyModule,
     AiModule,
