@@ -106,8 +106,8 @@ export class RegimeService {
     const emaLong = this.cfgNum('strategy.emaLong', 200);
     const atrPeriod = this.cfgNum('strategy.atrPeriod', 14);
     const atrSlMult = this.cfgNum('strategy.atrSlMult', 1.0);
-    const atrTp1Mult = this.cfgNum('strategy.atrTp1Mult', 1.0);
-    const atrTp2Mult = this.cfgNum('strategy.atrTp2Mult', 2.5);
+    const atrTp1Mult = this.cfgNum('strategy.atrTp1Mult', 1.5);
+    const atrTp2Mult = this.cfgNum('strategy.atrTp2Mult', 3.5);
     const swingLookback4h = this.cfgNum('strategy.swingLookback4h', 12);
     const minAtrPct = this.cfgNum('strategy.minAtrPercent', 0.4);
     const maxKlineAgeMin = this.cfgNum('strategy.maxKlineAgeMinutes', 120);

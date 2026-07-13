@@ -12,8 +12,10 @@ import { adxLast, atrLast, ema, emaLast } from './ta.service';
 const UNIVERSE_CACHE_KEY = 'scanner:universe:v1';
 
 /**
- * Стейбл-пары исключаем явно: огромный оборот затаскивает их в топ вселенной,
- * а торговать пег 1:1 бессмысленно — фильтр «not_rising» отсеивал их лишь случайно.
+ * Стейбл- и пег-пары исключаем явно: огромный оборот затаскивает их в топ вселенной,
+ * а торговать пег 1:1 (в т.ч. к золоту) бессмысленно — фильтр «not_rising» отсеивал
+ * их лишь случайно (§2.3). Список статический — новые стейблы/пеги добавляются
+ * релизом; для пополнения без релиза см. SCANNER_EXTRA_BLACKLIST в .env.
  */
 const STABLE_PAIR_BLACKLIST = new Set([
   'USDCUSDT',
@@ -24,6 +26,9 @@ const STABLE_PAIR_BLACKLIST = new Set([
   'USDDUSDT',
   'PYUSDUSDT',
   'EURUSDT',
+  // Пег к золоту — торгуется как commodity, а не как крипто-моментум.
+  'XAUTUSDT',
+  'PAXGUSDT',
 ]);
 
 export interface CandidateRank {
@@ -40,6 +45,8 @@ export interface MomentumInput {
   slopeLookback: number;
   minAtrPercent: number;
   adxFloor: number;
+  /** Мин. число 1h-свечей для оценки (≈ возраст листинга). По умолчанию 55 (§2.3). */
+  minCandlesRequired?: number;
 }
 
 export interface MomentumRank {
@@ -66,7 +73,7 @@ function clampRound(v: number, lo: number, hi: number): number {
  */
 export function computeMomentumRank(i: MomentumInput): MomentumRank {
   const breakdown: Record<string, number> = {};
-  const need = Math.max(55, i.lookback + 2);
+  const need = Math.max(i.minCandlesRequired ?? 55, i.lookback + 2);
   if (i.candles.length < need) {
     return {
       ok: false,
@@ -193,8 +200,17 @@ export class SymbolScannerService {
       this.log.warn(`universe fetch failed: ${res.error}`);
       return [];
     }
+    // Дополнение к статическому блэклисту без релиза (§2.3): SCANNER_EXTRA_BLACKLIST
+    // в .env, через запятую (напр. новый стейбл/пег до попадания в код).
+    const extraBlacklist = (
+      this.config.get<string>('scanner.extraBlacklist') ?? ''
+    )
+      .split(',')
+      .map((s) => s.trim().toUpperCase())
+      .filter(Boolean);
     const symbols = res.tickers
       .filter((t) => !STABLE_PAIR_BLACKLIST.has(t.symbol))
+      .filter((t) => !extraBlacklist.includes(t.symbol))
       .filter((t) => t.quoteVolume >= minQuoteVol)
       .sort((a, b) => b.quoteVolume - a.quoteVolume)
       .slice(0, universeSize)
@@ -221,6 +237,7 @@ export class SymbolScannerService {
     const adxFloor = this.cfg('strategy.adxMin', 14);
     const klinesLimit = this.cfg('scanner.klinesLimit', 120);
 
+    const minCandlesRequired = this.cfg('scanner.minCandlesRequired', 55);
     const universe = (await this.getUniverseSymbols())
       .filter((s) => !exclude.has(s))
       .slice(0, maxScan);
@@ -243,6 +260,7 @@ export class SymbolScannerService {
         slopeLookback,
         minAtrPercent,
         adxFloor,
+        minCandlesRequired,
       });
       if (rank.ok && rank.score >= minScore) {
         ranked.push({

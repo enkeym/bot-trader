@@ -1,9 +1,8 @@
-import { Injectable } from '@nestjs/common';
 import type { KlineCandle } from '../market/market-stats.util';
 
 /**
  * Чистые функции технического анализа:
- * EMA, RSI, ATR, ADX, swing low/high.
+ * EMA, RSI, ATR, ADX, swing low.
  * Ни одна функция не делает сетевых вызовов и не зависит от Nest DI.
  */
 
@@ -162,44 +161,4 @@ export function swingLow(candles: KlineCandle[], lookback: number): number {
     if (candles[i].low < m) m = candles[i].low;
   }
   return Number.isFinite(m) ? m : NaN;
-}
-
-/** Максимум high за последние `lookback` свечей (исключая текущую). */
-export function swingHigh(candles: KlineCandle[], lookback: number): number {
-  if (candles.length === 0 || lookback <= 0) return NaN;
-  const start = Math.max(0, candles.length - 1 - lookback);
-  let m = -Infinity;
-  for (let i = start; i < candles.length - 1; i++) {
-    if (candles[i].high > m) m = candles[i].high;
-  }
-  return Number.isFinite(m) ? m : NaN;
-}
-
-@Injectable()
-export class TaService {
-  ema(values: number[], period: number): number[] {
-    return ema(values, period);
-  }
-  emaLast(values: number[], period: number): number {
-    return emaLast(values, period);
-  }
-  rsi(values: number[], period = 14): number[] {
-    return rsi(values, period);
-  }
-  rsiLast(values: number[], period = 14): number {
-    const arr = rsi(values, period);
-    return arr.length === 0 ? NaN : arr[arr.length - 1];
-  }
-  atrLast(candles: KlineCandle[], period = 14): number {
-    return atrLast(candles, period);
-  }
-  adxLast(candles: KlineCandle[], period = 14): number {
-    return adxLast(candles, period);
-  }
-  swingLow(candles: KlineCandle[], lookback: number): number {
-    return swingLow(candles, lookback);
-  }
-  swingHigh(candles: KlineCandle[], lookback: number): number {
-    return swingHigh(candles, lookback);
-  }
 }

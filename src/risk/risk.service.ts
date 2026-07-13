@@ -62,7 +62,7 @@ export class RiskService {
   }
 
   get dailyMaxLossUsdt(): number {
-    return this.config.get<number>('strategy.dailyMaxLossUsdt') ?? 50;
+    return this.config.get<number>('strategy.dailyMaxLossUsdt') ?? 0;
   }
 
   /** Основной дневной стоп: % от введённого банка. 0 = выкл. */
@@ -81,6 +81,18 @@ export class RiskService {
 
   get minOrderNotionalUsdt(): number {
     return this.config.get<number>('strategy.minOrderNotionalUsdt') ?? 10;
+  }
+
+  /**
+   * Минимальный банк, при котором вход вообще возможен: notional ордера
+   * ограничен и снизу (MIN_ORDER_NOTIONAL_USDT), и сверху (доля эквити), поэтому
+   * ниже этого банка каждый тик будет упираться в notional_below_min (§4.1).
+   */
+  get minWorkingBankUsdt(): number {
+    const equityPct =
+      this.config.get<number>('strategy.maxNotionalEquityPercent') ?? 25;
+    if (!(equityPct > 0)) return 0;
+    return this.minOrderNotionalUsdt / (equityPct / 100);
   }
 
   /** Границы и множители anti-martingale-лестницы риска. */
@@ -118,7 +130,20 @@ export class RiskService {
     return Number.isFinite(cap) ? cap : equityUsdt;
   }
 
-  /** Объём сделки по риску: risk% эквити делим на ширину стопа. */
+  /**
+   * Объём сделки по риску: risk% эквити делим на ширину стопа, но не выше
+   * потолка `notionalCapForEquity` (доля эквити, обычно 25%).
+   *
+   * На малом банке эта модель вырождается (§4.2): при SL≈1% и risk=1%
+   * `raw = riskUsdt / (slPercent/100)` равен эквити и всегда упирается в
+   * потолок 25% эквити. Фактический риск на сделку тогда ≈ 25% × SL% (обычно
+   * ~0.25%) вместо целевого risk%, а anti-martingale-лестница (RISK_WIN_MULT/
+   * RISK_LOSS_MULT) почти не влияет на размер — разные значения лестницы дают
+   * один и тот же капнутый объём. Бот на малых банках фактически торгует
+   * «фиксированной долей эквити», а не «фиксированным риском». Это осознанное
+   * поведение архитектуры (растущий вместе с банком потолок), а не баг —
+   * задокументировано по рекомендации аудита, не фикс.
+   */
   riskBasedNotional(params: {
     equityUsdt: number;
     slPercent: number;

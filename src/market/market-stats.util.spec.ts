@@ -5,7 +5,6 @@ import {
   maxHighInCandles,
   parseBinanceKline,
   sliceLastHours,
-  windowHighForHours,
 } from './market-stats.util';
 
 describe('market-stats.util', () => {
@@ -64,13 +63,6 @@ describe('market-stats.util', () => {
       { openTime: 2, open: 100, high: 105, low: 100, close: 101 },
     ];
     expect(maxHighInCandles(candles)).toBe(105);
-  });
-
-  it('windowHighForHours maps to h24 / h168 / h720', () => {
-    const highs = { h24: 10, h168: 20, h720: 30 };
-    expect(windowHighForHours(highs, 12)).toBe(10);
-    expect(windowHighForHours(highs, 48)).toBe(20);
-    expect(windowHighForHours(highs, 200)).toBe(30);
   });
 
   it('cautionFromStats elevated on dump + vol', () => {

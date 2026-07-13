@@ -119,6 +119,8 @@ export interface SimulationTickResult {
   } | null;
   /** Только для тестнет-тега в сообщениях. */
   isTestnet: boolean;
+  /** Тик не смог сопроводить открытую позицию (ticker/lot/balance недоступны). */
+  managementFailed?: boolean;
 }
 
 const BOT_STATE_ID = 'default';
@@ -190,11 +192,20 @@ export class SimulationService {
       return this.skipResult(executionMode, isTestnet);
     }
 
-    // Управление открытой позицией — только по её символу (без ротации).
+    // Управление открытой позицией — строго по сохранённому символу, независимо
+    // от SCANNER_ENABLED/BYBIT_SPOT_SYMBOL: смена конфигурации на лету не должна
+    // переключить бота на чужую монету, пока позиция открыта.
     if (tracked > 0) {
-      const symbol =
-        scannerEnabled && st?.activeSymbol ? st.activeSymbol : configSymbol;
-      return this.manageSymbol(symbol, st, base);
+      if (!st?.activeSymbol) {
+        return this.blockMissingActiveSymbol(tracked, base);
+      }
+      const res = await this.manageSymbol(st.activeSymbol, st, base);
+      const watchdog = await this.trackPositionWatchdog(
+        res.managementFailed === true,
+        st.activeSymbol,
+        base,
+      );
+      return watchdog ?? res;
     }
 
     // Позиции нет и входы запрещены — не тратим квоту Binance и вызовы AI.
@@ -276,7 +287,12 @@ export class SimulationService {
     },
   ): Promise<SimulationTickResult> {
     const meta = await this.fetchSymbolMeta(symbol);
-    if (!meta.ok) return this.skipResult(base.executionMode, base.isTestnet);
+    if (!meta.ok) {
+      return {
+        ...this.skipResult(base.executionMode, base.isTestnet),
+        managementFailed: true,
+      };
+    }
 
     const tracked = Number(st?.spotTrackedBtc ?? 0);
     const peakMark = computePeakMarkPrice({
@@ -421,6 +437,84 @@ export class SimulationService {
         updatedAt: new Date(),
       })
       .where(eq(botState.id, BOT_STATE_ID));
+  }
+
+  /**
+   * Открыта позиция (tracked>0), но символ не сохранён — legacy-состояние или
+   * гонка. Не гадаем (это могла быть любая монета из истории) — блокируем тик
+   * и шлём алерт вместо того, чтобы молча взять BYBIT_SPOT_SYMBOL (§2.1).
+   */
+  private async blockMissingActiveSymbol(
+    tracked: number,
+    base: { executionMode: string | undefined; isTestnet: boolean },
+  ): Promise<SimulationTickResult> {
+    await this.audit.log('error', 'active_symbol_missing', { tracked });
+    const alertKey = `active-symbol-missing-${Math.floor(Date.now() / 3_600_000)}`;
+    const { record, created } = await this.orders.createIdempotent({
+      idempotencyKey: alertKey,
+      provider: 'binance_spot',
+      side: 'SPOT_SELL_MARKET',
+      status: 'FAILED',
+      payload: {
+        error:
+          `Открыта позиция (учтено ${tracked}), но символ не сохранён (activeSymbol пуст) — ` +
+          'бот не знает, какую монету вести. Сопровождение остановлено. Сверьте позицию на Bybit вручную.',
+      } as Record<string, unknown>,
+    });
+    return {
+      ok: true,
+      executionMode: base.executionMode,
+      orderCreated: created,
+      order: created ? record : null,
+      isTestnet: base.isTestnet,
+    };
+  }
+
+  /**
+   * Сторож сопровождения: K подряд неудачных тиков (ticker/lot/balance недоступны)
+   * при открытой позиции → алерт «позиция без контроля» (§3.1). In-memory счётчик —
+   * рестарт процесса естественным образом обнуляет серию.
+   */
+  private positionWatchdogFailStreak = 0;
+
+  private async trackPositionWatchdog(
+    failed: boolean,
+    symbol: string,
+    base: { executionMode: string | undefined; isTestnet: boolean },
+  ): Promise<SimulationTickResult | null> {
+    if (!failed) {
+      this.positionWatchdogFailStreak = 0;
+      return null;
+    }
+    this.positionWatchdogFailStreak += 1;
+    const maxFailures =
+      this.config.get<number>('strategy.positionWatchdogMaxFailures') ?? 3;
+    if (this.positionWatchdogFailStreak < maxFailures) return null;
+
+    await this.audit.log('error', 'position_watchdog_triggered', {
+      symbol,
+      failStreak: this.positionWatchdogFailStreak,
+    });
+    // Дедуп раз в час — иначе алерт повторялся бы каждый тик, пока не восстановится.
+    const alertKey = `position-watchdog-${symbol}-${Math.floor(Date.now() / 3_600_000)}`;
+    const { record, created } = await this.orders.createIdempotent({
+      idempotencyKey: alertKey,
+      provider: 'binance_spot',
+      side: 'SPOT_SELL_MARKET',
+      status: 'FAILED',
+      payload: {
+        error:
+          `Позиция без контроля: ${this.positionWatchdogFailStreak} тиков подряд не удалось ` +
+          `получить цену/баланс по ${symbol}. SL/TP/трейлинг не обновляются. Проверьте API Bybit и позицию вручную.`,
+      } as Record<string, unknown>,
+    });
+    return {
+      ok: true,
+      executionMode: base.executionMode,
+      orderCreated: created,
+      order: created ? record : null,
+      isTestnet: base.isTestnet,
+    };
   }
 
   /** Позиция закрыта: снять активный символ; при убытке — забанить символ. */
@@ -671,6 +765,7 @@ export class SimulationService {
         orderCreated: false,
         order: null,
         isTestnet,
+        managementFailed: true,
       };
     }
     const row = bal.balances.find((b) => b.asset === baseAsset);
@@ -779,9 +874,7 @@ export class SimulationService {
           recordSellCooldown: false,
         });
         // Пыль ниже minNotional — позиция брошена: снять активный символ.
-        if (this.scanner.enabled()) {
-          await this.onPositionClosed(symbol, 0);
-        }
+        await this.onPositionClosed(symbol, 0);
         // Уведомить владельца: монеты остаются на балансе, но бот их больше не ведёт.
         const dustValueUsdt = tracked * markPrice;
         const { record: dustRecord, created: dustCreated } =
@@ -990,8 +1083,8 @@ export class SimulationService {
       recordSellCooldown: after.trackedBtc <= 1e-12,
     });
 
-    // Ротация: позиция полностью закрыта — снять активный символ (и забанить при убытке).
-    if (this.scanner.enabled() && after.trackedBtc <= 1e-12) {
+    // Позиция полностью закрыта — снять активный символ (и забанить при убытке, если включён сканер).
+    if (after.trackedBtc <= 1e-12) {
       await this.onPositionClosed(symbol, realizedEst);
     }
 
@@ -1112,90 +1205,6 @@ export class SimulationService {
       ? tick24.volume * tick24.lastPrice
       : undefined;
 
-    const aiDecision = await this.ai.confirmEntry({
-      symbol,
-      markPrice: regime.markPrice,
-      ema20: regime.ema20,
-      ema50: regime.ema50,
-      ema200: regime.ema200,
-      ema20_4h: regime.ema20_4h,
-      ema50_4h: regime.ema50_4h,
-      ema50Slope4h: regime.ema50Slope4h,
-      rsi14: regime.rsi14,
-      rsi14Prev: regime.rsi14Prev,
-      adx14: regime.adx14,
-      atr14: regime.atr,
-      atrPercent: regime.atrPercent,
-      slPercent: regime.slPercent,
-      tp1Percent: regime.tp1Percent,
-      tp2Percent: regime.tp2Percent,
-      score: regime.score,
-      pullbackDepthAtr: regime.pullbackDepthAtr,
-      trend4hUp: regime.trend4hUp,
-      recentCloses1h: regime.recentCloses1h,
-      recentCloses4h: regime.recentCloses4h,
-      lastVol1h: regime.lastVol1h,
-      avgVol20: regime.avgVol20,
-      volumeConfirmed: regime.volumeConfirmed,
-      quoteVolume24h,
-    });
-    const lastClosedTradeLoss = await this.risk.wasLastClosedTradeLoss();
-    const minConf = lastClosedTradeLoss
-      ? (this.config.get<number>('ai.deepseek.minConfidenceAfterLoss') ?? 75)
-      : (this.config.get<number>('ai.deepseek.minConfidence') ?? 60);
-
-    // Каждое решение попадает в журнал: по нему /stats считает, какая доля входов
-    // прошла через ИИ, а какая — мимо него (fail-open).
-    await this.audit.log('info', 'ai_decision', {
-      consulted: aiDecision.consulted,
-      action: aiDecision.action,
-      confidence: aiDecision.confidence,
-      reason: aiDecision.reason,
-      news: aiDecision.news,
-      sources: aiDecision.sources,
-      minConfidence: minConf,
-      strictAfterLoss: lastClosedTradeLoss,
-      symbol,
-    });
-
-    // fail-closed: без живого ответа модели вход запрещён вовсе.
-    if (!aiDecision.consulted && this.ai.isRequired()) {
-      await this.audit.log('warn', 'tick_skip_ai', {
-        reason: 'ai_unavailable_and_required',
-        detail: aiDecision.reason,
-        symbol,
-      });
-      return {
-        ok: true,
-        executionMode,
-        orderCreated: false,
-        order: null,
-        isTestnet,
-      };
-    }
-
-    if (
-      aiDecision.consulted &&
-      (aiDecision.action === 'SKIP' || (aiDecision.confidence ?? 0) < minConf)
-    ) {
-      await this.audit.log('info', 'tick_skip_ai', {
-        action: aiDecision.action,
-        confidence: aiDecision.confidence,
-        reason: aiDecision.reason,
-        news: aiDecision.news,
-        minConfidence: minConf,
-        strictAfterLoss: lastClosedTradeLoss,
-        symbol,
-      });
-      return {
-        ok: true,
-        executionMode,
-        orderCreated: false,
-        order: null,
-        isTestnet,
-      };
-    }
-
     const bal = await this.binanceSpot.getAccountBalances();
     if (!bal.ok) {
       await this.audit.log('warn', 'tick_skip', {
@@ -1251,24 +1260,34 @@ export class SimulationService {
     // в quote (LIQUIDITY_VOL1H_CAP_PCT, раньше был захардкоженный 5%).
     const liquidityCapPct =
       this.config.get<number>('strategy.liquidityVol1hCapPct') ?? 5;
-    if (quoteVolume24h != null && liquidityCapPct > 0) {
-      const quoteVol1hAvg = quoteVolume24h / 24;
-      const liquidityCap = (quoteVol1hAvg * liquidityCapPct) / 100;
-      if (liquidityCap > 0 && quoteOrderQty > liquidityCap) {
-        await this.audit.log('info', 'tick_skip', {
-          reason: 'low_liquidity',
-          quoteOrderQty,
-          liquidityCap,
-          liquidityCapPct,
+    if (liquidityCapPct > 0) {
+      if (quoteVolume24h == null) {
+        // Оборот 24ч недоступен (getTicker24hr упал) — лимит ликвидности не
+        // проверить. Раньше это молчаливо пропускалось; теперь виден явный
+        // warn, а вход всё равно разрешён — это не критичная блокировка (§3.2).
+        await this.audit.log('warn', 'liquidity_check_skipped', {
+          reason: 'quote_volume_24h_unavailable',
           symbol,
         });
-        return {
-          ok: true,
-          executionMode,
-          orderCreated: false,
-          order: null,
-          isTestnet,
-        };
+      } else {
+        const quoteVol1hAvg = quoteVolume24h / 24;
+        const liquidityCap = (quoteVol1hAvg * liquidityCapPct) / 100;
+        if (liquidityCap > 0 && quoteOrderQty > liquidityCap) {
+          await this.audit.log('info', 'tick_skip', {
+            reason: 'low_liquidity',
+            quoteOrderQty,
+            liquidityCap,
+            liquidityCapPct,
+            symbol,
+          });
+          return {
+            ok: true,
+            executionMode,
+            orderCreated: false,
+            order: null,
+            isTestnet,
+          };
+        }
       }
     }
 
@@ -1310,10 +1329,119 @@ export class SimulationService {
       };
     }
 
+    // ИИ — последний и самый дорогой фильтр: баланс, сайзинг, ликвидность и
+    // minNotional уже проверены выше, платный запрос не сгорает впустую (§1.1).
+    const btcTick =
+      symbol === 'BTCUSDT'
+        ? tick24
+        : await this.binanceSpot.getTicker24hr('BTCUSDT');
+    const btcChange24hPct = btcTick.ok ? btcTick.priceChangePercent : undefined;
+
+    const aiDecision = await this.ai.confirmEntry({
+      symbol,
+      baseAsset,
+      markPrice: regime.markPrice,
+      ema20: regime.ema20,
+      ema50: regime.ema50,
+      ema200: regime.ema200,
+      ema20_4h: regime.ema20_4h,
+      ema50_4h: regime.ema50_4h,
+      ema50Slope4h: regime.ema50Slope4h,
+      rsi14: regime.rsi14,
+      rsi14Prev: regime.rsi14Prev,
+      adx14: regime.adx14,
+      atr14: regime.atr,
+      atrPercent: regime.atrPercent,
+      slPercent: regime.slPercent,
+      tp1Percent: regime.tp1Percent,
+      tp2Percent: regime.tp2Percent,
+      score: regime.score,
+      pullbackDepthAtr: regime.pullbackDepthAtr,
+      trend4hUp: regime.trend4hUp,
+      recentCloses1h: regime.recentCloses1h,
+      recentCloses4h: regime.recentCloses4h,
+      lastVol1h: regime.lastVol1h,
+      avgVol20: regime.avgVol20,
+      volumeConfirmed: regime.volumeConfirmed,
+      quoteVolume24h,
+      btcChange24hPct,
+      lastCandleOpenTime: regime.lastCandleOpenTime,
+    });
+    const lastClosedTradeLoss = await this.risk.wasLastClosedTradeLoss();
+    const minConf = lastClosedTradeLoss
+      ? (this.config.get<number>('ai.deepseek.minConfidenceAfterLoss') ?? 75)
+      : (this.config.get<number>('ai.deepseek.minConfidence') ?? 60);
+
+    // Каждое решение попадает в журнал: по нему /stats считает, какая доля входов
+    // прошла через ИИ, а какая — мимо него (fail-open).
+    await this.audit.log('info', 'ai_decision', {
+      consulted: aiDecision.consulted,
+      action: aiDecision.action,
+      confidence: aiDecision.confidence,
+      reason: aiDecision.reason,
+      flags: aiDecision.flags,
+      news: aiDecision.news,
+      sources: aiDecision.sources,
+      minConfidence: minConf,
+      strictAfterLoss: lastClosedTradeLoss,
+      symbol,
+    });
+
+    // fail-closed: без живого ответа модели вход запрещён вовсе.
+    if (!aiDecision.consulted && this.ai.isRequired()) {
+      await this.audit.log('warn', 'tick_skip_ai', {
+        reason: 'ai_unavailable_and_required',
+        detail: aiDecision.reason,
+        symbol,
+      });
+      return {
+        ok: true,
+        executionMode,
+        orderCreated: false,
+        order: null,
+        isTestnet,
+      };
+    }
+
+    if (
+      aiDecision.consulted &&
+      (aiDecision.action === 'SKIP' || (aiDecision.confidence ?? 0) < minConf)
+    ) {
+      await this.audit.log('info', 'tick_skip_ai', {
+        action: aiDecision.action,
+        confidence: aiDecision.confidence,
+        reason: aiDecision.reason,
+        news: aiDecision.news,
+        minConfidence: minConf,
+        strictAfterLoss: lastClosedTradeLoss,
+        symbol,
+      });
+      return {
+        ok: true,
+        executionMode,
+        orderCreated: false,
+        order: null,
+        isTestnet,
+      };
+    }
+
     // Slippage guard (до ордера): цена ушла от расчётной больше лимита —
-    // сетап уже не тот, что оценивали стратегия и ИИ.
-    const maxSlippagePct =
+    // сетап уже не тот, что оценивали стратегия и ИИ. Лимит масштабируется от
+    // ATR% монеты (§5.3): фикс. процент был слишком свободен для BTC и слишком
+    // туг для волатильных альтов. MAX_BUY_SLIPPAGE_PCT остаётся fallback'ом,
+    // если ATR почему-то недоступен.
+    const slippageAtrMult =
+      this.config.get<number>('strategy.maxBuySlippageAtrMult') ?? 0.3;
+    const fixedSlippagePct =
       this.config.get<number>('strategy.maxBuySlippagePercent') ?? 0.5;
+    const atrBasedSlippagePct =
+      slippageAtrMult > 0 &&
+      Number.isFinite(regime.atrPercent) &&
+      regime.atrPercent > 0
+        ? regime.atrPercent * slippageAtrMult
+        : 0;
+    const maxSlippagePct =
+      atrBasedSlippagePct > 0 ? atrBasedSlippagePct : fixedSlippagePct;
     if (maxSlippagePct > 0 && regime.markPrice > 0) {
       const tickNow = await this.binanceSpot.getTickerPrice(symbol);
       if (tickNow.ok) {
@@ -1525,6 +1653,9 @@ export class SimulationService {
       initialStopDist,
       recordSellCooldown: false,
     });
+    // Символ управляемой позиции всегда фиксируется здесь — вне зависимости
+    // от SCANNER_ENABLED, чтобы смена конфигурации не подменила монету (§2.1).
+    await this.setActiveSymbol(symbol);
 
     const payload: SpotLivePayload = {
       spot: {
@@ -1882,7 +2013,7 @@ export class SimulationService {
         initialStopDist: Math.max(0, entry - slPrice),
         recordSellCooldown: false,
       });
-      if (this.scanner.enabled()) await this.setActiveSymbol(u.symbol);
+      await this.setActiveSymbol(u.symbol);
 
       const payload: SpotLivePayload = {
         spot: pl?.spot ?? {
@@ -1956,7 +2087,7 @@ export class SimulationService {
       initialStopDist: stillOpen ? Number(st.spotInitialStopDistUsdt ?? 0) : 0,
       recordSellCooldown: !stillOpen,
     });
-    if (this.scanner.enabled() && !stillOpen) {
+    if (!stillOpen) {
       await this.onPositionClosed(u.symbol, realizedEst);
     }
 
@@ -2074,9 +2205,7 @@ export class SimulationService {
       initialStopDist: 0,
       recordSellCooldown: true,
     });
-    if (this.scanner.enabled()) {
-      await this.onPositionClosed(p.symbol, realized);
-    }
+    await this.onPositionClosed(p.symbol, realized);
 
     const payload: SpotLivePayload = {
       spot: {
@@ -2382,13 +2511,21 @@ export class SimulationService {
         : status.reachable === false
           ? `⚠️ не отвечает (${status.lastError?.reason ?? 'нет связи'})`
           : '✅ активен';
-    const search = status.webSearch ? 'веб-поиск ✓' : 'веб-поиск ✗';
+    const search = status.webSearchDisabledAtRuntime
+      ? 'веб-поиск ✗ (отключён API в рантайме)'
+      : status.webSearch
+        ? 'веб-поиск ✓'
+        : 'веб-поиск ✗';
     const guard = status.required ? 'без ИИ входы запрещены' : 'fail-open';
     const ping = status.pingMs != null ? ` · ${status.pingMs} мс` : '';
+    const tokens =
+      status.tokensUsedSinceStart > 0
+        ? ` · ${status.tokensUsedSinceStart.toLocaleString('en-US')} токенов с запуска`
+        : '';
 
     const lines = [
       `🤖 ИИ: ${head} · ${status.model} (${search})${ping}`,
-      `   Режим: ${guard}`,
+      `   Режим: ${guard}${tokens}`,
     ];
 
     if (c.total === 0) {

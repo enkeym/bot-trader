@@ -21,17 +21,9 @@ export default () => ({
      * ограничитель — MAX_NOTIONAL_EQUITY_PERCENT (доля эквити), иначе фиксированная
      * сумма не даёт объёму расти вместе с банком. */
     spotMaxQuoteUsdt: parseFloat(process.env.BYBIT_SPOT_MAX_QUOTE_USDT ?? '0'),
-    /** Потолок quote в RUB для пар вида USDTRUB (на случай смены пары) */
-    spotMaxQuoteRub: parseFloat(
-      process.env.BYBIT_SPOT_MAX_QUOTE_RUB ?? '50000',
-    ),
     /** 0 = выкл. Лимит стоимости открытой позиции (tracked × avgEntry) в USDT */
     roundtripMaxPositionUsdt: parseFloat(
       process.env.BYBIT_SPOT_ROUNDTRIP_MAX_POSITION_USDT ?? '0',
-    ),
-    /** 0 = выкл. То же в RUB для пар с RUB */
-    roundtripMaxPositionRub: parseFloat(
-      process.env.BYBIT_SPOT_ROUNDTRIP_MAX_POSITION_RUB ?? '0',
     ),
     /** 0 = выкл. Аварийный выход: падение марка от пика на N % */
     roundtripEmergencyDrawdownPercent: parseFloat(
@@ -69,7 +61,7 @@ export default () => ({
     /** 0 = выкл. Аварийный номинальный потолок на сделку (USDT). */
     maxNotionalUsdt: parseFloat(process.env.MAX_NOTIONAL_USDT ?? '0'),
     /** Дневной стоп по суммарному убытку (USDT). 0 = выкл. Аварийный абсолютный лимит. */
-    dailyMaxLossUsdt: parseFloat(process.env.DAILY_MAX_LOSS_USDT ?? '50'),
+    dailyMaxLossUsdt: parseFloat(process.env.DAILY_MAX_LOSS_USDT ?? '0'),
     /**
      * Основной дневной стоп: суммарный убыток за UTC-сутки как % от введённого
      * банка (baseline). 0 = выкл. Работает только при введённом банке.
@@ -90,10 +82,6 @@ export default () => ({
     /** Комиссия taker на одну сторону (%). Binance Spot по умолчанию 0.1. */
     spotTakerFeePercent: parseFloat(
       process.env.SPOT_TAKER_FEE_PERCENT ?? '0.1',
-    ),
-    /** Риск на сделку как % от эквити (для сайзинга: notional = risk / SL%). */
-    riskPerTradePercent: parseFloat(
-      process.env.RISK_PER_TRADE_PERCENT ?? '1.5',
     ),
     /**
      * Anti-martingale: риск на сделку растёт после прибыли и откатывается после
@@ -122,7 +110,7 @@ export default () => ({
       process.env.MAX_NOTIONAL_EQUITY_PERCENT ?? '25',
     ),
     /** Минимальная чистая прибыль TP сверх 2× комиссии (%). */
-    minNetTpPercent: parseFloat(process.env.MIN_NET_TP_PERCENT ?? '0.3'),
+    minNetTpPercent: parseFloat(process.env.MIN_NET_TP_PERCENT ?? '0.5'),
     /** Минимальный notional ордера (USDT). Дополнительная защита к min notional биржи. */
     minOrderNotionalUsdt: parseFloat(
       process.env.MIN_ORDER_NOTIONAL_USDT ?? '10',
@@ -157,9 +145,6 @@ export default () => ({
     emaSlow: parseInt(process.env.EMA_SLOW ?? '50', 10),
     /** Период длинной EMA (1h) — макро-фильтр. */
     emaLong: parseInt(process.env.EMA_LONG ?? '200', 10),
-    /** Диапазон RSI(14) для входа (откат, не перекупленность). */
-    rsiEntryMin: parseFloat(process.env.RSI_ENTRY_MIN ?? '40'),
-    rsiEntryMax: parseFloat(process.env.RSI_ENTRY_MAX ?? '65'),
     /** Сколько 4h свечей назад смотреть на swing low. */
     swingLookback4h: parseInt(process.env.SWING_LOOKBACK_4H ?? '12', 10),
     /**
@@ -173,6 +158,14 @@ export default () => ({
      */
     maxBuySlippagePercent: parseFloat(
       process.env.MAX_BUY_SLIPPAGE_PCT ?? '0.5',
+    ),
+    /**
+     * Множитель ATR% для лимита проскальзывания (§5.3): эффективный лимит =
+     * ATR% монеты × множитель — растёт для волатильных альтов, сужается для
+     * спокойного BTC. 0 = выкл (тогда используется фиксированный MAX_BUY_SLIPPAGE_PCT).
+     */
+    maxBuySlippageAtrMult: parseFloat(
+      process.env.MAX_BUY_SLIPPAGE_ATR_MULT ?? '0.3',
     ),
     /** Требовать ли подтверждение объёмом (последний 1h > sma20). */
     volumeConfirmation: (process.env.VOLUME_CONFIRMATION ?? 'true') === 'true',
@@ -205,6 +198,14 @@ export default () => ({
     /** Включить моментум-профиль входа (пробой/ускорение) в дополнение к откату. */
     momentumEntryEnabled:
       (process.env.MOMENTUM_ENTRY_ENABLED ?? 'true') === 'true',
+    /**
+     * Сторож сопровождения: столько тиков подряд не удаётся получить цену/баланс
+     * по открытой позиции, прежде чем прислать алерт «позиция без контроля».
+     */
+    positionWatchdogMaxFailures: parseInt(
+      process.env.POSITION_WATCHDOG_MAX_FAILURES ?? '3',
+      10,
+    ),
   },
   ai: {
     provider: 'deepseek',
@@ -359,5 +360,20 @@ export default () => ({
     ),
     /** TTL кэша вселенной (сек). */
     cacheTtlSec: parseInt(process.env.SCANNER_CACHE_TTL_SEC ?? '300', 10),
+    /**
+     * Доп. блэклист символов через запятую — пополнять без релиза (новые
+     * стейблы/пеги, странные инструменты). Статический STABLE_PAIR_BLACKLIST
+     * в коде остаётся первой линией защиты (§2.3).
+     */
+    extraBlacklist: (process.env.SCANNER_EXTRA_BLACKLIST ?? '').trim(),
+    /**
+     * Мин. число 1h-свечей для оценки кандидата сканером — грубый прокси
+     * возраста листинга. Выше — свежелистнутые хайповые монеты с нестабильной
+     * историей дольше не пролезают в кандидаты (§2.3).
+     */
+    minCandlesRequired: parseInt(
+      process.env.SCANNER_MIN_CANDLES_REQUIRED ?? '55',
+      10,
+    ),
   },
 });
