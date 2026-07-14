@@ -1941,7 +1941,11 @@ export class SimulationService {
       return this.skipResult(base.executionMode, base.isTestnet);
     }
 
-    const fill = await this.binanceSpot.getOrderFill(u.symbol, u.orderId);
+    const fill = await this.binanceSpot.getOrderFill(
+      u.symbol,
+      u.orderId,
+      u.side,
+    );
     if (!fill.ok || fill.outcome === 'unknown') {
       await this.audit.log('warn', 'unreconciled_still_unknown', {
         orderIntentId: intent.id,
