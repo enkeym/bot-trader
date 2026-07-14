@@ -197,8 +197,12 @@ redis-cli FLUSHALL     # если используется Redis
    **fail-closed** при `DEEPSEEK_REQUIRED=true`. Кэш решений (`DEEPSEEK_CACHE_MS`)
    ключуется по символу и текущей 1h-свече, а не по живой цене — одно решение на
    свечу. Каждое решение пишется в `AuditLog` (`action='ai_decision'`, включая номера
-   сработавших флагов чеклиста в поле `flags`) — по нему `/stats` показывает, какая
-   доля входов реально прошла через ИИ, и сколько токенов потрачено с запуска.
+   сработавших флагов чеклиста в поле `flags`) и в отдельную таблицу `AiDecision`
+   (retention `AI_DECISION_RETENTION_DAYS`, cron-очистка раз в сутки) — по ним `/stats`
+   показывает и разбивку BUY/SKIP за 24ч, и сводку за весь retention-период (доля BUY,
+   дошедших до сделки, средняя confidence, самые частые флаги SKIP), и сколько токенов
+   потрачено с запуска. При серии `AI_CONSECUTIVE_FAILURE_ALERT` отказов подряд (парсинг/
+   429/таймаут) — Telegram-алерт.
 8. **Мультивалютный сканер (опционально)** — `SCANNER_ENABLED=true` включает ротацию
    по топ-`SCANNER_UNIVERSE_SIZE` парам `*USDT` по обороту 24ч (см.
    [src/strategy/symbol-scanner.service.ts](src/strategy/symbol-scanner.service.ts)).

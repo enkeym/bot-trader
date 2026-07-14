@@ -1,5 +1,10 @@
 import { SimulationService } from './simulation.service';
+import type {
+  AiDecisionService,
+  AiDecisionStats,
+} from '../ai/ai-decision.service';
 import type { AiRuntimeStatus, DeepSeekService } from '../ai/deepseek.service';
+import type { ConfigService } from '@nestjs/config';
 import type { DrizzleService } from '../drizzle/drizzle.service';
 
 /** Доступ к приватному билдеру строки «ИИ» в /stats. */
@@ -37,16 +42,33 @@ function drizzleWith(metas: AiDecisionMeta[]): DrizzleService {
   } as unknown as DrizzleService;
 }
 
+const emptyDecisionStats: AiDecisionStats = {
+  total: 0,
+  buy: 0,
+  skip: 0,
+  failures: 0,
+  avgConfidence: null,
+  buyWithOrder: 0,
+  flagCounts: {},
+};
+
 function makeService(
   status: Partial<AiRuntimeStatus>,
   metas: AiDecisionMeta[],
+  decisionStats: AiDecisionStats = emptyDecisionStats,
 ): WithAiStatus {
   const ai = {
     getRuntimeStatus: () => Promise.resolve({ ...baseStatus, ...status }),
   } as unknown as DeepSeekService;
+  const aiDecisions = {
+    statsSince: () => Promise.resolve(decisionStats),
+  } as unknown as AiDecisionService;
+  const config = {
+    get: () => undefined,
+  } as unknown as ConfigService;
 
   const svc = Object.create(SimulationService.prototype) as SimulationService;
-  Object.assign(svc, { ai, drizzle: drizzleWith(metas) });
+  Object.assign(svc, { ai, aiDecisions, config, drizzle: drizzleWith(metas) });
   return svc as unknown as WithAiStatus;
 }
 
@@ -96,5 +118,29 @@ describe('пункт «ИИ» в /stats', () => {
 
     const text = (await svc.buildAiStatusLines()).join('\n');
     expect(text).toContain('За 24ч решений не было');
+  });
+
+  it('журнал за 30д: показывает сводку и топ флагов SKIP', async () => {
+    const svc = makeService({}, [], {
+      total: 42,
+      buy: 10,
+      skip: 28,
+      failures: 4,
+      avgConfidence: 71.4,
+      buyWithOrder: 7,
+      flagCounts: { '2': 15, '5': 9, '4': 3, '1': 1 },
+    });
+
+    const text = (await svc.buildAiStatusLines()).join('\n');
+    expect(text).toContain(
+      'За 30д: 42 решений — BUY 10 (в сделку 7) / SKIP 28, отказов 4, ср. confidence 71%',
+    );
+    expect(text).toContain('Частые флаги SKIP: 2 (15), 5 (9), 4 (3)');
+  });
+
+  it('журнал за 30д пуст: не добавляет строку', async () => {
+    const svc = makeService({}, []);
+    const text = (await svc.buildAiStatusLines()).join('\n');
+    expect(text).not.toContain('За 30д');
   });
 });

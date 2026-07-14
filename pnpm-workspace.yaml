@@ -5,3 +5,11 @@ allowBuilds:
   esbuild: set this to true or false
   prisma: set this to true or false
   unrs-resolver: set this to true or false
+
+# Форс патч-версий транзитивных зависимостей express/axios: апстрим (express@5.2.1,
+# самая свежая) ещё не подтянул фикс в свои поддеревья — путей апгрейда через сам
+# @nestjs/platform-express нет, поэтому это оверрайд, а не временная затычка навсегда.
+overrides:
+  path-to-regexp: ^8.4.2
+  form-data: ^4.0.6
+  qs: ^6.15.3

@@ -2587,6 +2587,28 @@ export class SimulationService {
         `   Последнее: ${d.action} ${d.confidence.toFixed(0)}% по ${d.symbol}`,
       );
     }
+
+    const retentionDays =
+      this.config.get<number>('ai.decisionRetentionDays') ?? 30;
+    const since = new Date(Date.now() - retentionDays * 24 * 60 * 60_000);
+    const stats = await this.aiDecisions.statsSince(since);
+    if (stats.total > 0) {
+      const avgConf =
+        stats.avgConfidence != null
+          ? `${stats.avgConfidence.toFixed(0)}%`
+          : '—';
+      lines.push(
+        `   За ${retentionDays}д: ${stats.total} решений — BUY ${stats.buy} (в сделку ${stats.buyWithOrder}) / SKIP ${stats.skip}, отказов ${stats.failures}, ср. confidence ${avgConf}`,
+      );
+      const topFlags = Object.entries(stats.flagCounts)
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 3)
+        .map(([flag, n]) => `${flag} (${n})`)
+        .join(', ');
+      if (topFlags) {
+        lines.push(`   Частые флаги SKIP: ${topFlags}`);
+      }
+    }
     return lines;
   }
 
