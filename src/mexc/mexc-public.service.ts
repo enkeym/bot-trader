@@ -45,6 +45,21 @@ const INTERVAL_MAP: Record<MexcKlineInterval, string> = {
   '1M': '1M',
 };
 
+/**
+ * Интервалы, для которых у MEXC REST нет точного эквивалента — подмена на
+ * ближайший доступный (подтверждено live curl: 2h/6h/12h/3d/3m возвращают
+ * -1121 Invalid interval). Сейчас реальные вызывающие просят только 1h/4h,
+ * но при появлении нового вызова с этими значениями нужно предупреждать,
+ * а не молча отдавать данные другой гранулярности.
+ */
+const INEXACT_INTERVALS = new Set<MexcKlineInterval>([
+  '2h',
+  '6h',
+  '12h',
+  '3d',
+  '3m',
+]);
+
 interface MexcErrorEnvelope {
   code?: number;
   msg?: string;
@@ -57,11 +72,40 @@ interface MexcErrorEnvelope {
 export class MexcPublicService {
   private readonly log = new Logger(MexcPublicService.name);
 
+  /** epoch(ms), до которого не бьём MEXC — выставляется по 429/418. */
+  private rateLimitedUntil = 0;
+
   constructor(private readonly config: ConfigService) {}
 
   private getBaseUrl(): string {
     return (
       this.config.get<string>('mexc.spotBaseUrl') ?? 'https://api.mexc.com'
+    );
+  }
+
+  /** Guard перед сетевым запросом: недавний 429/418 — не бьём биржу зря. */
+  private rateLimitGuard(): string | null {
+    if (this.rateLimitedUntil > Date.now()) {
+      return `MEXC rate-limit: пауза запросов до ${new Date(this.rateLimitedUntil).toISOString()}`;
+    }
+    return null;
+  }
+
+  /**
+   * HTTP 429 (Too Many Requests) / 418 (connection ban, может расти до 3 суток) —
+   * уважаем Retry-After (секунды), иначе дефолтный кулдаун 60с.
+   */
+  private noteRateLimit(status: number, headers: unknown): void {
+    if (status !== 429 && status !== 418) return;
+    const raw = (headers as Record<string, unknown> | undefined)?.[
+      'retry-after'
+    ];
+    const seconds = raw != null ? Number(raw) : NaN;
+    const ms =
+      Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : 60_000;
+    this.rateLimitedUntil = Date.now() + ms;
+    this.log.warn(
+      `MEXC HTTP ${status} — пауза запросов на ${Math.round(ms / 1000)}с (до ${new Date(this.rateLimitedUntil).toISOString()})`,
     );
   }
 
@@ -78,16 +122,24 @@ export class MexcPublicService {
     | { ok: true; data: unknown[][] }
     | { ok: false; error: string; code?: number }
   > {
+    const guard = this.rateLimitGuard();
+    if (guard) return { ok: false, error: guard };
     const base = this.getBaseUrl().replace(/\/$/, '');
     const symbol = params.symbol.toUpperCase();
     const limit = Math.min(1000, Math.max(1, params.limit));
     const interval = INTERVAL_MAP[params.interval] ?? '60m';
+    if (INEXACT_INTERVALS.has(params.interval)) {
+      this.log.warn(
+        `Интервал ${params.interval} не поддерживается MEXC REST напрямую — используется приближение ${interval}`,
+      );
+    }
     try {
       const res = await axios.get(`${base}/api/v3/klines`, {
         params: { symbol, interval, limit },
         timeout: 15_000,
         validateStatus: () => true,
       });
+      this.noteRateLimit(res.status, res.headers);
       if (res.status >= 200 && res.status < 300 && Array.isArray(res.data)) {
         return { ok: true, data: res.data as unknown[][] };
       }

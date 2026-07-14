@@ -19,10 +19,14 @@ export function signMexc(secret: string, queryString: string): string {
   return createHmac('sha256', secret).update(queryString).digest('hex');
 }
 
-/** Стабильный queryString: значения как есть, разделитель &, без сортировки. */
+/**
+ * Стабильный queryString: URL-encoded значения (спецсимволы в подписи должны
+ * совпадать с фактически отправленным запросом — см. документацию MEXC), разделитель &,
+ * без сортировки ключей.
+ */
 export function toQueryString(params: Record<string, string | number>): string {
   return Object.keys(params)
-    .map((k) => `${k}=${params[k]}`)
+    .map((k) => `${k}=${encodeURIComponent(params[k])}`)
     .join('&');
 }
 
@@ -114,6 +118,9 @@ export class MexcSpotService {
 
   private syncPromise: Promise<void> | null = null;
 
+  /** epoch(ms), до которого не бьём MEXC — выставляется по 429/418 (см. rateLimitGuard). */
+  private rateLimitedUntil = 0;
+
   constructor(private readonly config: ConfigService) {}
 
   private getBaseUrl(): string {
@@ -147,6 +154,32 @@ export class MexcSpotService {
     await new Promise<void>((resolve) => setTimeout(resolve, ms));
   }
 
+  /** Guard перед сетевым запросом: недавний 429/418 — не бьём биржу зря. */
+  private rateLimitGuard(): string | null {
+    if (this.rateLimitedUntil > Date.now()) {
+      return `MEXC rate-limit: пауза запросов до ${new Date(this.rateLimitedUntil).toISOString()}`;
+    }
+    return null;
+  }
+
+  /**
+   * HTTP 429 (Too Many Requests) / 418 (connection ban, может расти до 3 суток) —
+   * уважаем Retry-After (секунды), иначе дефолтный кулдаун 60с.
+   */
+  private noteRateLimit(status: number, headers: unknown): void {
+    if (status !== 429 && status !== 418) return;
+    const raw = (headers as Record<string, unknown> | undefined)?.[
+      'retry-after'
+    ];
+    const seconds = raw != null ? Number(raw) : NaN;
+    const ms =
+      Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : 60_000;
+    this.rateLimitedUntil = Date.now() + ms;
+    this.log.warn(
+      `MEXC HTTP ${status} — пауза запросов на ${Math.round(ms / 1000)}с (до ${new Date(this.rateLimitedUntil).toISOString()})`,
+    );
+  }
+
   /** Синхронизация с GET /api/v3/time; кэш ~1 мин, при ошибке -1021 — принудительно. */
   private async ensureServerTime(force = false): Promise<void> {
     const now = Date.now();
@@ -162,12 +195,18 @@ export class MexcSpotService {
       return;
     }
     this.syncPromise = (async () => {
+      const guard = this.rateLimitGuard();
+      if (guard) {
+        this.log.warn(guard);
+        return;
+      }
       const base = this.getBaseUrl().replace(/\/$/, '');
       try {
         const res = await axios.get(`${base}/api/v3/time`, {
           timeout: 10_000,
           validateStatus: () => true,
         });
+        this.noteRateLimit(res.status, res.headers);
         if (res.status >= 200 && res.status < 300) {
           const serverTime = (res.data as { serverTime?: number }).serverTime;
           if (typeof serverTime === 'number') {
@@ -222,6 +261,8 @@ export class MexcSpotService {
     if (!cred) {
       return { ok: false, error: 'Нет MEXC_API_KEY / MEXC_API_SECRET' };
     }
+    const guard = this.rateLimitGuard();
+    if (guard) return { ok: false, error: guard };
 
     const base: Record<string, string | number> = {
       symbol: params.symbol,
@@ -245,11 +286,16 @@ export class MexcSpotService {
 
     const doPost = async () => {
       const qs = this.signedQuery(cred, base);
-      return axios.post(`${url}?${qs}`, null, {
-        headers: { 'X-MEXC-APIKEY': cred.key },
+      const res = await axios.post(`${url}?${qs}`, null, {
+        headers: {
+          'X-MEXC-APIKEY': cred.key,
+          'Content-Type': 'application/json',
+        },
         timeout: 30_000,
         validateStatus: () => true,
       });
+      this.noteRateLimit(res.status, res.headers);
+      return res;
     };
 
     try {
@@ -270,6 +316,7 @@ export class MexcSpotService {
           cred,
           params.symbol,
           String(orderId),
+          params.side,
         );
         return {
           ok: true,
@@ -306,10 +353,30 @@ export class MexcSpotService {
    * Если так и не дождались — возвращаем нули с orderId (позиция не теряется:
    * вызывающий фиксирует ордер и может добрать филл на следующем тике).
    */
+  /**
+   * GET /api/v3/order (Query Order) НЕ содержит fills[] (подтверждено доком
+   * MEXC — только Query Order отличается от Binance в этом) → cumExecFee из
+   * него всегда 0. Фолбэк: оценить комиссию по живому takerCommission из
+   * exchangeInfo (см. A0.2 аудита). BUY — комиссия в base-монете (execQty),
+   * SELL — в quote (quoteQty). Если ставку получить не удалось — 0, как раньше.
+   */
+  private async estimateFee(
+    symbol: string,
+    side: 'BUY' | 'SELL',
+    execQty: number,
+    quoteQty: number,
+  ): Promise<number> {
+    const filter = await this.getLotSizeFilter(symbol);
+    if (!filter.ok || filter.takerCommissionRate == null) return 0;
+    const base = side === 'BUY' ? execQty : quoteQty;
+    return base * filter.takerCommissionRate;
+  }
+
   private async fetchOrderFill(
     cred: { key: string; secret: string },
     symbol: string,
     orderId: string,
+    side: 'BUY' | 'SELL',
   ): Promise<SpotOrderFill> {
     const attempts = 10;
     for (let i = 0; i < attempts; i++) {
@@ -322,10 +389,18 @@ export class MexcSpotService {
             execQty > 0 && Number(quoteQty) > 0
               ? String(Number(quoteQty) / execQty)
               : '';
-          const cumExecFee = (row.fills ?? []).reduce(
+          let cumExecFee = (row.fills ?? []).reduce(
             (sum, f) => sum + (Number(f.commission ?? '0') || 0),
             0,
           );
+          if (cumExecFee === 0) {
+            cumExecFee = await this.estimateFee(
+              symbol,
+              side,
+              execQty,
+              Number(quoteQty) || 0,
+            );
+          }
           return {
             cumExecQty: row.executedQty ?? '0',
             cumExecValue: quoteQty,
@@ -370,12 +445,13 @@ export class MexcSpotService {
   async getOrderFill(
     symbol: string,
     orderId: string,
+    side: 'BUY' | 'SELL',
   ): Promise<{ ok: false; error: string } | ({ ok: true } & SpotOrderFill)> {
     const cred = this.getCredentials();
     if (!cred) {
       return { ok: false, error: 'Нет MEXC_API_KEY / MEXC_API_SECRET' };
     }
-    const fill = await this.fetchOrderFill(cred, symbol, orderId);
+    const fill = await this.fetchOrderFill(cred, symbol, orderId, side);
     return { ok: true, ...fill };
   }
 
@@ -384,6 +460,7 @@ export class MexcSpotService {
     symbol: string,
     orderId: string,
   ): Promise<MexcOrderRow | null> {
+    if (this.rateLimitGuard()) return null;
     const base = this.getBaseUrl().replace(/\/$/, '');
     try {
       await this.ensureServerTime();
@@ -393,6 +470,7 @@ export class MexcSpotService {
         timeout: 15_000,
         validateStatus: () => true,
       });
+      this.noteRateLimit(res.status, res.headers);
       if (res.status >= 200 && res.status < 300) {
         return res.data as MexcOrderRow;
       }
@@ -414,16 +492,20 @@ export class MexcSpotService {
     if (!cred) {
       return { ok: false, error: 'Нет MEXC_API_KEY / MEXC_API_SECRET' };
     }
+    const guard = this.rateLimitGuard();
+    if (guard) return { ok: false, error: guard };
     const base = this.getBaseUrl().replace(/\/$/, '');
 
     const fetchOnce = async () => {
       await this.ensureServerTime();
       const qs = this.signedQuery(cred, {});
-      return axios.get(`${base}/api/v3/account?${qs}`, {
+      const res = await axios.get(`${base}/api/v3/account?${qs}`, {
         headers: { 'X-MEXC-APIKEY': cred.key },
         timeout: 30_000,
         validateStatus: () => true,
       });
+      this.noteRateLimit(res.status, res.headers);
+      return res;
     };
 
     try {
@@ -458,12 +540,15 @@ export class MexcSpotService {
   private async getAllTickerPrices(): Promise<
     { ok: true; prices: Map<string, number> } | { ok: false; error: string }
   > {
+    const guard = this.rateLimitGuard();
+    if (guard) return { ok: false, error: guard };
     const base = this.getBaseUrl().replace(/\/$/, '');
     try {
       const res = await axios.get(`${base}/api/v3/ticker/price`, {
         timeout: 20_000,
         validateStatus: () => true,
       });
+      this.noteRateLimit(res.status, res.headers);
       if (res.status < 200 || res.status >= 300) {
         const err = res.data as MexcErrorEnvelope;
         return { ok: false, error: err?.msg ?? `HTTP ${res.status}` };
@@ -522,7 +607,11 @@ export class MexcSpotService {
       const viaBtc = prices.get(`${b.asset}BTC`);
       if (viaBtc != null && Number.isFinite(btcUsdt)) {
         equity += total * viaBtc * btcUsdt;
+        continue;
       }
+      this.log.debug(
+        `getSpotEquityUsdt: актив ${b.asset} пропущен из подсчёта эквити (нет пары *USDT/*BTC), total=${total}`,
+      );
     }
 
     return { ok: true, equityUsdt: Number(equity.toFixed(8)) };
@@ -532,6 +621,8 @@ export class MexcSpotService {
   async getTickerPrice(
     symbol: string,
   ): Promise<{ ok: true; price: number } | { ok: false; error: string }> {
+    const guard = this.rateLimitGuard();
+    if (guard) return { ok: false, error: guard };
     const base = this.getBaseUrl().replace(/\/$/, '');
     const sym = symbol.trim().toUpperCase();
     try {
@@ -540,6 +631,7 @@ export class MexcSpotService {
         timeout: 15_000,
         validateStatus: () => true,
       });
+      this.noteRateLimit(res.status, res.headers);
       if (res.status >= 200 && res.status < 300) {
         const p = (res.data as { price?: string }).price;
         const n = p != null ? parseFloat(String(p)) : NaN;
@@ -564,6 +656,8 @@ export class MexcSpotService {
    * а не готовый процент — проверено вживую на SOLUSDT, поэтому ×100.
    */
   async getTicker24hr(symbol: string): Promise<SpotTicker24hrResult> {
+    const guard = this.rateLimitGuard();
+    if (guard) return { ok: false, error: guard };
     const base = this.getBaseUrl().replace(/\/$/, '');
     const sym = symbol.trim().toUpperCase();
     try {
@@ -572,6 +666,7 @@ export class MexcSpotService {
         timeout: 15_000,
         validateStatus: () => true,
       });
+      this.noteRateLimit(res.status, res.headers);
       if (res.status >= 200 && res.status < 300) {
         const d = res.data as MexcTickerRow;
         const lastPrice = d.lastPrice != null ? parseFloat(d.lastPrice) : NaN;
@@ -624,9 +719,13 @@ export class MexcSpotService {
         minNotionalQuote: number;
         baseAsset: string;
         quoteAsset: string;
+        /** Доля (не проценты), например 0.0005 = 0.05%. Живьём подтверждено на MEXC. */
+        takerCommissionRate?: number;
       }
     | { ok: false; error: string }
   > {
+    const guard = this.rateLimitGuard();
+    if (guard) return { ok: false, error: guard };
     const base = this.getBaseUrl().replace(/\/$/, '');
     const sym = symbol.trim().toUpperCase();
     const defaultMinNotional = 5;
@@ -636,6 +735,7 @@ export class MexcSpotService {
         timeout: 15_000,
         validateStatus: () => true,
       });
+      this.noteRateLimit(res.status, res.headers);
       if (res.status < 200 || res.status >= 300) {
         const err = res.data as MexcErrorEnvelope;
         return { ok: false, error: err?.msg ?? `HTTP ${res.status}` };
@@ -647,6 +747,7 @@ export class MexcSpotService {
           quoteAsset?: string;
           baseSizePrecision?: string;
           quoteAmountPrecision?: string;
+          takerCommission?: string;
         }>;
       };
       const s = data.symbols?.find((x) => x.symbol === sym);
@@ -677,6 +778,8 @@ export class MexcSpotService {
       if (!baseAsset) {
         return { ok: false, error: `baseAsset не задан для ${sym}` };
       }
+      const takerCommissionRate =
+        s.takerCommission != null ? parseFloat(s.takerCommission) : NaN;
       // Отдельного minQty у MEXC нет — минимум равен шагу лота.
       return {
         ok: true,
@@ -684,6 +787,9 @@ export class MexcSpotService {
         minNotionalQuote,
         baseAsset,
         quoteAsset,
+        takerCommissionRate: Number.isFinite(takerCommissionRate)
+          ? takerCommissionRate
+          : undefined,
       };
     } catch (e) {
       const err = e as AxiosError<MexcErrorEnvelope>;
@@ -702,12 +808,15 @@ export class MexcSpotService {
     | { ok: true; tickers: Array<{ symbol: string; quoteVolume: number }> }
     | { ok: false; error: string }
   > {
+    const guard = this.rateLimitGuard();
+    if (guard) return { ok: false, error: guard };
     const base = this.getBaseUrl().replace(/\/$/, '');
     try {
       const infoRes = await axios.get(`${base}/api/v3/exchangeInfo`, {
         timeout: 20_000,
         validateStatus: () => true,
       });
+      this.noteRateLimit(infoRes.status, infoRes.headers);
       if (infoRes.status < 200 || infoRes.status >= 300) {
         const err = infoRes.data as MexcErrorEnvelope;
         return { ok: false, error: err?.msg ?? `HTTP ${infoRes.status}` };
@@ -717,12 +826,23 @@ export class MexcSpotService {
           symbol: string;
           quoteAsset?: string;
           isSpotTradingAllowed?: boolean;
+          status?: string;
+          tradeSideType?: number;
+          permissions?: string[];
         }>;
       };
+      // Roundtrip-стратегии нужны ОБЕ стороны (BUY на входе, SELL на выходе):
+      // status='1' (online) и tradeSideType=1 (All) — иначе placeMarketOrder
+      // может упасть именно на выходе, когда деньги уже вложены (см. A0.6 аудита).
       const tradable = new Set(
         (info.symbols ?? [])
           .filter(
-            (s) => s.quoteAsset === 'USDT' && s.isSpotTradingAllowed !== false,
+            (s) =>
+              s.quoteAsset === 'USDT' &&
+              s.isSpotTradingAllowed !== false &&
+              s.status === '1' &&
+              s.tradeSideType === 1 &&
+              (s.permissions == null || s.permissions.includes('SPOT')),
           )
           .map((s) => s.symbol),
       );
@@ -734,6 +854,7 @@ export class MexcSpotService {
         timeout: 20_000,
         validateStatus: () => true,
       });
+      this.noteRateLimit(tickRes.status, tickRes.headers);
       if (tickRes.status < 200 || tickRes.status >= 300) {
         const err = tickRes.data as MexcErrorEnvelope;
         return { ok: false, error: err?.msg ?? `HTTP ${tickRes.status}` };
