@@ -15,6 +15,7 @@ import {
   computePeakMarkPrice,
   computeSellQuantityRespectingMinNotional,
   effectiveTakeProfitPercent,
+  floorToDecimals,
   priceHitsEmergencyDrawdown,
   priceHitsStopLoss,
   priceHitsTakeProfit,
@@ -246,6 +247,7 @@ export class SimulationService {
         minNotionalQuote: number;
         baseAsset: string;
         quoteAsset: string;
+        quoteAssetPrecision: number;
       }
     | { ok: false }
   > {
@@ -274,6 +276,7 @@ export class SimulationService {
       minNotionalQuote: symFil.minNotionalQuote,
       baseAsset: symFil.baseAsset,
       quoteAsset: symFil.quoteAsset,
+      quoteAssetPrecision: symFil.quoteAssetPrecision,
     };
   }
 
@@ -344,6 +347,7 @@ export class SimulationService {
       quoteAsset: meta.quoteAsset,
       lot: meta.lot,
       minNotionalQuote: meta.minNotionalQuote,
+      quoteAssetPrecision: meta.quoteAssetPrecision,
       notionalCap: opts.notionalCap,
       lastSellAt: opts.lastSellAt,
     });
@@ -1146,6 +1150,7 @@ export class SimulationService {
     quoteAsset: string;
     lot: { minQty: number; stepSize: number };
     minNotionalQuote: number;
+    quoteAssetPrecision: number;
     notionalCap: number;
     lastSellAt: Date | null;
   }): Promise<SimulationTickResult> {
@@ -1158,6 +1163,7 @@ export class SimulationService {
       quoteAsset,
       lot,
       minNotionalQuote,
+      quoteAssetPrecision,
       notionalCap,
       lastSellAt,
     } = p;
@@ -1254,7 +1260,12 @@ export class SimulationService {
     if (notionalCap > 0) caps.push(notionalCap);
     if (maxQuote > 0) caps.push(maxQuote);
     if (maxPosQuote > 0) caps.push(maxPosQuote);
-    const quoteOrderQty = Math.min(...caps);
+    // Округляем вниз до scale, который реально принимает MEXC для quoteOrderQty —
+    // иначе биржа отвечает 'amount scale is invalid' и вход молча проваливается.
+    const quoteOrderQty = floorToDecimals(
+      Math.min(...caps),
+      quoteAssetPrecision,
+    );
 
     // Защита от низкой ликвидности: не заходим крупнее доли среднего 1h оборота
     // в quote (LIQUIDITY_VOL1H_CAP_PCT, раньше был захардкоженный 5%).
