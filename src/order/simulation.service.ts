@@ -262,7 +262,9 @@ export class SimulationService {
     }
     const symFil = await this.binanceSpot.getLotSizeFilter(symbol);
     if (!symFil.ok) {
-      await this.audit.log('warn', 'tick_skip', {
+      // Повторный WARN по одному и тому же символу в TTL блэклиста — спам;
+      // getLotSizeFilter уже залогировал причину при первом обнаружении.
+      await this.audit.log(symFil.cached ? 'info' : 'warn', 'tick_skip', {
         reason: 'lot_filter_failed',
         error: symFil.error,
         symbol,
@@ -971,6 +973,7 @@ export class SimulationService {
         executionMode,
         error: placed.error,
         code: placed.code,
+        category: placed.category,
         markPrice,
         intentId: pendingIntent.id,
       });
@@ -1376,6 +1379,8 @@ export class SimulationService {
       volumeConfirmed: regime.volumeConfirmed,
       quoteVolume24h,
       btcChange24hPct,
+      symbolChange24hPct: tick24.ok ? tick24.priceChangePercent : undefined,
+      momentumSetup: (regime.scoreBreakdown?.breakout ?? 0) > 0,
       lastCandleOpenTime: regime.lastCandleOpenTime,
     });
     const lastClosedTradeLoss = await this.risk.wasLastClosedTradeLoss();
@@ -1418,15 +1423,8 @@ export class SimulationService {
       aiDecision.consulted &&
       (aiDecision.action === 'SKIP' || (aiDecision.confidence ?? 0) < minConf)
     ) {
-      await this.audit.log('info', 'tick_skip_ai', {
-        action: aiDecision.action,
-        confidence: aiDecision.confidence,
-        reason: aiDecision.reason,
-        news: aiDecision.news,
-        minConfidence: minConf,
-        strictAfterLoss: lastClosedTradeLoss,
-        symbol,
-      });
+      // Решение уже записано событием 'ai_decision' выше — второй лог тут
+      // дублировал ту же SKIP-строку в аудите/log.json без новой информации.
       return {
         ok: true,
         executionMode,
@@ -1529,6 +1527,7 @@ export class SimulationService {
         executionMode,
         error: placed.error,
         code: placed.code,
+        category: placed.category,
         markPrice: regime.markPrice,
         intentId: pendingIntent.id,
       });
@@ -1731,6 +1730,7 @@ export class SimulationService {
     executionMode: string | undefined;
     error: string;
     code: number | undefined;
+    category?: string;
     markPrice: number;
     /** PENDING-интент, созданный до отправки ордера — переводится в FAILED. */
     intentId?: string;
@@ -1745,6 +1745,7 @@ export class SimulationService {
       executionMode,
       error,
       code,
+      category,
       markPrice,
       intentId,
     } = args;
@@ -1761,7 +1762,12 @@ export class SimulationService {
       code,
     };
 
-    await this.audit.log('error', 'spot_order_failed', { error, code, symbol });
+    await this.audit.log('error', 'spot_order_failed', {
+      error,
+      code,
+      category,
+      symbol,
+    });
 
     if (intentId != null) {
       const failed = await this.orders.updateById(intentId, {

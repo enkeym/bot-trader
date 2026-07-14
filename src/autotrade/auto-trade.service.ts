@@ -7,6 +7,7 @@ import {
 import { ConfigService } from '@nestjs/config';
 import axios from 'axios';
 import { eq } from 'drizzle-orm';
+import { DeepSeekService } from '../ai/deepseek.service';
 import { AuditService } from '../audit/audit.service';
 import { DrizzleService } from '../drizzle/drizzle.service';
 import { botState, BotStateRow } from '../drizzle/schema';
@@ -85,6 +86,8 @@ export class AutoTradeService implements OnModuleInit, OnModuleDestroy {
   private lastCircuitAuditAt = 0;
   /** Ключ последнего отправленного статуса — чтобы не слать одно и то же каждый тик. */
   private lastStatusNotifyKey = '';
+  /** Алерт по подряд идущим отказам DeepSeek уже отправлен для текущей серии. */
+  private aiFailureAlertSent = false;
 
   constructor(
     private readonly config: ConfigService,
@@ -92,6 +95,7 @@ export class AutoTradeService implements OnModuleInit, OnModuleDestroy {
     private readonly simulation: SimulationService,
     private readonly audit: AuditService,
     private readonly risk: RiskService,
+    private readonly ai: DeepSeekService,
   ) {}
 
   async onModuleInit() {
@@ -324,6 +328,7 @@ export class AutoTradeService implements OnModuleInit, OnModuleDestroy {
     );
     this.auditGate(gate, now);
     await this.notifyStateChange(this.statusFromGate(st, gate));
+    await this.checkAiHealth();
 
     // 0 = аварийный потолок выключен: размер задаёт доля эквити и риск-модель.
     const maxNotional =
@@ -534,6 +539,39 @@ export class AutoTradeService implements OnModuleInit, OnModuleDestroy {
       return `${testnetPrefix}${icon} Продал ${fmtStatsQtyBase(bq)} ${ba} @ ${fmtPrice(px)}${pnlStr}`;
     }
     return `${testnetPrefix}✅ Исполнено · ${side ?? '—'}`;
+  }
+
+  /**
+   * Вход через ИИ блокируется fail-closed при каждом отказе DeepSeek — это
+   * работает штатно, но серия отказов подряд (парсинг/429/таймаут) означает,
+   * что фильтр реально не работает, а причина не устраняется сама. Алерт шлём
+   * один раз на серию: сбрасывается, когда ИИ снова ответил (consecutiveFailures=0).
+   */
+  private async checkAiHealth(): Promise<void> {
+    if (!this.ai.isConfigured()) return;
+    const status = await this.ai.getRuntimeStatus(false);
+    const threshold =
+      this.config.get<number>('ai.deepseek.consecutiveFailureAlertThreshold') ??
+      3;
+    if (status.consecutiveFailures === 0) {
+      this.aiFailureAlertSent = false;
+      return;
+    }
+    if (status.consecutiveFailures < threshold || this.aiFailureAlertSent) {
+      return;
+    }
+    this.aiFailureAlertSent = true;
+    await this.audit.log('warn', 'ai_consecutive_failures', {
+      consecutiveFailures: status.consecutiveFailures,
+      reason: status.lastError?.reason,
+    });
+    const chatId = await this.resolveNotifyChatId();
+    if (!chatId) return;
+    await this.sendTelegram(
+      chatId,
+      `⚠️ DeepSeek: ${status.consecutiveFailures} отказов подряд (${status.lastError?.reason ?? 'unknown'}). ` +
+        'Входы блокируются (fail-closed), сопровождение открытых позиций продолжается.',
+    );
   }
 
   private async resolveNotifyChatId(): Promise<string | null> {

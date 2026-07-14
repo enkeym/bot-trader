@@ -2,7 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import axios, { AxiosError } from 'axios';
 import { createHmac } from 'crypto';
-import type { LotSizeFilter } from './spot-roundtrip.util';
+import { floorToDecimals, type LotSizeFilter } from './spot-roundtrip.util';
 
 /** Ошибка MEXC (Binance-совместимый формат): { code, msg }. */
 interface MexcErrorEnvelope {
@@ -38,9 +38,57 @@ function isMexcTimeError(err: MexcErrorEnvelope | null): boolean {
   return m.includes('recvWindow') || m.includes('Timestamp for this request');
 }
 
+/**
+ * Карта известных ошибок MEXC → категория + признак ретраебельности.
+ * retryable=true не значит «повторить прямо сейчас» — вызывающий код решает сам
+ * (тайм-синк уже ретраится внутри ensureServerTime); здесь — только диагностика,
+ * чтобы в логах/аудите различать «подпись невалидна» от «нет средств» от «шаг цены».
+ */
+export function classifyMexcError(err: MexcErrorEnvelope | null): {
+  retryable: boolean;
+  category:
+    | 'signature'
+    | 'balance'
+    | 'rate_limit'
+    | 'scale'
+    | 'oversold'
+    | 'time_sync'
+    | 'unknown';
+} {
+  if (!err) return { retryable: false, category: 'unknown' };
+  const msg = (err.msg ?? '').toLowerCase();
+  if (isMexcTimeError(err)) return { retryable: true, category: 'time_sync' };
+  if (err.code === 700002 || msg.includes('signature')) {
+    return { retryable: false, category: 'signature' };
+  }
+  if (
+    err.code === 30004 ||
+    msg.includes('insufficient') ||
+    msg.includes('balance')
+  ) {
+    return { retryable: false, category: 'balance' };
+  }
+  if (err.code === 429 || err.code === 418) {
+    return { retryable: true, category: 'rate_limit' };
+  }
+  if (msg.includes('amount scale is invalid')) {
+    return { retryable: false, category: 'scale' };
+  }
+  if (msg.includes('oversold')) {
+    return { retryable: false, category: 'oversold' };
+  }
+  return { retryable: false, category: 'unknown' };
+}
+
 export type SpotMarketOrderResult =
   | { ok: true; data: Record<string, unknown> }
-  | { ok: false; error: string; code?: number };
+  | {
+      ok: false;
+      error: string;
+      code?: number;
+      /** Категория ошибки из classifyMexcError — для диагностики в аудите/логах. */
+      category?: ReturnType<typeof classifyMexcError>['category'];
+    };
 
 /** Ответ, эквивалентный GET /api/v3/ticker/24hr (нормализован). */
 export type SpotTicker24hrResult =
@@ -107,6 +155,22 @@ export interface SpotOrderFill {
 /** Статусы MEXC, при которых ордер завершён без исполнения. */
 const TERMINAL_EMPTY_STATUSES = new Set(['CANCELED', 'REJECTED', 'EXPIRED']);
 
+type GetLotSizeFilterResult =
+  | {
+      ok: true;
+      lot: LotSizeFilter;
+      minNotionalQuote: number;
+      baseAsset: string;
+      quoteAsset: string;
+      /** Кол-во знаков после запятой, допустимое MEXC для quoteOrderQty (scale). */
+      quoteAssetPrecision: number;
+      /** Доля (не проценты), например 0.0005 = 0.05%. Живьём подтверждено на MEXC. */
+      takerCommissionRate?: number;
+      /** Результат отдан из кэша (валидные — 1ч), а не свежим запросом. */
+      cached?: boolean;
+    }
+  | { ok: false; error: string; cached?: boolean };
+
 @Injectable()
 export class MexcSpotService {
   private readonly log = new Logger(MexcSpotService.name);
@@ -120,6 +184,19 @@ export class MexcSpotService {
 
   /** epoch(ms), до которого не бьём MEXC — выставляется по 429/418 (см. rateLimitGuard). */
   private rateLimitedUntil = 0;
+
+  /**
+   * Кэш getLotSizeFilter по символу: валидные результаты — EXCHANGE_INFO_TTL_MS,
+   * невалидные (символ не найден/битые фильтры) — EXCHANGE_INFO_ERROR_TTL_MS.
+   * Снимает и лишние запросы exchangeInfo на каждый тик, и повторный WARN-спам
+   * по одним и тем же «битым» символам (см. lot_filter_failed в аудите).
+   */
+  private readonly exchangeInfoCache = new Map<
+    string,
+    { expiresAt: number; result: GetLotSizeFilterResult }
+  >();
+  private readonly EXCHANGE_INFO_TTL_MS = 60 * 60_000;
+  private readonly EXCHANGE_INFO_ERROR_TTL_MS = 15 * 60_000;
 
   constructor(private readonly config: ConfigService) {}
 
@@ -201,25 +278,32 @@ export class MexcSpotService {
         return;
       }
       const base = this.getBaseUrl().replace(/\/$/, '');
-      try {
-        const res = await axios.get(`${base}/api/v3/time`, {
-          timeout: 10_000,
-          validateStatus: () => true,
-        });
-        this.noteRateLimit(res.status, res.headers);
-        if (res.status >= 200 && res.status < 300) {
-          const serverTime = (res.data as { serverTime?: number }).serverTime;
-          if (typeof serverTime === 'number') {
-            this.serverTimeOffsetMs = serverTime - Date.now();
-            this.lastServerSyncAt = Date.now();
-            return;
+      // Разовый таймаут не должен срывать ордер — 2 попытки с коротким бэкоффом.
+      const attempts = 2;
+      for (let i = 0; i < attempts; i++) {
+        try {
+          const res = await axios.get(`${base}/api/v3/time`, {
+            timeout: 10_000,
+            validateStatus: () => true,
+          });
+          this.noteRateLimit(res.status, res.headers);
+          if (res.status >= 200 && res.status < 300) {
+            const serverTime = (res.data as { serverTime?: number }).serverTime;
+            if (typeof serverTime === 'number') {
+              this.serverTimeOffsetMs = serverTime - Date.now();
+              this.lastServerSyncAt = Date.now();
+              return;
+            }
           }
+          this.log.warn(
+            `GET /api/v3/time неожиданный ответ: HTTP ${res.status}`,
+          );
+        } catch (e) {
+          this.log.warn(
+            `GET /api/v3/time (попытка ${i + 1}/${attempts}): ${e instanceof Error ? e.message : String(e)}`,
+          );
         }
-        this.log.warn(`GET /api/v3/time неожиданный ответ: HTTP ${res.status}`);
-      } catch (e) {
-        this.log.warn(
-          `GET /api/v3/time: ${e instanceof Error ? e.message : String(e)}`,
-        );
+        if (i < attempts - 1) await this.sleep(400);
       }
     })();
     try {
@@ -273,12 +357,23 @@ export class MexcSpotService {
       if (params.quoteOrderQty == null || params.quoteOrderQty <= 0) {
         return { ok: false, error: 'BUY требует quoteOrderQty > 0' };
       }
-      base.quoteOrderQty = Number(params.quoteOrderQty.toFixed(8));
+      // floor, не round: toFixed(8) мог округлить ВВЕРХ последний знак и увести
+      // сумму за пределы scale, допустимого для символа (caller уже floor'ит по
+      // quoteAssetPrecision — здесь лишь защитный повторный floor, не toFixed).
+      const qty = floorToDecimals(params.quoteOrderQty, 8);
+      if (qty <= 0) {
+        return { ok: false, error: 'BUY: quoteOrderQty после округления ≤ 0' };
+      }
+      base.quoteOrderQty = qty;
     } else {
       if (params.quantity == null || params.quantity <= 0) {
         return { ok: false, error: 'SELL требует quantity > 0' };
       }
-      base.quantity = Number(params.quantity.toFixed(8));
+      const qty = floorToDecimals(params.quantity, 8);
+      if (qty <= 0) {
+        return { ok: false, error: 'SELL: quantity после округления ≤ 0' };
+      }
+      base.quantity = qty;
     }
 
     await this.ensureServerTime();
@@ -335,6 +430,7 @@ export class MexcSpotService {
         ok: false,
         error: err?.msg ?? `HTTP ${res.status}`,
         code: err?.code,
+        category: classifyMexcError(err).category,
       };
     } catch (e) {
       const axErr = e as AxiosError<MexcErrorEnvelope>;
@@ -343,6 +439,7 @@ export class MexcSpotService {
         ok: false,
         error: data?.msg ?? axErr.message ?? 'Unknown error',
         code: data?.code,
+        category: classifyMexcError(data ?? null).category,
       };
     }
   }
@@ -712,25 +809,28 @@ export class MexcSpotService {
    * минимальный лот заданы полем baseSizePrecision прямо на символе, минимальный
    * notional — quoteAmountPrecision. Проверено на SOLUSDT.
    */
-  async getLotSizeFilter(symbol: string): Promise<
-    | {
-        ok: true;
-        lot: LotSizeFilter;
-        minNotionalQuote: number;
-        baseAsset: string;
-        quoteAsset: string;
-        /** Кол-во знаков после запятой, допустимое MEXC для quoteOrderQty (scale). */
-        quoteAssetPrecision: number;
-        /** Доля (не проценты), например 0.0005 = 0.05%. Живьём подтверждено на MEXC. */
-        takerCommissionRate?: number;
-      }
-    | { ok: false; error: string }
-  > {
+  async getLotSizeFilter(symbol: string): Promise<GetLotSizeFilterResult> {
+    const sym = symbol.trim().toUpperCase();
+
+    const cached = this.exchangeInfoCache.get(sym);
+    if (cached && cached.expiresAt > Date.now()) {
+      return { ...cached.result, cached: true };
+    }
+
     const guard = this.rateLimitGuard();
     if (guard) return { ok: false, error: guard };
     const base = this.getBaseUrl().replace(/\/$/, '');
-    const sym = symbol.trim().toUpperCase();
     const defaultMinNotional = 5;
+
+    const cacheError = (error: string): GetLotSizeFilterResult => {
+      const result: GetLotSizeFilterResult = { ok: false, error };
+      this.exchangeInfoCache.set(sym, {
+        expiresAt: Date.now() + this.EXCHANGE_INFO_ERROR_TTL_MS,
+        result,
+      });
+      return result;
+    };
+
     try {
       const res = await axios.get(`${base}/api/v3/exchangeInfo`, {
         params: { symbol: sym },
@@ -740,6 +840,7 @@ export class MexcSpotService {
       this.noteRateLimit(res.status, res.headers);
       if (res.status < 200 || res.status >= 300) {
         const err = res.data as MexcErrorEnvelope;
+        // Сетевые/HTTP ошибки не блэклистим — транзиентны, ретраим на след. тике.
         return { ok: false, error: err?.msg ?? `HTTP ${res.status}` };
       }
       const data = res.data as {
@@ -748,49 +849,76 @@ export class MexcSpotService {
           baseAsset?: string;
           quoteAsset?: string;
           baseSizePrecision?: string;
+          /** Кол-во знаков после запятой базового актива — фолбэк для шага лота. */
+          baseAssetPrecision?: number;
           quoteAmountPrecision?: string;
+          /** minNotional именно для MARKET-ордеров (бот шлёт только MARKET). */
+          quoteAmountPrecisionMarket?: string;
           quoteAssetPrecision?: number;
           takerCommission?: string;
         }>;
       };
       const s = data.symbols?.find((x) => x.symbol === sym);
       if (!s) {
-        return { ok: false, error: `Символ ${sym} не найден в exchangeInfo` };
+        return cacheError(`Символ ${sym} не найден в exchangeInfo`);
       }
-      const step =
+
+      // Шаг лота: baseSizePrecision → фолбэк baseAssetPrecision → фолбэк 1
+      // (целые единицы — консервативно: SELL просто округлится к меньшему).
+      let step =
         s.baseSizePrecision != null ? parseFloat(s.baseSizePrecision) : NaN;
-      if (!Number.isFinite(step) || step <= 0) {
-        return {
-          ok: false,
-          error: `baseSizePrecision не найден или невалиден для ${sym}`,
-        };
+      if (!(Number.isFinite(step) && step > 0)) {
+        if (
+          typeof s.baseAssetPrecision === 'number' &&
+          s.baseAssetPrecision >= 0
+        ) {
+          step = 10 ** -s.baseAssetPrecision;
+          this.log.warn(
+            `exchangeInfo: baseSizePrecision невалиден для ${sym}, fallback на baseAssetPrecision=${s.baseAssetPrecision} → step=${step}`,
+          );
+        } else {
+          step = 1;
+          this.log.warn(
+            `exchangeInfo: baseSizePrecision и baseAssetPrecision недоступны для ${sym}, fallback step=1`,
+          );
+        }
       }
-      const rawN =
+
+      // minNotional: для MARKET-ордеров — quoteAmountPrecisionMarket, иначе
+      // фолбэк на quoteAmountPrecision (LIMIT), иначе дефолт.
+      const rawMarketN =
+        s.quoteAmountPrecisionMarket != null
+          ? parseFloat(s.quoteAmountPrecisionMarket)
+          : NaN;
+      const rawLimitN =
         s.quoteAmountPrecision != null
           ? parseFloat(s.quoteAmountPrecision)
           : NaN;
+      const rawN =
+        Number.isFinite(rawMarketN) && rawMarketN > 0 ? rawMarketN : rawLimitN;
       const quoteAsset = (s.quoteAsset ?? 'USDT').trim();
       const baseAsset = (s.baseAsset ?? '').trim();
       const minNotionalQuote =
         Number.isFinite(rawN) && rawN > 0 ? rawN : defaultMinNotional;
       if (!(Number.isFinite(rawN) && rawN > 0)) {
         this.log.debug(
-          `exchangeInfo: quoteAmountPrecision не найден для ${sym}, используем ${defaultMinNotional} (${quoteAsset})`,
+          `exchangeInfo: quoteAmountPrecisionMarket/quoteAmountPrecision не найден для ${sym}, используем ${defaultMinNotional} (${quoteAsset})`,
         );
       }
       if (!baseAsset) {
-        return { ok: false, error: `baseAsset не задан для ${sym}` };
+        return cacheError(`baseAsset не задан для ${sym}`);
       }
       const takerCommissionRate =
         s.takerCommission != null ? parseFloat(s.takerCommission) : NaN;
       // quoteAssetPrecision — кол-во знаков после запятой для quoteOrderQty.
       // Без него MEXC отвечает 'amount scale is invalid' на слишком дробную сумму.
       const quoteAssetPrecision =
-        Number.isFinite(s.quoteAssetPrecision) && (s.quoteAssetPrecision as number) >= 0
+        Number.isFinite(s.quoteAssetPrecision) &&
+        (s.quoteAssetPrecision as number) >= 0
           ? (s.quoteAssetPrecision as number)
           : 8;
       // Отдельного minQty у MEXC нет — минимум равен шагу лота.
-      return {
+      const result: GetLotSizeFilterResult = {
         ok: true,
         lot: { minQty: step, stepSize: step },
         minNotionalQuote,
@@ -801,6 +929,11 @@ export class MexcSpotService {
           ? takerCommissionRate
           : undefined,
       };
+      this.exchangeInfoCache.set(sym, {
+        expiresAt: Date.now() + this.EXCHANGE_INFO_TTL_MS,
+        result,
+      });
+      return result;
     } catch (e) {
       const err = e as AxiosError<MexcErrorEnvelope>;
       return {
