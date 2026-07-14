@@ -201,10 +201,9 @@ export class TelegramService
 
     this.bot.hears(BTN_AUTO_OFF, async (ctx) => {
       if (!this.isTelegramAdmin(ctx)) return;
+      // Единственное подтверждение шлёт AutoTradeService.setEnabled →
+      // notifyStateChange, повторный ctx.reply тут дублировал сообщение.
       await this.autoTrade.setEnabled(false);
-      await ctx.reply('⏹ Остановлено', {
-        reply_markup: await this.mainKeyboardForUser(ctx),
-      });
     });
 
     // Снять авто-паузу (серия убытков), не выключая и не включая автоторговлю.
@@ -234,10 +233,9 @@ export class TelegramService
         return;
       }
       if (arg === 'off') {
+        // Единственное подтверждение шлёт AutoTradeService.setEnabled →
+        // notifyStateChange, повторный ctx.reply тут дублировал сообщение.
         await this.autoTrade.setEnabled(false);
-        await ctx.reply('⏹ Остановлено', {
-          reply_markup: await this.mainKeyboardForUser(ctx),
-        });
         return;
       }
       await ctx.reply('/autotrade on | off | status');

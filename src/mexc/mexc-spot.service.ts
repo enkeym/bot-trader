@@ -719,6 +719,8 @@ export class MexcSpotService {
         minNotionalQuote: number;
         baseAsset: string;
         quoteAsset: string;
+        /** Кол-во знаков после запятой, допустимое MEXC для quoteOrderQty (scale). */
+        quoteAssetPrecision: number;
         /** Доля (не проценты), например 0.0005 = 0.05%. Живьём подтверждено на MEXC. */
         takerCommissionRate?: number;
       }
@@ -747,6 +749,7 @@ export class MexcSpotService {
           quoteAsset?: string;
           baseSizePrecision?: string;
           quoteAmountPrecision?: string;
+          quoteAssetPrecision?: number;
           takerCommission?: string;
         }>;
       };
@@ -780,6 +783,12 @@ export class MexcSpotService {
       }
       const takerCommissionRate =
         s.takerCommission != null ? parseFloat(s.takerCommission) : NaN;
+      // quoteAssetPrecision — кол-во знаков после запятой для quoteOrderQty.
+      // Без него MEXC отвечает 'amount scale is invalid' на слишком дробную сумму.
+      const quoteAssetPrecision =
+        Number.isFinite(s.quoteAssetPrecision) && (s.quoteAssetPrecision as number) >= 0
+          ? (s.quoteAssetPrecision as number)
+          : 8;
       // Отдельного minQty у MEXC нет — минимум равен шагу лота.
       return {
         ok: true,
@@ -787,6 +796,7 @@ export class MexcSpotService {
         minNotionalQuote,
         baseAsset,
         quoteAsset,
+        quoteAssetPrecision,
         takerCommissionRate: Number.isFinite(takerCommissionRate)
           ? takerCommissionRate
           : undefined,

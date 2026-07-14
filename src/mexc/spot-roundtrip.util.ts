@@ -16,6 +16,17 @@ export function floorToLotSize(qty: number, stepSize: number): number {
 }
 
 /**
+ * Округляет вниз до N знаков после запятой (scale), не вверх — чтобы не
+ * превысить рассчитанный кэп/баланс. Используется для quoteOrderQty на MEXC,
+ * где превышение допустимого scale возвращает 'amount scale is invalid'.
+ */
+export function floorToDecimals(value: number, decimals: number): number {
+  if (!Number.isFinite(value) || value <= 0) return 0;
+  const factor = 10 ** Math.max(0, Math.floor(decimals));
+  return Math.floor(value * factor) / factor;
+}
+
+/**
  * Объём для MARKET SELL: не больше free и tracked, не ниже minQty после округления.
  */
 export function computeSellQuantity(params: {
