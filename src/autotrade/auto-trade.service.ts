@@ -103,7 +103,7 @@ export class AutoTradeService implements OnModuleInit, OnModuleDestroy {
     const ms = this.config.get<number>('autoTrade.intervalMs') ?? 180_000;
     this.intervalRef = setInterval(() => void this.tick(), ms);
     this.logger.log(
-      `Auto-trade tick каждые ${ms} ms · ${this.config.get<string>('bybit.spotBaseUrl') ?? 'https://api.bybit.com'}`,
+      `Auto-trade tick каждые ${ms} ms · ${this.config.get<string>('mexc.spotBaseUrl') ?? 'https://api.mexc.com'}`,
     );
   }
 
@@ -222,7 +222,7 @@ export class AutoTradeService implements OnModuleInit, OnModuleDestroy {
    * Разрешены ли НОВЫЕ входы. Открытая позиция сопровождается (SL/TP/трейлинг)
    * в любом случае — за это отвечает SimulationService, а не этот gate.
    * Порядок проверок — от дешёвых к дорогим: окно и пауза читаются из состояния,
-   * дневные лимиты идут в БД, circuit breaker дёргает Binance API.
+   * дневные лимиты идут в БД, circuit breaker дёргает MEXC API.
    */
   private async evaluateEntryGate(
     st: BotStateRow,
@@ -498,7 +498,7 @@ export class AutoTradeService implements OnModuleInit, OnModuleDestroy {
     if (o.status === 'UNRECONCILED') {
       return (
         `${testnetPrefix}🛑 Ордер отправлен, но исполнение НЕ подтверждено биржей.\n` +
-        'Бот заблокирован и досверяет ордер автоматически. Проверьте баланс на Bybit.'
+        'Бот заблокирован и досверяет ордер автоматически. Проверьте баланс на MEXC.'
       );
     }
 

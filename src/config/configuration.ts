@@ -11,37 +11,37 @@ export default () => ({
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean),
-  bybit: {
-    apiKey: process.env.BYBIT_API_KEY,
-    apiSecret: process.env.BYBIT_API_SECRET,
-    /** База API Bybit V5; по умолчанию продакшен (mainnet). */
-    spotBaseUrl: process.env.BYBIT_BASE_URL ?? 'https://api.bybit.com',
-    spotSymbol: process.env.BYBIT_SPOT_SYMBOL ?? 'SOLUSDT',
+  mexc: {
+    apiKey: process.env.MEXC_API_KEY,
+    apiSecret: process.env.MEXC_API_SECRET,
+    /** База API MEXC Spot; по умолчанию продакшен (публичного тестнета нет). */
+    spotBaseUrl: process.env.MEXC_BASE_URL ?? 'https://api.mexc.com',
+    spotSymbol: process.env.MEXC_SPOT_SYMBOL ?? 'SOLUSDT',
     /** 0 = выкл. Аварийный потолок quote на один MARKET BUY (USDT). Основной
      * ограничитель — MAX_NOTIONAL_EQUITY_PERCENT (доля эквити), иначе фиксированная
      * сумма не даёт объёму расти вместе с банком. */
-    spotMaxQuoteUsdt: parseFloat(process.env.BYBIT_SPOT_MAX_QUOTE_USDT ?? '0'),
+    spotMaxQuoteUsdt: parseFloat(process.env.MEXC_SPOT_MAX_QUOTE_USDT ?? '0'),
     /** 0 = выкл. Лимит стоимости открытой позиции (tracked × avgEntry) в USDT */
     roundtripMaxPositionUsdt: parseFloat(
-      process.env.BYBIT_SPOT_ROUNDTRIP_MAX_POSITION_USDT ?? '0',
+      process.env.MEXC_SPOT_ROUNDTRIP_MAX_POSITION_USDT ?? '0',
     ),
     /** 0 = выкл. Аварийный выход: падение марка от пика на N % */
     roundtripEmergencyDrawdownPercent: parseFloat(
-      process.env.BYBIT_SPOT_ROUNDTRIP_EMERGENCY_DRAWDOWN_PERCENT ?? '3',
+      process.env.MEXC_SPOT_ROUNDTRIP_EMERGENCY_DRAWDOWN_PERCENT ?? '3',
     ),
     /** 0 = выкл. Cooldown после SELL, закрывшего позицию, перед следующим BUY (мс) */
     buyCooldownAfterSellMs: parseInt(
-      process.env.BYBIT_SPOT_BUY_COOLDOWN_AFTER_SELL_MS ?? '600000',
+      process.env.MEXC_SPOT_BUY_COOLDOWN_AFTER_SELL_MS ?? '600000',
       10,
     ),
     /** 0 = выкл. Расхождение free базы vs учётной позиции в % (блокирует SELL если < tracked) */
     roundtripBalanceDivergenceMaxPct: parseFloat(
-      process.env.BYBIT_SPOT_BALANCE_DIVERGENCE_MAX_PCT ?? '3',
+      process.env.MEXC_SPOT_BALANCE_DIVERGENCE_MAX_PCT ?? '3',
     ),
     /** Окно допустимого сдвига timestamp для подписанных запросов (мс). */
     recvWindowMs: Math.min(
       60_000,
-      Math.max(1_000, parseInt(process.env.BYBIT_RECV_WINDOW_MS ?? '5000', 10)),
+      Math.max(1_000, parseInt(process.env.MEXC_RECV_WINDOW_MS ?? '5000', 10)),
     ),
   },
   fx: {
@@ -79,7 +79,7 @@ export default () => ({
       process.env.LOSS_STREAK_COOLDOWN_MS ?? '1800000',
       10,
     ),
-    /** Комиссия taker на одну сторону (%). Binance Spot по умолчанию 0.1. */
+    /** Комиссия taker на одну сторону (%). MEXC Spot по умолчанию 0.1. */
     spotTakerFeePercent: parseFloat(
       process.env.SPOT_TAKER_FEE_PERCENT ?? '0.1',
     ),
@@ -103,7 +103,7 @@ export default () => ({
     riskLossMult: parseFloat(process.env.RISK_LOSS_MULT ?? '0.5'),
     /**
      * Потолок одной сделки как доля эквити (%). Именно он масштабирует объём
-     * вместе с банком; абсолютные MAX_NOTIONAL_USDT / BINANCE_SPOT_MAX_QUOTE_USDT
+     * вместе с банком; абсолютные MAX_NOTIONAL_USDT / MEXC_SPOT_MAX_QUOTE_USDT
      * остаются аварийным ограничителем (0 = выкл).
      */
     maxNotionalEquityPercent: parseFloat(
@@ -303,14 +303,14 @@ export default () => ({
   },
   marketStats: {
     cacheTtlSec: parseInt(process.env.MARKET_STATS_CACHE_TTL_SEC ?? '120', 10),
-    /** Символ для /api/v3/klines; пусто = BINANCE_SPOT_SYMBOL */
+    /** Символ для /api/v3/klines; пусто = MEXC_SPOT_SYMBOL */
     klinesSymbol: (process.env.MARKET_STATS_SYMBOL ?? '').trim(),
     fallbackKlinesSymbol: (
       process.env.MARKET_STATS_FALLBACK_SYMBOL ?? 'BTCUSDT'
     ).trim(),
   },
   scanner: {
-    /** Включить мультивалютный сканер и ротацию. Выкл = торговля BINANCE_SPOT_SYMBOL. */
+    /** Включить мультивалютный сканер и ротацию. Выкл = торговля MEXC_SPOT_SYMBOL. */
     enabled: (process.env.SCANNER_ENABLED ?? 'false') === 'true',
     /** Сколько топ-символов по обороту 24ч держать во вселенной. */
     universeSize: parseInt(process.env.SCANNER_UNIVERSE_SIZE ?? '30', 10),

@@ -4,10 +4,10 @@ import { createHash, randomUUID } from 'crypto';
 import { and, asc, desc, eq, gte, lt } from 'drizzle-orm';
 import { AuditService } from '../audit/audit.service';
 import {
-  BybitSpotService,
+  MexcSpotService,
   SpotOrderFillOutcome,
   SpotTicker24hrResult,
-} from '../bybit/bybit-spot.service';
+} from '../mexc/mexc-spot.service';
 import {
   applyBuyFill,
   applySellFill,
@@ -18,7 +18,7 @@ import {
   priceHitsEmergencyDrawdown,
   priceHitsStopLoss,
   priceHitsTakeProfit,
-} from '../bybit/spot-roundtrip.util';
+} from '../mexc/spot-roundtrip.util';
 import { DrizzleService } from '../drizzle/drizzle.service';
 import {
   auditLog,
@@ -138,8 +138,8 @@ export class SimulationService {
     private readonly audit: AuditService,
     private readonly config: ConfigService,
     private readonly drizzle: DrizzleService,
-    // Адаптер биржи Bybit (историческое имя поля сохранено ради минимального диффа).
-    private readonly binanceSpot: BybitSpotService,
+    // Адаптер биржи MEXC (историческое имя поля сохранено ради минимального диффа).
+    private readonly binanceSpot: MexcSpotService,
     private readonly regime: RegimeService,
     private readonly ai: DeepSeekService,
     private readonly scanner: SymbolScannerService,
@@ -156,15 +156,15 @@ export class SimulationService {
   }): Promise<SimulationTickResult> {
     const { notionalCap, allowEntries } = p;
     const spotBaseUrl =
-      this.config.get<string>('bybit.spotBaseUrl') ?? 'https://api.bybit.com';
+      this.config.get<string>('mexc.spotBaseUrl') ?? 'https://api.mexc.com';
     const isTestnet = spotBaseUrl.includes('testnet');
     const executionMode = this.config.get<string>('executionMode');
     const configSymbol =
-      this.config.get<string>('bybit.spotSymbol') ?? 'SOLUSDT';
+      this.config.get<string>('mexc.spotSymbol') ?? 'SOLUSDT';
 
     if (!this.binanceSpot.spotExecutionAllowed()) {
       await this.audit.log('warn', 'spot_execution_blocked', {
-        message: 'Нет BYBIT_API_KEY / BYBIT_API_SECRET.',
+        message: 'Нет MEXC_API_KEY / MEXC_API_SECRET.',
       });
       return this.skipResult(executionMode, isTestnet);
     }
@@ -193,7 +193,7 @@ export class SimulationService {
     }
 
     // Управление открытой позицией — строго по сохранённому символу, независимо
-    // от SCANNER_ENABLED/BYBIT_SPOT_SYMBOL: смена конфигурации на лету не должна
+    // от SCANNER_ENABLED/MEXC_SPOT_SYMBOL: смена конфигурации на лету не должна
     // переключить бота на чужую монету, пока позиция открыта.
     if (tracked > 0) {
       if (!st?.activeSymbol) {
@@ -208,7 +208,7 @@ export class SimulationService {
       return watchdog ?? res;
     }
 
-    // Позиции нет и входы запрещены — не тратим квоту Binance и вызовы AI.
+    // Позиции нет и входы запрещены — не тратим квоту MEXC и вызовы AI.
     if (!allowEntries) {
       return this.skipResult(executionMode, isTestnet);
     }
@@ -442,7 +442,7 @@ export class SimulationService {
   /**
    * Открыта позиция (tracked>0), но символ не сохранён — legacy-состояние или
    * гонка. Не гадаем (это могла быть любая монета из истории) — блокируем тик
-   * и шлём алерт вместо того, чтобы молча взять BYBIT_SPOT_SYMBOL (§2.1).
+   * и шлём алерт вместо того, чтобы молча взять MEXC_SPOT_SYMBOL (§2.1).
    */
   private async blockMissingActiveSymbol(
     tracked: number,
@@ -458,7 +458,7 @@ export class SimulationService {
       payload: {
         error:
           `Открыта позиция (учтено ${tracked}), но символ не сохранён (activeSymbol пуст) — ` +
-          'бот не знает, какую монету вести. Сопровождение остановлено. Сверьте позицию на Bybit вручную.',
+          'бот не знает, какую монету вести. Сопровождение остановлено. Сверьте позицию на MEXC вручную.',
       } as Record<string, unknown>,
     });
     return {
@@ -505,7 +505,7 @@ export class SimulationService {
       payload: {
         error:
           `Позиция без контроля: ${this.positionWatchdogFailStreak} тиков подряд не удалось ` +
-          `получить цену/баланс по ${symbol}. SL/TP/трейлинг не обновляются. Проверьте API Bybit и позицию вручную.`,
+          `получить цену/баланс по ${symbol}. SL/TP/трейлинг не обновляются. Проверьте API MEXC и позицию вручную.`,
       } as Record<string, unknown>,
     });
     return {
@@ -613,7 +613,7 @@ export class SimulationService {
     } = p;
 
     const emergencyPct =
-      this.config.get<number>('bybit.roundtripEmergencyDrawdownPercent') ?? 0;
+      this.config.get<number>('mexc.roundtripEmergencyDrawdownPercent') ?? 0;
 
     const feePct = this.config.get<number>('strategy.spotTakerFeePercent') ?? 0;
     const minNetTpPct =
@@ -771,11 +771,11 @@ export class SimulationService {
     const row = bal.balances.find((b) => b.asset === baseAsset);
     const freeBase = row != null ? parseFloat(row.free) : 0;
 
-    // Заявленное поведение BYBIT_SPOT_BALANCE_DIVERGENCE_MAX_PCT: сильное
+    // Заявленное поведение MEXC_SPOT_BALANCE_DIVERGENCE_MAX_PCT: сильное
     // расхождение free базы и учтённой позиции = чужие движения по счёту —
     // SELL не отправляем, чтобы не продать не своё/не то количество.
     const divMaxPct =
-      this.config.get<number>('bybit.roundtripBalanceDivergenceMaxPct') ?? 0;
+      this.config.get<number>('mexc.roundtripBalanceDivergenceMaxPct') ?? 0;
     if (divMaxPct > 0) {
       const { block, deviationPct } = balanceDivergenceBlocksRoundtrip({
         freeBase,
@@ -804,7 +804,7 @@ export class SimulationService {
             error:
               `SELL заблокирован: расхождение баланса ${baseAsset} ` +
               `(свободно ${freeBase}, учтено ${tracked}, отклонение ${deviationPct.toFixed(2)}%). ` +
-              'Сверьте счёт на Bybit вручную.',
+              'Сверьте счёт на MEXC вручную.',
           } as Record<string, unknown>,
         });
         return {
@@ -888,7 +888,7 @@ export class SimulationService {
               error:
                 `Позиция брошена как пыль: ${tracked} ${baseAsset} ≈ ` +
                 `${dustValueUsdt.toFixed(2)} ${quoteAsset} ниже минимального ордера биржи. ` +
-                'Монеты остаются на балансе Bybit.',
+                'Монеты остаются на балансе MEXC.',
             } as Record<string, unknown>,
           });
         return {
@@ -1163,7 +1163,7 @@ export class SimulationService {
     } = p;
 
     const cooldownMs =
-      this.config.get<number>('bybit.buyCooldownAfterSellMs') ?? 0;
+      this.config.get<number>('mexc.buyCooldownAfterSellMs') ?? 0;
     if (cooldownMs > 0 && lastSellAt != null) {
       const elapsed = Date.now() - lastSellAt.getTime();
       if (elapsed < cooldownMs) {
@@ -1243,11 +1243,11 @@ export class SimulationService {
       riskPercent,
     });
     // Потолок в долях эквити — растёт вместе с банком. Абсолютные лимиты
-    // (BINANCE_SPOT_MAX_QUOTE_USDT, MAX_NOTIONAL_USDT) применяются, только если заданы.
+    // (MEXC_SPOT_MAX_QUOTE_USDT, MAX_NOTIONAL_USDT) применяются, только если заданы.
     const equityCap = this.risk.notionalCapForEquity(equity);
-    const maxQuote = this.config.get<number>('bybit.spotMaxQuoteUsdt') ?? 0;
+    const maxQuote = this.config.get<number>('mexc.spotMaxQuoteUsdt') ?? 0;
     const maxPosQuote =
-      this.config.get<number>('bybit.roundtripMaxPositionUsdt') ?? 0;
+      this.config.get<number>('mexc.roundtripMaxPositionUsdt') ?? 0;
 
     // Нулевой лимит = «выключен», а не «торговать на ноль» — в min такие не берём.
     const caps = [riskNotional, equityCap];
@@ -2327,9 +2327,9 @@ export class SimulationService {
    */
   async buildTelegramTradingReport(): Promise<string> {
     const defaultSymbol =
-      this.config.get<string>('bybit.spotSymbol') ?? 'SOLUSDT';
+      this.config.get<string>('mexc.spotSymbol') ?? 'SOLUSDT';
     const spotBaseUrl =
-      this.config.get<string>('bybit.spotBaseUrl') ?? 'https://api.bybit.com';
+      this.config.get<string>('mexc.spotBaseUrl') ?? 'https://api.mexc.com';
     const isTestnet = spotBaseUrl.includes('testnet');
     const hasKeys = this.binanceSpot.spotExecutionAllowed();
 
@@ -2579,7 +2579,7 @@ export class SimulationService {
   }
 
   async buildTelegramTradingHistoryReport(): Promise<string> {
-    const symbol = this.config.get<string>('bybit.spotSymbol') ?? 'SOLUSDT';
+    const symbol = this.config.get<string>('mexc.spotSymbol') ?? 'SOLUSDT';
     const pairFil = await this.binanceSpot.getLotSizeFilter(symbol);
     const baseAsset = pairFil.ok
       ? pairFil.baseAsset

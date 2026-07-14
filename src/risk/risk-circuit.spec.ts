@@ -1,5 +1,5 @@
 import { ConfigService } from '@nestjs/config';
-import { BybitSpotService } from '../bybit/bybit-spot.service';
+import { MexcSpotService } from '../mexc/mexc-spot.service';
 import { CapitalService } from '../capital/capital.service';
 import { DrizzleService } from '../drizzle/drizzle.service';
 import { RiskService } from './risk.service';
@@ -26,7 +26,7 @@ const makeRisk = (p: {
   const spot = {
     getSpotEquityUsdt: () =>
       Promise.resolve(queue.shift() ?? { ok: false, error: 'exhausted' }),
-  } as unknown as BybitSpotService;
+  } as unknown as MexcSpotService;
   const drizzle = {} as DrizzleService;
   return new RiskService(config, drizzle, spot, capital);
 };

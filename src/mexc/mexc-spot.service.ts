@@ -1,0 +1,761 @@
+import { Injectable, Logger } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import axios, { AxiosError } from 'axios';
+import { createHmac } from 'crypto';
+import type { LotSizeFilter } from './spot-roundtrip.util';
+
+/** Ошибка MEXC (Binance-совместимый формат): { code, msg }. */
+interface MexcErrorEnvelope {
+  code?: number;
+  msg?: string;
+}
+
+/**
+ * Подпись MEXC Spot: HMAC_SHA256(secret, queryString), hex в нижнем регистре.
+ * queryString — те же параметры (включая timestamp/recvWindow), что уходят в
+ * запросе, в том же порядке. Проще схемы Bybit: без доп. префикса ts+key+recvWindow.
+ */
+export function signMexc(secret: string, queryString: string): string {
+  return createHmac('sha256', secret).update(queryString).digest('hex');
+}
+
+/** Стабильный queryString: значения как есть, разделитель &, без сортировки. */
+export function toQueryString(params: Record<string, string | number>): string {
+  return Object.keys(params)
+    .map((k) => `${k}=${params[k]}`)
+    .join('&');
+}
+
+/** Ошибка рассинхрона времени MEXC (Binance-код -1021, вне recvWindow). */
+function isMexcTimeError(err: MexcErrorEnvelope | null): boolean {
+  if (!err) return false;
+  if (err.code === -1021) return true;
+  const m = err.msg ?? '';
+  return m.includes('recvWindow') || m.includes('Timestamp for this request');
+}
+
+export type SpotMarketOrderResult =
+  | { ok: true; data: Record<string, unknown> }
+  | { ok: false; error: string; code?: number };
+
+/** Ответ, эквивалентный GET /api/v3/ticker/24hr (нормализован). */
+export type SpotTicker24hrResult =
+  | {
+      ok: true;
+      lastPrice: number;
+      priceChangePercent: number;
+      highPrice: number;
+      lowPrice: number;
+      volume: number;
+    }
+  | { ok: false; error: string };
+
+interface MexcTickerRow {
+  symbol?: string;
+  lastPrice?: string;
+  priceChangePercent?: string;
+  highPrice?: string;
+  lowPrice?: string;
+  volume?: string;
+  quoteVolume?: string;
+}
+
+interface MexcBalance {
+  asset?: string;
+  free?: string;
+  locked?: string;
+}
+
+interface MexcOrderFill {
+  price?: string;
+  qty?: string;
+  commission?: string;
+  commissionAsset?: string;
+}
+
+interface MexcOrderRow {
+  orderId?: string;
+  status?: string;
+  executedQty?: string;
+  cummulativeQuoteQty?: string;
+  fills?: MexcOrderFill[];
+}
+
+/**
+ * Исход запроса филла:
+ * - filled — ордер исполнен (есть количество и сумма);
+ * - empty — биржа завершила ордер без исполнения (CANCELED/REJECTED/EXPIRED) —
+ *   деньги не потрачены;
+ * - unknown — подтверждение не получено: считать ордер НЕИЗВЕСТНЫМ, а не пустым.
+ */
+export type SpotOrderFillOutcome = 'filled' | 'empty' | 'unknown';
+
+export interface SpotOrderFill {
+  cumExecQty: string;
+  cumExecValue: string;
+  avgPrice: string;
+  orderStatus: string;
+  /** Суммарная комиссия ордера: для spot BUY — в base-монете, для SELL — в quote. */
+  cumExecFee: string;
+  outcome: SpotOrderFillOutcome;
+}
+
+/** Статусы MEXC, при которых ордер завершён без исполнения. */
+const TERMINAL_EMPTY_STATUSES = new Set(['CANCELED', 'REJECTED', 'EXPIRED']);
+
+@Injectable()
+export class MexcSpotService {
+  private readonly log = new Logger(MexcSpotService.name);
+
+  /** Смещение serverTime − Date.now() из GET /api/v3/time. */
+  private serverTimeOffsetMs = 0;
+
+  private lastServerSyncAt = 0;
+
+  private syncPromise: Promise<void> | null = null;
+
+  constructor(private readonly config: ConfigService) {}
+
+  private getBaseUrl(): string {
+    return (
+      this.config.get<string>('mexc.spotBaseUrl') ?? 'https://api.mexc.com'
+    );
+  }
+
+  private getCredentials(): { key: string; secret: string } | null {
+    const key = this.config.get<string>('mexc.apiKey');
+    const secret = this.config.get<string>('mexc.apiSecret');
+    if (!key?.trim() || !secret?.trim()) return null;
+    return { key: key.trim(), secret: secret.trim() };
+  }
+
+  /** Есть ли ключи для подписанных запросов Spot. */
+  spotExecutionAllowed(): boolean {
+    return this.getCredentials() != null;
+  }
+
+  private recvWindow(): number {
+    return this.config.get<number>('mexc.recvWindowMs') ?? 5_000;
+  }
+
+  /** Timestamp для подписи: по часам MEXC, не только по локальным. */
+  private signedTimestamp(): number {
+    return Date.now() + this.serverTimeOffsetMs;
+  }
+
+  private async sleep(ms: number): Promise<void> {
+    await new Promise<void>((resolve) => setTimeout(resolve, ms));
+  }
+
+  /** Синхронизация с GET /api/v3/time; кэш ~1 мин, при ошибке -1021 — принудительно. */
+  private async ensureServerTime(force = false): Promise<void> {
+    const now = Date.now();
+    if (
+      !force &&
+      now - this.lastServerSyncAt < 60_000 &&
+      this.lastServerSyncAt > 0
+    ) {
+      return;
+    }
+    if (this.syncPromise) {
+      await this.syncPromise;
+      return;
+    }
+    this.syncPromise = (async () => {
+      const base = this.getBaseUrl().replace(/\/$/, '');
+      try {
+        const res = await axios.get(`${base}/api/v3/time`, {
+          timeout: 10_000,
+          validateStatus: () => true,
+        });
+        if (res.status >= 200 && res.status < 300) {
+          const serverTime = (res.data as { serverTime?: number }).serverTime;
+          if (typeof serverTime === 'number') {
+            this.serverTimeOffsetMs = serverTime - Date.now();
+            this.lastServerSyncAt = Date.now();
+            return;
+          }
+        }
+        this.log.warn(`GET /api/v3/time неожиданный ответ: HTTP ${res.status}`);
+      } catch (e) {
+        this.log.warn(
+          `GET /api/v3/time: ${e instanceof Error ? e.message : String(e)}`,
+        );
+      }
+    })();
+    try {
+      await this.syncPromise;
+    } finally {
+      this.syncPromise = null;
+    }
+  }
+
+  /** Подписанный queryString: params + timestamp/recvWindow + signature. */
+  private signedQuery(
+    cred: { key: string; secret: string },
+    params: Record<string, string | number>,
+  ): string {
+    const full: Record<string, string | number> = {
+      ...params,
+      recvWindow: this.recvWindow(),
+      timestamp: this.signedTimestamp(),
+    };
+    const qs = toQueryString(full);
+    const signature = signMexc(cred.secret, qs);
+    return `${qs}&signature=${signature}`;
+  }
+
+  /**
+   * Рыночный ордер Spot.
+   * BUY — по quoteOrderQty (USDT).
+   * SELL — по quantity (базовый актив).
+   * Ответ create НЕ содержит executedQty/cummulativeQuoteQty (создание
+   * асинхронно) → детали филла добираются через fetchOrderFill.
+   */
+  async placeMarketOrder(params: {
+    symbol: string;
+    side: 'BUY' | 'SELL';
+    quoteOrderQty?: number;
+    quantity?: number;
+  }): Promise<SpotMarketOrderResult> {
+    const cred = this.getCredentials();
+    if (!cred) {
+      return { ok: false, error: 'Нет MEXC_API_KEY / MEXC_API_SECRET' };
+    }
+
+    const base: Record<string, string | number> = {
+      symbol: params.symbol,
+      side: params.side,
+      type: 'MARKET',
+    };
+    if (params.side === 'BUY') {
+      if (params.quoteOrderQty == null || params.quoteOrderQty <= 0) {
+        return { ok: false, error: 'BUY требует quoteOrderQty > 0' };
+      }
+      base.quoteOrderQty = Number(params.quoteOrderQty.toFixed(8));
+    } else {
+      if (params.quantity == null || params.quantity <= 0) {
+        return { ok: false, error: 'SELL требует quantity > 0' };
+      }
+      base.quantity = Number(params.quantity.toFixed(8));
+    }
+
+    await this.ensureServerTime();
+    const url = `${this.getBaseUrl().replace(/\/$/, '')}/api/v3/order`;
+
+    const doPost = async () => {
+      const qs = this.signedQuery(cred, base);
+      return axios.post(`${url}?${qs}`, null, {
+        headers: { 'X-MEXC-APIKEY': cred.key },
+        timeout: 30_000,
+        validateStatus: () => true,
+      });
+    };
+
+    try {
+      let res = await doPost();
+      let err = res.data as MexcErrorEnvelope;
+      if ((res.status < 200 || res.status >= 300) && isMexcTimeError(err)) {
+        this.lastServerSyncAt = 0;
+        await this.ensureServerTime(true);
+        res = await doPost();
+        err = res.data as MexcErrorEnvelope;
+      }
+      if (res.status >= 200 && res.status < 300) {
+        const orderId = (res.data as { orderId?: string | number })?.orderId;
+        if (orderId == null) {
+          return { ok: false, error: 'MEXC не вернул orderId' };
+        }
+        const fill = await this.fetchOrderFill(
+          cred,
+          params.symbol,
+          String(orderId),
+        );
+        return {
+          ok: true,
+          data: {
+            orderId: String(orderId),
+            executedQty: fill.cumExecQty,
+            cummulativeQuoteQty: fill.cumExecValue,
+            avgPrice: fill.avgPrice,
+            status: fill.orderStatus,
+            cumExecFee: fill.cumExecFee,
+            fillOutcome: fill.outcome,
+          },
+        };
+      }
+      return {
+        ok: false,
+        error: err?.msg ?? `HTTP ${res.status}`,
+        code: err?.code,
+      };
+    } catch (e) {
+      const axErr = e as AxiosError<MexcErrorEnvelope>;
+      const data = axErr.response?.data;
+      return {
+        ok: false,
+        error: data?.msg ?? axErr.message ?? 'Unknown error',
+        code: data?.code,
+      };
+    }
+  }
+
+  /**
+   * Добор деталей исполнения market-ордера: создание асинхронно, поэтому
+   * поллим GET /api/v3/order, пока не увидим executedQty > 0.
+   * Если так и не дождались — возвращаем нули с orderId (позиция не теряется:
+   * вызывающий фиксирует ордер и может добрать филл на следующем тике).
+   */
+  private async fetchOrderFill(
+    cred: { key: string; secret: string },
+    symbol: string,
+    orderId: string,
+  ): Promise<SpotOrderFill> {
+    const attempts = 10;
+    for (let i = 0; i < attempts; i++) {
+      const row = await this.queryOrder(cred, symbol, orderId);
+      if (row) {
+        const execQty = Number(row.executedQty ?? '0');
+        if (execQty > 0) {
+          const quoteQty = row.cummulativeQuoteQty ?? '0';
+          const avgPrice =
+            execQty > 0 && Number(quoteQty) > 0
+              ? String(Number(quoteQty) / execQty)
+              : '';
+          const cumExecFee = (row.fills ?? []).reduce(
+            (sum, f) => sum + (Number(f.commission ?? '0') || 0),
+            0,
+          );
+          return {
+            cumExecQty: row.executedQty ?? '0',
+            cumExecValue: quoteQty,
+            avgPrice,
+            orderStatus: row.status ?? '',
+            cumExecFee: String(cumExecFee),
+            outcome: 'filled',
+          };
+        }
+        // Ордер завершён без исполнения — деньги не списаны, это не «нули по таймауту».
+        if (TERMINAL_EMPTY_STATUSES.has(row.status ?? '')) {
+          return {
+            cumExecQty: '0',
+            cumExecValue: '0',
+            avgPrice: '',
+            orderStatus: row.status ?? '',
+            cumExecFee: '0',
+            outcome: 'empty',
+          };
+        }
+      }
+      // Экспоненциальный backoff: суммарно ≈ 15 с ожидания филла.
+      await this.sleep(Math.min(2_000, Math.round(300 * 1.35 ** i)));
+    }
+    this.log.warn(
+      `Филл ордера ${orderId} (${symbol}) не подтверждён за ${attempts} попыток — outcome=unknown`,
+    );
+    return {
+      cumExecQty: '0',
+      cumExecValue: '0',
+      avgPrice: '',
+      orderStatus: '',
+      cumExecFee: '0',
+      outcome: 'unknown',
+    };
+  }
+
+  /**
+   * Публичная досверка филла по orderId — для reconciliation на следующих тиках,
+   * когда placeMarketOrder вернул fillOutcome=unknown.
+   */
+  async getOrderFill(
+    symbol: string,
+    orderId: string,
+  ): Promise<{ ok: false; error: string } | ({ ok: true } & SpotOrderFill)> {
+    const cred = this.getCredentials();
+    if (!cred) {
+      return { ok: false, error: 'Нет MEXC_API_KEY / MEXC_API_SECRET' };
+    }
+    const fill = await this.fetchOrderFill(cred, symbol, orderId);
+    return { ok: true, ...fill };
+  }
+
+  private async queryOrder(
+    cred: { key: string; secret: string },
+    symbol: string,
+    orderId: string,
+  ): Promise<MexcOrderRow | null> {
+    const base = this.getBaseUrl().replace(/\/$/, '');
+    try {
+      await this.ensureServerTime();
+      const qs = this.signedQuery(cred, { symbol, orderId });
+      const res = await axios.get(`${base}/api/v3/order?${qs}`, {
+        headers: { 'X-MEXC-APIKEY': cred.key },
+        timeout: 15_000,
+        validateStatus: () => true,
+      });
+      if (res.status >= 200 && res.status < 300) {
+        return res.data as MexcOrderRow;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Балансы Spot-аккаунта (GET /api/v3/account), нормализованы под общий контракт. */
+  async getAccountBalances(): Promise<
+    | {
+        ok: true;
+        balances: Array<{ asset: string; free: string; locked: string }>;
+      }
+    | { ok: false; error: string }
+  > {
+    const cred = this.getCredentials();
+    if (!cred) {
+      return { ok: false, error: 'Нет MEXC_API_KEY / MEXC_API_SECRET' };
+    }
+    const base = this.getBaseUrl().replace(/\/$/, '');
+
+    const fetchOnce = async () => {
+      await this.ensureServerTime();
+      const qs = this.signedQuery(cred, {});
+      return axios.get(`${base}/api/v3/account?${qs}`, {
+        headers: { 'X-MEXC-APIKEY': cred.key },
+        timeout: 30_000,
+        validateStatus: () => true,
+      });
+    };
+
+    try {
+      let res = await fetchOnce();
+      let err = res.data as MexcErrorEnvelope;
+      if ((res.status < 200 || res.status >= 300) && isMexcTimeError(err)) {
+        this.lastServerSyncAt = 0;
+        await this.ensureServerTime(true);
+        res = await fetchOnce();
+        err = res.data as MexcErrorEnvelope;
+      }
+      if (res.status >= 200 && res.status < 300) {
+        const data = res.data as { balances?: MexcBalance[] };
+        const balances = (data.balances ?? []).map((b) => ({
+          asset: b.asset ?? '',
+          free: b.free ?? '0',
+          locked: b.locked ?? '0',
+        }));
+        return { ok: true, balances };
+      }
+      return { ok: false, error: err?.msg ?? `HTTP ${res.status}` };
+    } catch (e) {
+      const axErr = e as AxiosError<MexcErrorEnvelope>;
+      return {
+        ok: false,
+        error: axErr.response?.data?.msg ?? axErr.message ?? 'Unknown error',
+      };
+    }
+  }
+
+  /** Все цены Spot одним запросом (GET /api/v3/ticker/price без symbol). */
+  private async getAllTickerPrices(): Promise<
+    { ok: true; prices: Map<string, number> } | { ok: false; error: string }
+  > {
+    const base = this.getBaseUrl().replace(/\/$/, '');
+    try {
+      const res = await axios.get(`${base}/api/v3/ticker/price`, {
+        timeout: 20_000,
+        validateStatus: () => true,
+      });
+      if (res.status < 200 || res.status >= 300) {
+        const err = res.data as MexcErrorEnvelope;
+        return { ok: false, error: err?.msg ?? `HTTP ${res.status}` };
+      }
+      const rows = res.data as Array<{ symbol?: string; price?: string }>;
+      if (!Array.isArray(rows)) {
+        return { ok: false, error: 'Неожиданный ответ ticker/price' };
+      }
+      const prices = new Map<string, number>();
+      for (const r of rows) {
+        const n = r.price != null ? parseFloat(r.price) : NaN;
+        if (r.symbol && Number.isFinite(n) && n > 0) prices.set(r.symbol, n);
+      }
+      return { ok: true, prices };
+    } catch (e) {
+      const err = e as AxiosError<MexcErrorEnvelope>;
+      return {
+        ok: false,
+        error: err.response?.data?.msg ?? err.message ?? 'Unknown error',
+      };
+    }
+  }
+
+  /**
+   * Эквити всего Spot-счёта в USDT — база для статистики банка. MEXC не отдаёт
+   * готовый totalEquity (в отличие от Bybit UNIFIED), поэтому считаем по ВСЕМ
+   * активам: баланс × цена к USDT (фолбэк через *BTC-пару). Активы без пары —
+   * пыль/делистинг — пропускаем.
+   */
+  async getSpotEquityUsdt(): Promise<
+    { ok: true; equityUsdt: number } | { ok: false; error: string }
+  > {
+    const bal = await this.getAccountBalances();
+    if (!bal.ok) return { ok: false, error: bal.error };
+
+    const tickers = await this.getAllTickerPrices();
+    if (!tickers.ok) return { ok: false, error: tickers.error };
+
+    const { prices } = tickers;
+    const btcUsdt = prices.get('BTCUSDT') ?? NaN;
+    let equity = 0;
+
+    for (const b of bal.balances) {
+      const total = parseFloat(b.free) + parseFloat(b.locked);
+      if (!Number.isFinite(total) || total <= 0) continue;
+
+      if (b.asset === 'USDT') {
+        equity += total;
+        continue;
+      }
+      const direct = prices.get(`${b.asset}USDT`);
+      if (direct != null) {
+        equity += total * direct;
+        continue;
+      }
+      const viaBtc = prices.get(`${b.asset}BTC`);
+      if (viaBtc != null && Number.isFinite(btcUsdt)) {
+        equity += total * viaBtc * btcUsdt;
+      }
+    }
+
+    return { ok: true, equityUsdt: Number(equity.toFixed(8)) };
+  }
+
+  /** Публичный тикер (без ключей). */
+  async getTickerPrice(
+    symbol: string,
+  ): Promise<{ ok: true; price: number } | { ok: false; error: string }> {
+    const base = this.getBaseUrl().replace(/\/$/, '');
+    const sym = symbol.trim().toUpperCase();
+    try {
+      const res = await axios.get(`${base}/api/v3/ticker/price`, {
+        params: { symbol: sym },
+        timeout: 15_000,
+        validateStatus: () => true,
+      });
+      if (res.status >= 200 && res.status < 300) {
+        const p = (res.data as { price?: string }).price;
+        const n = p != null ? parseFloat(String(p)) : NaN;
+        if (Number.isFinite(n) && n > 0) {
+          return { ok: true, price: n };
+        }
+      }
+      const err = res.data as MexcErrorEnvelope;
+      return { ok: false, error: err?.msg ?? `HTTP ${res.status}` };
+    } catch (e) {
+      const err = e as AxiosError<MexcErrorEnvelope>;
+      return {
+        ok: false,
+        error: err.response?.data?.msg ?? err.message ?? 'Unknown error',
+      };
+    }
+  }
+
+  /**
+   * Публичная сводка 24h по символу (GET /api/v3/ticker/24hr). Важно: у MEXC
+   * (в отличие от настоящего Binance) priceChangePercent — ДОЛЯ (0.05 = 5%),
+   * а не готовый процент — проверено вживую на SOLUSDT, поэтому ×100.
+   */
+  async getTicker24hr(symbol: string): Promise<SpotTicker24hrResult> {
+    const base = this.getBaseUrl().replace(/\/$/, '');
+    const sym = symbol.trim().toUpperCase();
+    try {
+      const res = await axios.get(`${base}/api/v3/ticker/24hr`, {
+        params: { symbol: sym },
+        timeout: 15_000,
+        validateStatus: () => true,
+      });
+      if (res.status >= 200 && res.status < 300) {
+        const d = res.data as MexcTickerRow;
+        const lastPrice = d.lastPrice != null ? parseFloat(d.lastPrice) : NaN;
+        const priceChangePercent =
+          d.priceChangePercent != null
+            ? parseFloat(d.priceChangePercent) * 100
+            : NaN;
+        const highPrice = d.highPrice != null ? parseFloat(d.highPrice) : NaN;
+        const lowPrice = d.lowPrice != null ? parseFloat(d.lowPrice) : NaN;
+        const volume = d.volume != null ? parseFloat(d.volume) : NaN;
+        if (
+          Number.isFinite(lastPrice) &&
+          lastPrice > 0 &&
+          Number.isFinite(priceChangePercent) &&
+          Number.isFinite(highPrice) &&
+          Number.isFinite(lowPrice) &&
+          Number.isFinite(volume)
+        ) {
+          return {
+            ok: true,
+            lastPrice,
+            priceChangePercent,
+            highPrice,
+            lowPrice,
+            volume,
+          };
+        }
+      }
+      const err = res.data as MexcErrorEnvelope;
+      return { ok: false, error: err?.msg ?? `HTTP ${res.status}` };
+    } catch (e) {
+      const err = e as AxiosError<MexcErrorEnvelope>;
+      return {
+        ok: false,
+        error: err.response?.data?.msg ?? err.message ?? 'Unknown error',
+      };
+    }
+  }
+
+  /**
+   * LOT_SIZE / min notional для символа (GET /api/v3/exchangeInfo). У MEXC нет
+   * отдельного объекта LOT_SIZE-фильтра (в отличие от Binance/Bybit) — шаг и
+   * минимальный лот заданы полем baseSizePrecision прямо на символе, минимальный
+   * notional — quoteAmountPrecision. Проверено на SOLUSDT.
+   */
+  async getLotSizeFilter(symbol: string): Promise<
+    | {
+        ok: true;
+        lot: LotSizeFilter;
+        minNotionalQuote: number;
+        baseAsset: string;
+        quoteAsset: string;
+      }
+    | { ok: false; error: string }
+  > {
+    const base = this.getBaseUrl().replace(/\/$/, '');
+    const sym = symbol.trim().toUpperCase();
+    const defaultMinNotional = 5;
+    try {
+      const res = await axios.get(`${base}/api/v3/exchangeInfo`, {
+        params: { symbol: sym },
+        timeout: 15_000,
+        validateStatus: () => true,
+      });
+      if (res.status < 200 || res.status >= 300) {
+        const err = res.data as MexcErrorEnvelope;
+        return { ok: false, error: err?.msg ?? `HTTP ${res.status}` };
+      }
+      const data = res.data as {
+        symbols?: Array<{
+          symbol: string;
+          baseAsset?: string;
+          quoteAsset?: string;
+          baseSizePrecision?: string;
+          quoteAmountPrecision?: string;
+        }>;
+      };
+      const s = data.symbols?.find((x) => x.symbol === sym);
+      if (!s) {
+        return { ok: false, error: `Символ ${sym} не найден в exchangeInfo` };
+      }
+      const step =
+        s.baseSizePrecision != null ? parseFloat(s.baseSizePrecision) : NaN;
+      if (!Number.isFinite(step) || step <= 0) {
+        return {
+          ok: false,
+          error: `baseSizePrecision не найден или невалиден для ${sym}`,
+        };
+      }
+      const rawN =
+        s.quoteAmountPrecision != null
+          ? parseFloat(s.quoteAmountPrecision)
+          : NaN;
+      const quoteAsset = (s.quoteAsset ?? 'USDT').trim();
+      const baseAsset = (s.baseAsset ?? '').trim();
+      const minNotionalQuote =
+        Number.isFinite(rawN) && rawN > 0 ? rawN : defaultMinNotional;
+      if (!(Number.isFinite(rawN) && rawN > 0)) {
+        this.log.debug(
+          `exchangeInfo: quoteAmountPrecision не найден для ${sym}, используем ${defaultMinNotional} (${quoteAsset})`,
+        );
+      }
+      if (!baseAsset) {
+        return { ok: false, error: `baseAsset не задан для ${sym}` };
+      }
+      // Отдельного minQty у MEXC нет — минимум равен шагу лота.
+      return {
+        ok: true,
+        lot: { minQty: step, stepSize: step },
+        minNotionalQuote,
+        baseAsset,
+        quoteAsset,
+      };
+    } catch (e) {
+      const err = e as AxiosError<MexcErrorEnvelope>;
+      return {
+        ok: false,
+        error: err.response?.data?.msg ?? err.message ?? 'Unknown error',
+      };
+    }
+  }
+
+  /**
+   * Вселенная спота для сканера: все торгуемые *USDT-пары с оборотом 24ч.
+   * Два публичных запроса: exchangeInfo (список торгуемых) + ticker/24hr (обороты).
+   */
+  async getUsdtSpotUniverse(): Promise<
+    | { ok: true; tickers: Array<{ symbol: string; quoteVolume: number }> }
+    | { ok: false; error: string }
+  > {
+    const base = this.getBaseUrl().replace(/\/$/, '');
+    try {
+      const infoRes = await axios.get(`${base}/api/v3/exchangeInfo`, {
+        timeout: 20_000,
+        validateStatus: () => true,
+      });
+      if (infoRes.status < 200 || infoRes.status >= 300) {
+        const err = infoRes.data as MexcErrorEnvelope;
+        return { ok: false, error: err?.msg ?? `HTTP ${infoRes.status}` };
+      }
+      const info = infoRes.data as {
+        symbols?: Array<{
+          symbol: string;
+          quoteAsset?: string;
+          isSpotTradingAllowed?: boolean;
+        }>;
+      };
+      const tradable = new Set(
+        (info.symbols ?? [])
+          .filter(
+            (s) => s.quoteAsset === 'USDT' && s.isSpotTradingAllowed !== false,
+          )
+          .map((s) => s.symbol),
+      );
+      if (tradable.size === 0) {
+        return { ok: false, error: 'Нет торгуемых *USDT пар в exchangeInfo' };
+      }
+
+      const tickRes = await axios.get(`${base}/api/v3/ticker/24hr`, {
+        timeout: 20_000,
+        validateStatus: () => true,
+      });
+      if (tickRes.status < 200 || tickRes.status >= 300) {
+        const err = tickRes.data as MexcErrorEnvelope;
+        return { ok: false, error: err?.msg ?? `HTTP ${tickRes.status}` };
+      }
+      const rows = tickRes.data as MexcTickerRow[];
+      const tickers = (Array.isArray(rows) ? rows : [])
+        .filter((r): r is MexcTickerRow & { symbol: string } =>
+          Boolean(r.symbol && tradable.has(r.symbol)),
+        )
+        .map((r) => ({
+          symbol: r.symbol,
+          quoteVolume: r.quoteVolume != null ? parseFloat(r.quoteVolume) : NaN,
+        }))
+        .filter((t) => Number.isFinite(t.quoteVolume) && t.quoteVolume > 0);
+
+      return { ok: true, tickers };
+    } catch (e) {
+      const err = e as AxiosError<MexcErrorEnvelope>;
+      return {
+        ok: false,
+        error: err.response?.data?.msg ?? err.message ?? 'Unknown error',
+      };
+    }
+  }
+}

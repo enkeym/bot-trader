@@ -1,7 +1,7 @@
 import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { AiModule } from '../ai/ai.module';
-import { BybitModule } from '../bybit/bybit.module';
+import { MexcModule } from '../mexc/mexc.module';
 import { CapitalModule } from '../capital/capital.module';
 import { MarketModule } from '../market/market.module';
 import { RiskModule } from '../risk/risk.module';
@@ -15,7 +15,7 @@ import { TradeExportService } from './trade-export.service';
     ConfigModule,
     StrategyModule,
     RiskModule,
-    BybitModule,
+    MexcModule,
     MarketModule,
     AiModule,
     CapitalModule,

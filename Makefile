@@ -49,7 +49,7 @@ help:
 	@echo "    make lint        — eslint"
 	@echo "    make test        — jest"
 	@echo ""
-	@echo "  Go-live (переход на реальные ключи Bybit):"
+	@echo "  Go-live (переход на реальные ключи MEXC):"
 	@echo "    make prepare-live — остановить bot-trader, очистить тестовые данные (в т.ч. банк),"
 	@echo "                        применить миграции, пересоздать bot-trader с текущим .env."
 	@echo "                        Postgres/Redis и другие контейнеры на VPS не трогает."
@@ -151,7 +151,7 @@ clean-data:
 # Полная подготовка к боевому запуску: стоп только bot-trader (postgres/redis не трогаем,
 # другие проекты/контейнеры на VPS — тем более, docker compose скоуплен на этот стек),
 # очистка тестовых данных (включая банк CapitalLedger), миграции схемы, пересоздание
-# контейнера — чтобы подхватить новые ключи BYBIT_API_KEY/SECRET из .env.
+# контейнера — чтобы подхватить новые ключи MEXC_API_KEY/SECRET из .env.
 prepare-live:
 	@echo "⚠️  НЕОБРАТИМО: удалит историю сделок, банк (CapitalLedger), состояние позиции,"
 	@echo "    пользователей Telegram и аудит-лог. Postgres/Redis продолжат работать,"

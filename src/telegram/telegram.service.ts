@@ -130,7 +130,7 @@ export class TelegramService
       if (!this.isTelegramAdmin(ctx)) return;
       await this.upsertUser(ctx);
       await ctx.reply(
-        'Трейдер Bybit Spot · /stats /history /market /autotrade',
+        'Трейдер MEXC Spot · /stats /history /market /autotrade',
         { reply_markup: await this.mainKeyboardForUser(ctx) },
       );
     });
@@ -183,7 +183,7 @@ export class TelegramService
       const arg = ctx.message?.text?.trim().split(/\s+/)[1];
       const report = await this.marketStats.getReport(arg);
       if (!report) {
-        await ctx.reply('Свечи недоступны (проверьте BYBIT_BASE_URL).', {
+        await ctx.reply('Свечи недоступны (проверьте MEXC_BASE_URL).', {
           reply_markup: await this.mainKeyboardForUser(ctx),
         });
         return;
@@ -222,9 +222,7 @@ export class TelegramService
       const arg = ctx.message?.text?.trim().split(/\s+/)[1]?.toLowerCase();
       if (!arg || arg === 'status') {
         const status = await this.autoTrade.getRuntimeStatus();
-        const hasKeys = Boolean(
-          this.config.get<string>('bybit.apiKey')?.trim(),
-        );
+        const hasKeys = Boolean(this.config.get<string>('mexc.apiKey')?.trim());
         await ctx.reply(
           `${statusMessage(status)} · ${hasKeys ? 'ключи ✓' : 'без ключей'}`,
           { reply_markup: await this.mainKeyboardForUser(ctx) },

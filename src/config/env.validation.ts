@@ -34,11 +34,11 @@ class EnvironmentVariables {
 
   @IsOptional()
   @IsString()
-  BYBIT_API_KEY?: string;
+  MEXC_API_KEY?: string;
 
   @IsOptional()
   @IsString()
-  BYBIT_API_SECRET?: string;
+  MEXC_API_SECRET?: string;
 
   @IsEnum(ExecutionMode)
   EXECUTION_MODE!: ExecutionMode;
