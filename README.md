@@ -290,6 +290,8 @@ redis-cli FLUSHALL     # если используется Redis
 | `DEEPSEEK_MIN_CONFIDENCE` | `60` | Нижний порог уверенности AI |
 | `AI_MIN_CONFIDENCE_AFTER_LOSS` | `75` | Строгий порог уверенности AI для входа сразу после убыточного закрытия |
 | `DEEPSEEK_CACHE_MS` | `300000` | TTL кэша решений (5 мин) |
+| `AI_DECISION_RETENTION_DAYS` | `30` | Сколько дней хранится журнал решений ИИ (`AiDecision`), затем cron-очистка. `0` = не чистить |
+| `AI_CONSECUTIVE_FAILURE_ALERT` | `3` | Отказов ИИ подряд до Telegram-алерта (входы блокируются fail-closed на каждом) |
 | `MAX_CONSECUTIVE_LOSS_SELLS` | `5` | N убытков подряд → пауза |
 | `LOSS_STREAK_COOLDOWN_MS` | `1800000` | Пауза 30 мин по умолчанию |
 | `SCANNER_SYMBOL_LOSS_COOLDOWN_MS` | `3600000` | Бан символа на 1 час после убыточного закрытия по нему |

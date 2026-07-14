@@ -251,7 +251,21 @@ export default () => ({
       ),
       /** TTL кэша решений (мс). При тике 3 мин и pullback-стратегии 5 мин достаточно. */
       cacheMs: parseInt(process.env.DEEPSEEK_CACHE_MS ?? '300000', 10),
+      /**
+       * Сколько отказов ИИ подряд (парсинг/429/таймаут) до Telegram-алерта.
+       * Входы блокируются fail-closed на каждом отказе, но алертить о каждом —
+       * шум; серия же означает, что фильтр действительно не работает.
+       */
+      consecutiveFailureAlertThreshold: parseInt(
+        process.env.AI_CONSECUTIVE_FAILURE_ALERT ?? '3',
+        10,
+      ),
     },
+    /** Сколько дней хранить журнал решений ИИ (cron-очистка раз в сутки). */
+    decisionRetentionDays: parseInt(
+      process.env.AI_DECISION_RETENTION_DAYS ?? '30',
+      10,
+    ),
   },
   autoTrade: {
     /** Интервал тика авто-торговли (мс), по умолчанию 3 мин */
