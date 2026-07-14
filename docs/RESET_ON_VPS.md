@@ -2,7 +2,7 @@
 
 Бот развёрнут через Docker Compose (`docker-compose.yml`, проект `bot-trader`:
 контейнеры `postgres`, `redis`, `bot-trader`). Инструкция — как стереть данные
-тестового периода (Binance-testnet) и подготовить чистый старт на Bybit,
+тестового периода и подготовить чистый старт на MEXC,
 не трогая ничего постороннего на сервере.
 
 ## Основной способ: `make prepare-live`
@@ -11,7 +11,7 @@
 ssh <user>@<vps-host>
 cd /path/to/trader        # каталог с docker-compose.yml и Makefile
 git pull                  # если код обновлялся
-nano .env                 # вписать BYBIT_API_KEY / BYBIT_API_SECRET (см. .env.example)
+nano .env                 # вписать MEXC_API_KEY / MEXC_API_SECRET (см. .env.example)
 make prepare-live
 ```
 
@@ -26,7 +26,7 @@ make prepare-live
 3. **Применяет миграции схемы** (`node dist/src/migrate.js` в образе бота) —
    если в коде появились новые поля/таблицы, они создадутся.
 4. **Пересоздаёт `bot-trader`** (`--force-recreate`) — это обязательно, чтобы
-   контейнер подхватил новые `BYBIT_API_KEY`/`BYBIT_API_SECRET` из `.env`:
+   контейнер подхватил новые `MEXC_API_KEY`/`MEXC_API_SECRET` из `.env`:
    обычный `docker compose restart` содержимое `.env` не перечитывает.
 
 `docker compose` в этом каталоге действует **только на контейнеры проекта
@@ -37,7 +37,7 @@ make prepare-live
 
 1. `make ps` — убедиться, что `bot-trader` в статусе `Up`.
 2. `make logs` — проверить, что бот стартовал без ошибок (в т.ч. что ключи
-   Bybit подхватились: `spotExecutionAllowed()` не должен ругаться на
+   MEXC подхватились: `spotExecutionAllowed()` не должен ругаться на
    отсутствие ключей).
 3. В Telegram: `/start` → «▶️ Включить автоторговлю» → ввести **текущий банк
    в USDT** — это станет новой точкой отсчёта прибыли.

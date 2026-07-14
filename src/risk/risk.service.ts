@@ -9,7 +9,7 @@ import {
   parseTradingWindowUtc,
   TradingWindowUtc,
 } from '../config/trading-schedule.util';
-import { BybitSpotService } from '../bybit/bybit-spot.service';
+import { MexcSpotService } from '../mexc/mexc-spot.service';
 import { CapitalService } from '../capital/capital.service';
 import { DrizzleService } from '../drizzle/drizzle.service';
 import { BotStateRow, orderIntent } from '../drizzle/schema';
@@ -52,8 +52,8 @@ export class RiskService {
   constructor(
     private readonly config: ConfigService,
     private readonly drizzle: DrizzleService,
-    // Адаптер биржи Bybit (историческое имя поля сохранено ради минимального диффа).
-    private readonly binanceSpot: BybitSpotService,
+    // Адаптер биржи MEXC (историческое имя поля сохранено ради минимального диффа).
+    private readonly binanceSpot: MexcSpotService,
     private readonly capital: CapitalService,
   ) {}
 

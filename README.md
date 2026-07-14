@@ -1,15 +1,16 @@
-# Trader — Spot-бот на Bybit (ATR + DeepSeek)
+# Trader — Spot-бот на MEXC (ATR + DeepSeek)
 
-Node.js + NestJS + TypeScript. Торгует **Bybit Spot** по стратегии «**откат в тренде**»
+Node.js + NestJS + TypeScript. Торгует **MEXC Spot** по стратегии «**откат в тренде**»
 (pullback-to-trend) со скоринговой моделью входа, ATR-нормализованными SL/TP, частичной
 фиксацией прибыли (TP1 частично + TP2 остаток с трейлингом) и AI-проверкой через DeepSeek.
-Работает либо на одном символе (`BYBIT_SPOT_SYMBOL`), либо в режиме мультивалютного
+Работает либо на одном символе (`MEXC_SPOT_SYMBOL`), либо в режиме мультивалютного
 сканера (`SCANNER_ENABLED=true`) с ротацией по топ-N пар по обороту 24ч. Постгрес для
 учёта, опциональный Redis для антиспама Telegram.
 
-> При заданных `BYBIT_API_KEY` / `BYBIT_API_SECRET` бот шлёт **реальные** MARKET-ордера.
-> На [api-testnet.bybit.com](https://api-testnet.bybit.com) (`BYBIT_BASE_URL`) — безопасное
-> окружение без реальных средств. В сообщениях testnet-сделки помечены тегом `⚠️ TESTNET`.
+> При заданных `MEXC_API_KEY` / `MEXC_API_SECRET` бот шлёт **реальные** MARKET-ордера.
+> У MEXC **нет публичного спот-тестнета** — `MEXC_BASE_URL` всегда указывает на боевой
+> `api.mexc.com`. Проверяйте новую конфигурацию с намеренно малым лимитом
+> (`MEXC_SPOT_MAX_QUOTE_USDT`), а не на «безопасном» окружении.
 
 ---
 
@@ -38,7 +39,7 @@ Node.js + NestJS + TypeScript. Торгует **Bybit Spot** по стратег
    закрытой сделки: прибыль → `× RISK_WIN_MULT` (до `RISK_MAX_PERCENT`), убыток →
    `× RISK_LOSS_MULT` (до `RISK_MIN_PERCENT`). Стартовое значение — `RISK_BASE_PERCENT`.
    Потолок сделки — доля эквити `MAX_NOTIONAL_EQUITY_PERCENT`, поэтому объём растёт
-   вместе с банком. `MAX_NOTIONAL_USDT` и `BYBIT_SPOT_MAX_QUOTE_USDT` — аварийные
+   вместе с банком. `MAX_NOTIONAL_USDT` и `MEXC_SPOT_MAX_QUOTE_USDT` — аварийные
    абсолютные лимиты, `0` = выключены. Если ATR-стоп шире `MAX_SL_PERCENT` — skip `wide_stop`.
    ИИ вызывается последним — только после того как баланс, сайзинг, ликвидность
    и minNotional уже подтвердили, что вход в принципе возможен (платный запрос не
@@ -71,14 +72,14 @@ Node.js + NestJS + TypeScript. Торгует **Bybit Spot** по стратег
    режиме. Стейбл- и пег-пары (`USDCUSDT`, `XAUTUSDT` и т.п.) исключены статически;
    `SCANNER_EXTRA_BLACKLIST` добавляет символы без релиза. Символ открытой позиции
    (`activeSymbol`) фиксируется при входе и используется для сопровождения строго
-   до закрытия — смена `SCANNER_ENABLED`/`BYBIT_SPOT_SYMBOL` на лету не может
+   до закрытия — смена `SCANNER_ENABLED`/`MEXC_SPOT_SYMBOL` на лету не может
    переключить бота на чужую монету посреди открытой позиции.
 
 ### Защиты
 - Дневной стоп: `DAILY_MAX_LOSS_PERCENT` (% от введённого банка, основной) или
   `DAILY_MAX_LOSS_USDT` (абсолютный, `0` = выкл).
 - Пауза на `LOSS_STREAK_COOLDOWN_MS` после `MAX_CONSECUTIVE_LOSS_SELLS` убытков подряд.
-- Аварийный выход `BYBIT_SPOT_ROUNDTRIP_EMERGENCY_DRAWDOWN_PERCENT` от пика.
+- Аварийный выход `MEXC_SPOT_ROUNDTRIP_EMERGENCY_DRAWDOWN_PERCENT` от пика.
 - Расписание `TRADING_WINDOW_MSK` / `TRADING_DAYS_MSK` (или UTC-варианты).
 - **Kill-switch** (`AUTO_TRADE_MAX_EQUITY_DRAWDOWN_PERCENT`): просадка эквити ниже
   порога от банка → бот переходит в состояние `BLOCKED` — новые входы жёстко
@@ -124,10 +125,10 @@ docker compose up -d --build
 
 | Переменная | По умолчанию | Описание |
 |---|---|---|
-| `BYBIT_BASE_URL` | `https://api.bybit.com` | Testnet: `https://api-testnet.bybit.com` |
-| `BYBIT_API_KEY` / `BYBIT_API_SECRET` | — | Без ключей Spot-ордера не отправляются |
-| `BYBIT_SPOT_SYMBOL` | `SOLUSDT` | Пара Spot (игнорируется, если `SCANNER_ENABLED=true` и позиции нет) |
-| `BYBIT_SPOT_MAX_QUOTE_USDT` | `0` | Аварийный абсолютный потолок notional на один BUY. `0` = выкл (размер задаёт доля эквити) |
+| `MEXC_BASE_URL` | `https://api.mexc.com` | Единственный вариант — публичного тестнета у MEXC нет |
+| `MEXC_API_KEY` / `MEXC_API_SECRET` | — | Без ключей Spot-ордера не отправляются |
+| `MEXC_SPOT_SYMBOL` | `SOLUSDT` | Пара Spot (игнорируется, если `SCANNER_ENABLED=true` и позиции нет) |
+| `MEXC_SPOT_MAX_QUOTE_USDT` | `0` | Аварийный абсолютный потолок notional на один BUY. `0` = выкл (размер задаёт доля эквити) |
 | `MAX_NOTIONAL_USDT` | `0` | Аварийный абсолютный верхний лимит сделки. `0` = выкл |
 | `MAX_NOTIONAL_EQUITY_PERCENT` | `25` | **Основной** потолок сделки как доля эквити (%) — растёт вместе с банком |
 | `RISK_BASE_PERCENT` | `1` | Стартовый риск на сделку, % эквити (fallback — `RISK_PER_TRADE_PERCENT`) |
@@ -136,7 +137,7 @@ docker compose up -d --build
 | `RISK_WIN_MULT` | `1.25` | Множитель риска после прибыльной сделки |
 | `RISK_LOSS_MULT` | `0.5` | Множитель риска после убыточной сделки |
 | `RISK_PER_TRADE_PERCENT` | `1.5` | Legacy-фолбэк для `RISK_BASE_PERCENT`, если тот не задан |
-| `SPOT_TAKER_FEE_PERCENT` | `0.1` | Комиссия Bybit Spot на одну сторону |
+| `SPOT_TAKER_FEE_PERCENT` | `0.1` | Комиссия MEXC Spot на одну сторону |
 | `MIN_NET_TP_PERCENT` | `0.5` | Минимальная чистая прибыль TP сверх 2×комиссии |
 | `STRATEGY_MIN_SCORE` | `55` | Минимальный скор для входа (0..~130 с моментум-компонентами) |
 | `ATR_PERIOD` | `14` | Период ATR |
@@ -154,7 +155,7 @@ docker compose up -d --build
 | `SWING_LOOKBACK_4H` | `12` | Свечей 4h для swing low |
 | `LIQUIDITY_VOL1H_CAP_PCT` | `5` | Лимит ликвидности: не заходим крупнее этой доли от среднего 1h оборота |
 | `POSITION_WATCHDOG_MAX_FAILURES` | `3` | Тиков подряд без цены/баланса по открытой позиции → TG-алерт |
-| `SCANNER_ENABLED` | `false` | Мультивалютный сканер и ротация вместо торговли одним `BYBIT_SPOT_SYMBOL` |
+| `SCANNER_ENABLED` | `false` | Мультивалютный сканер и ротация вместо торговли одним `MEXC_SPOT_SYMBOL` |
 | `SCANNER_UNIVERSE_SIZE` | `30` | Топ-N пар `*USDT` по обороту 24ч |
 | `SCANNER_EXTRA_BLACKLIST` | — | Доп. блэклист символов через запятую (пополнять без релиза) |
 | `SCANNER_MIN_CANDLES_REQUIRED` | `55` | Мин. число 1h-свечей для кандидата (≈ возраст листинга) |
@@ -243,9 +244,9 @@ docker compose up -d --build
 ## Получение ключей
 
 - **Telegram**: [@BotFather](https://t.me/BotFather), `/newbot`.
-- **Bybit Spot**: `bybit.com → API Management`. Для тестнета —
-  [api-testnet.bybit.com](https://api-testnet.bybit.com) (`BYBIT_BASE_URL`),
-  разрешите **только** Spot Trading без вывода.
+- **MEXC Spot**: `mexc.com → API Management` → создать ключ с правами **только**
+  Spot Trading, без вывода средств (`MEXC_BASE_URL` = `https://api.mexc.com`,
+  публичного тестнета нет).
 - **DeepSeek**: [platform.deepseek.com](https://platform.deepseek.com) → `API keys`. Пополните баланс,
   создайте ключ `sk-...` → `DEEPSEEK_API_KEY`. Тарифы: `deepseek-v4-flash` $0.14/$0.28 за 1M токенов,
   `deepseek-v4-pro` $0.435/$0.87 ([docs](https://api-docs.deepseek.com/quick_start/pricing/)).

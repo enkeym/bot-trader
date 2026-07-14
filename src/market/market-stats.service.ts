@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { BybitPublicService } from '../bybit/bybit-public.service';
+import { MexcPublicService } from '../mexc/mexc-public.service';
 import { RedisService } from '../redis/redis.service';
 import {
   buildHourlyWindows,
@@ -40,7 +40,7 @@ export class MarketStatsService {
 
   constructor(
     private readonly config: ConfigService,
-    private readonly publicApi: BybitPublicService,
+    private readonly publicApi: MexcPublicService,
     private readonly redis: RedisService,
   ) {}
 
@@ -53,13 +53,13 @@ export class MarketStatsService {
 
   private spotPublicBaseUrl(): string {
     return (
-      this.config.get<string>('bybit.spotBaseUrl') ?? 'https://api.bybit.com'
+      this.config.get<string>('mexc.spotBaseUrl') ?? 'https://api.mexc.com'
     ).replace(/\/$/, '');
   }
 
   /**
    * Сводка по 1h свечам: окна 24h / 7d / 30d (последние 720 часов ≈ 30 суток).
-   * Символ: аргумент /market → MARKET_STATS_SYMBOL → BINANCE_SPOT_SYMBOL → SOLUSDT.
+   * Символ: аргумент /market → MARKET_STATS_SYMBOL → MEXC_SPOT_SYMBOL → SOLUSDT.
    * На testnet пары вроде USDTRUB часто отсутствуют — задайте MARKET_STATS_SYMBOL=BTCUSDT.
    */
   async getReport(symbol?: string): Promise<MarketStatsReport | null> {
@@ -67,7 +67,7 @@ export class MarketStatsService {
     const preferred =
       (symbol != null && symbol.trim() !== '' ? symbol.trim() : null) ??
       (fromEnv !== '' ? fromEnv : null) ??
-      this.config.get<string>('bybit.spotSymbol') ??
+      this.config.get<string>('mexc.spotSymbol') ??
       'SOLUSDT';
     let sym = preferred.toUpperCase().replace(/\s+/g, '');
     const ttl = this.cacheTtlSec();
@@ -166,7 +166,7 @@ export class MarketStatsService {
     };
     const caution = cautionFromStats(windows);
     const baseDisclaimer =
-      'Справочная аналитика по публичным свечам Bybit, не инвестиционная рекомендация.';
+      'Справочная аналитика по публичным свечам MEXC, не инвестиционная рекомендация.';
     const report: MarketStatsReport = {
       symbol: sym,
       interval: '1h',
@@ -181,13 +181,13 @@ export class MarketStatsService {
     };
 
     const spotSymConfigured = (
-      this.config.get<string>('bybit.spotSymbol') ?? 'SOLUSDT'
+      this.config.get<string>('mexc.spotSymbol') ?? 'SOLUSDT'
     )
       .toUpperCase()
       .replace(/\s+/g, '');
     if (sym.toUpperCase() !== spotSymConfigured) {
       this.log.warn(
-        `market stats: символ свечей ${sym} ≠ BINANCE_SPOT_SYMBOL=${spotSymConfigured} — фильтры roundtrip должны запрашивать свечи той же пары (getReport(symbol) из автоторговли).`,
+        `market stats: символ свечей ${sym} ≠ MEXC_SPOT_SYMBOL=${spotSymConfigured} — фильтры roundtrip должны запрашивать свечи той же пары (getReport(symbol) из автоторговли).`,
       );
     }
 
