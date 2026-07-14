@@ -13,6 +13,7 @@ const baseStatus: AiRuntimeStatus = {
   webSearch: true,
   webSearchDisabledAtRuntime: false,
   tokensUsedSinceStart: 0,
+  consecutiveFailures: 0,
   required: false,
   reachable: true,
   pingMs: 120,

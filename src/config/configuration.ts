@@ -237,7 +237,7 @@ export default () => ({
        * Бюджет делят thinking-блоки, результаты веб-поиска и сам ответ: на 1200
        * модель обрывалась до JSON (stop_reason=max_tokens).
        */
-      maxTokens: parseInt(process.env.DEEPSEEK_MAX_TOKENS ?? '8000', 10),
+      maxTokens: parseInt(process.env.DEEPSEEK_MAX_TOKENS ?? '12000', 10),
       /** Таймаут запроса (мс): thinking + веб-поиск занимают 30–60 с. */
       timeoutMs: parseInt(process.env.DEEPSEEK_TIMEOUT_MS ?? '90000', 10),
       /** Минимальная уверенность для подтверждения BUY (0..100). */

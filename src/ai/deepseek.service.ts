@@ -43,6 +43,10 @@ export interface AiEntryContext {
   quoteVolume24h?: number;
   /** Изменение BTCUSDT за 24ч (%) — макро-фон («альт растёт, а BTC валится»). */
   btcChange24hPct?: number;
+  /** Изменение самой торгуемой пары за 24ч (%). */
+  symbolChange24hPct?: number;
+  /** true — сетап моментум (пробой N-барного максимума), не классический откат к EMA20. */
+  momentumSetup?: boolean;
   /** openTime текущей 1h-свечи (ms) — квантует ключ кэша решений по свече, а не по живой цене. */
   lastCandleOpenTime?: number;
 }
@@ -76,6 +80,8 @@ export interface AiRuntimeStatus {
   webSearchDisabledAtRuntime: boolean;
   /** Суммарные токены (prompt+completion) с момента старта процесса — грубая оценка расхода. */
   tokensUsedSinceStart: number;
+  /** Подряд идущие отказы (consulted=false), кроме deepseek_disabled — сбрасывается на первом успехе. */
+  consecutiveFailures: number;
   /** Последний успешный ответ модели. */
   lastConsultedAt: Date | null;
   lastDecision: {
@@ -95,6 +101,13 @@ type ChatOutcome =
 
 const RATE_LIMIT_PAUSE_MS = 15 * 60_000;
 const PING_CACHE_MS = 60_000;
+/** Известная особенность JSON-mode: пустой/обрубленный content — стоит повторить запрос один раз. */
+const RETRYABLE_PARSE_REASONS = new Set([
+  'deepseek_empty_response',
+  'deepseek_parse_failed',
+  'deepseek_truncated',
+]);
+const RETRY_BACKOFF_MS = 800;
 const ANTHROPIC_VERSION = '2023-06-01';
 /** Серверный инструмент веб-поиска DeepSeek (доступен только на /anthropic). */
 const WEB_SEARCH_TOOL_TYPE = 'web_search_20260209';
@@ -134,6 +147,8 @@ export class DeepSeekService {
   private pingCache: { at: number; ok: boolean; ms: number } | null = null;
   /** Суммарные токены с момента старта процесса (§1.3) — грубая оценка, не биллинг. */
   private tokensUsedTotal = 0;
+  /** Подряд идущие отказы (consulted=false, кроме deepseek_disabled) — для алерта. */
+  private consecutiveFailures = 0;
 
   constructor(
     private readonly config: ConfigService,
@@ -165,6 +180,7 @@ export class DeepSeekService {
       this.cache.set(cacheKey, { at: Date.now(), decision });
       this.lastConsultedAt = new Date();
       this.lastError = null;
+      this.consecutiveFailures = 0;
       if (decision.action && decision.confidence != null) {
         this.lastDecision = {
           action: decision.action,
@@ -174,6 +190,10 @@ export class DeepSeekService {
       }
     } else {
       this.lastError = { reason: decision.reason, at: new Date() };
+      // deepseek_disabled — не отказ, а конфигурация (фильтр выключен); не копим.
+      if (decision.reason !== 'deepseek_disabled') {
+        this.consecutiveFailures += 1;
+      }
     }
     return decision;
   }
@@ -191,6 +211,7 @@ export class DeepSeekService {
       webSearch: this.webSearchActive(),
       webSearchDisabledAtRuntime: this.webSearchDisabledAtRuntime,
       tokensUsedSinceStart: this.tokensUsedTotal,
+      consecutiveFailures: this.consecutiveFailures,
       required: this.isRequired(),
       reachable: ping ? ping.ok : null,
       pingMs: ping ? ping.ms : null,
@@ -250,27 +271,39 @@ export class DeepSeekService {
   }
 
   private async requestDecision(ctx: AiEntryContext): Promise<AiDecision> {
-    const prompt = buildPrompt(ctx, this.webSearchActive());
+    const runOnce = async (): Promise<AiDecision> => {
+      const prompt = buildPrompt(ctx, this.webSearchActive());
 
-    if (this.webSearchActive()) {
-      const out = await this.requestViaAnthropic(prompt);
-      if (out.kind === 'decision') return out.decision;
-      const wasAlreadyDisabled = this.webSearchDisabledAtRuntime;
-      this.webSearchDisabledAtRuntime = true;
-      this.log.warn(
-        `DeepSeek: инструмент ${WEB_SEARCH_TOOL_TYPE} недоступен — работаю без веб-поиска`,
-      );
-      // Одноразовый алерт (не на каждое решение): узнать об этом раньше можно
-      // было только по логу процесса — теперь событие видно и в /audit, и в /stats.
-      if (!wasAlreadyDisabled) {
-        await this.audit.log('warn', 'ai_web_search_disabled_at_runtime', {
-          toolType: WEB_SEARCH_TOOL_TYPE,
-        });
+      if (this.webSearchActive()) {
+        const out = await this.requestViaAnthropic(prompt);
+        if (out.kind === 'decision') return out.decision;
+        const wasAlreadyDisabled = this.webSearchDisabledAtRuntime;
+        this.webSearchDisabledAtRuntime = true;
+        this.log.warn(
+          `DeepSeek: инструмент ${WEB_SEARCH_TOOL_TYPE} недоступен — работаю без веб-поиска`,
+        );
+        // Одноразовый алерт (не на каждое решение): узнать об этом раньше можно
+        // было только по логу процесса — теперь событие видно и в /audit, и в /stats.
+        if (!wasAlreadyDisabled) {
+          await this.audit.log('warn', 'ai_web_search_disabled_at_runtime', {
+            toolType: WEB_SEARCH_TOOL_TYPE,
+          });
+        }
+        return this.requestViaChat(buildPrompt(ctx, false));
       }
-      return this.requestViaChat(buildPrompt(ctx, false));
-    }
 
-    return this.requestViaChat(prompt);
+      return this.requestViaChat(prompt);
+    };
+
+    const first = await runOnce();
+    if (first.consulted || !RETRYABLE_PARSE_REASONS.has(first.reason)) {
+      return first;
+    }
+    // Известная особенность JSON-mode: пустой/обрубленный content — один ретрай
+    // с коротким бэкоффом, прежде чем сдаться в fail-open/fail-closed.
+    this.log.warn(`DeepSeek: ретрай после ${first.reason}`);
+    await new Promise<void>((resolve) => setTimeout(resolve, RETRY_BACKOFF_MS));
+    return runOnce();
   }
 
   /** OpenAI-совместимый путь: строгий JSON-ответ, без веб-поиска. */
@@ -387,7 +420,12 @@ export class DeepSeekService {
   private toDecision(text: string | null): AiDecision {
     if (!text) return failOpen('deepseek_empty_response');
     const parsed = parseDecision(text);
-    if (!parsed) return failOpen('deepseek_parse_failed');
+    if (!parsed) {
+      this.log.warn(
+        `DeepSeek: parse_failed, raw="${text.slice(0, 300)}${text.length > 300 ? '…' : ''}"`,
+      );
+      return failOpen('deepseek_parse_failed');
+    }
     return { ...parsed, sources: [], consulted: true };
   }
 
@@ -418,8 +456,8 @@ export class DeepSeekService {
 
   private maxTokens(): number {
     // Thinking-блоки и результаты веб-поиска тратят тот же бюджет, что и ответ:
-    // при 1200 токенах модель обрывалась до JSON (stop_reason=max_tokens).
-    return this.config.get<number>('ai.deepseek.maxTokens') ?? 8000;
+    // 8000 всё ещё изредка обрывало JSON при активном веб-поиске — подняли запас.
+    return this.config.get<number>('ai.deepseek.maxTokens') ?? 12_000;
   }
 
   private webSearchActive(): boolean {
@@ -489,7 +527,11 @@ function round(n: number, fd: number): string {
   return Number.isFinite(n) ? n.toFixed(fd) : 'NaN';
 }
 
-function buildPrompt(ctx: AiEntryContext, withWebSearch: boolean): string {
+function buildPrompt(
+  ctx: AiEntryContext,
+  withWebSearch: boolean,
+  nowIso: string = new Date().toISOString(),
+): string {
   const fmtArr = (arr: number[]) =>
     arr.length === 0 ? '—' : arr.map((n) => fmtPrice(n)).join(',');
   const volumeLine = (() => {
@@ -536,27 +578,44 @@ function buildPrompt(ctx: AiEntryContext, withWebSearch: boolean): string {
     Number.isFinite(ctx.btcChange24hPct)
       ? `- BTC за 24ч: ${ctx.btcChange24hPct >= 0 ? '+' : ''}${ctx.btcChange24hPct.toFixed(2)}% (макро-фон рынка).`
       : '';
+  const symbolChangeLine =
+    typeof ctx.symbolChange24hPct === 'number' &&
+    Number.isFinite(ctx.symbolChange24hPct)
+      ? `- ${ctx.baseAsset} за 24ч: ${ctx.symbolChange24hPct >= 0 ? '+' : ''}${ctx.symbolChange24hPct.toFixed(2)}%.`
+      : '';
+
+  const nowLine = `Текущие дата и время (UTC): ${nowIso}. Это единственный источник «сейчас» — не путай с датами публикации найденных материалов и не полагайся на свои внутренние знания о том, какой сегодня день.`;
+
+  const setupTypeLine = ctx.momentumSetup
+    ? 'ТИП СЕТАПА: MOMENTUM (пробой локального максимума, без выраженного отката к EMA20).'
+    : 'ТИП СЕТАПА: PULLBACK (откат к EMA20 в восходящем тренде).';
 
   const searchBlock = withWebSearch
     ? [
         '',
+        nowLine,
+        '',
         'ШАГ 1 — ПОИСК В ИНТЕРНЕТЕ (обязателен, максимум 3 запроса):',
-        `- Найди новости последних 24 часов по монете ${ctx.baseAsset} (торговая пара ${ctx.symbol} на MEXC Spot) и по рынку крипты в целом.`,
+        `- Найди новости за последние 24–48 часов (считая от даты выше) по монете ${ctx.baseAsset} (торговая пара ${ctx.symbol} на MEXC Spot) и по рынку крипты в целом.`,
         `- У тикеров-омонимов бывает несколько разных проектов с похожим названием — убедись, что найденные`,
         `  новости относятся именно к монете ${ctx.baseAsset} из этого запроса. При неоднозначности тикера`,
         '  считай новостной фон неизвестным (news: пустая строка) и не давай ему повлиять на решение.',
         '- Ищи: листинги/делистинги, взломы, судебные и регуляторные новости, разблокировки токенов,',
         '  апгрейды сети, макро-события (ставка ФРС, CPI), резкие движения BTC.',
-        '- Игнорируй промо-статьи, «прогнозы цены» и контент без даты.',
+        '- Сверяй дату публикации каждого найденного материала с текущей датой выше и отбрасывай ЛЮБОЙ',
+        '  материал старше 48 часов — даже если он выглядит релевантным.',
+        '- Игнорируй промо-статьи, «прогнозы цены», PDF-отчёты, инвесторские презентации, whitepaper',
+        '  и любой контент без явной даты публикации.',
         '- Если свежих значимых новостей нет — это нормально, так и напиши в поле news.',
         '',
         'ШАГ 2 — ОЦЕНКА СЕТАПА (данные ниже — единственный источник цифр,',
         'из поиска бери только новостной фон, а не котировки):',
       ]
-    : ['', 'ДАННЫЕ СЕТАПА:'];
+    : ['', nowLine, '', 'ДАННЫЕ СЕТАПА:'];
 
   return [
-    `Техническая стратегия «откат в восходящем тренде» предложила вход LONG по монете ${ctx.baseAsset} (пара ${ctx.symbol} на MEXC Spot).`,
+    `Техническая стратегия предложила вход LONG по монете ${ctx.baseAsset} (пара ${ctx.symbol} на MEXC Spot).`,
+    setupTypeLine,
     'Твоя задача — пройти по чеклисту риск-флагов и решить: BUY или SKIP.',
     ...searchBlock,
     '',
@@ -564,9 +623,12 @@ function buildPrompt(ctx: AiEntryContext, withWebSearch: boolean): string {
     `- Тренд: ${trendLabel}, EMA50(4h) ${slopeDirection} (Δ=${fmtPrice(ctx.ema50Slope4h)}).`,
     `- EMA20(4h)/EMA50(4h): ${fmtPrice(ctx.ema20_4h)} / ${fmtPrice(ctx.ema50_4h)}.`,
     ...(btcLine ? [btcLine] : []),
+    ...(symbolChangeLine ? [symbolChangeLine] : []),
     '',
     'СЕТАП (1h):',
-    `- Тип: откат к EMA20, глубина отката ≈ ${ctx.pullbackDepthAtr.toFixed(2)} ATR.`,
+    ctx.momentumSetup
+      ? `- Отступ от EMA20 ≈ ${ctx.pullbackDepthAtr.toFixed(2)} ATR (для momentum — не откат, ориентир силы движения).`
+      : `- Тип: откат к EMA20, глубина отката ≈ ${ctx.pullbackDepthAtr.toFixed(2)} ATR.`,
     `- Цена: ${fmtPrice(ctx.markPrice)}.`,
     `- EMA20/50/200 (1h): ${fmtPrice(ctx.ema20)} / ${fmtPrice(ctx.ema50)} / ${fmtPrice(ctx.ema200)}.`,
     `- RSI14: ${ctx.rsi14.toFixed(1)} (динамика: ${rsiDir}, prev=${rsiPrevStr}).`,
@@ -579,14 +641,28 @@ function buildPrompt(ctx: AiEntryContext, withWebSearch: boolean): string {
     '',
     'ЧЕКЛИСТ РИСК-ФЛАГОВ (каждое «да» — аргумент за SKIP):',
     '1. Падающий нож: 4h-аптренд формально есть, но последние 1h/4h свечи резко красные, откат не завершён?',
-    '2. Истощение тренда: RSI(1h) > 65, длинная серия зелёных свечей без отката, верх диапазона?',
+    ctx.momentumSetup
+      ? '2. Истощение тренда: RSI(1h) экстремально высок (>75) БЕЗ подтверждения объёмом/ADX — вход на излёте импульса?'
+      : '2. Истощение тренда: RSI(1h) > 65, длинная серия зелёных свечей без отката, верх диапазона?',
     '3. Контртренд: 4h-EMA50 еле растёт или разворачивается; последняя 4h-свеча против тренда?',
-    '4. Перекупленность: вход не «на откате», а на локальном максимуме (mark значительно выше EMA20)?',
+    ctx.momentumSetup
+      ? '4. Погоня за свечой: цена оторвалась от EMA20 более чем на 3 ATR БЕЗ объёмного подтверждения пробоя?'
+      : '4. Перекупленность: вход не «на откате», а на локальном максимуме (mark значительно выше EMA20)?',
     '5. Слабая структура: ATR%, объём, ADX низкие; движение может заглохнуть, TP не достигнется?',
     ...(withWebSearch
       ? [
           '6. Новостной риск: свежий негатив (взлом, делистинг, регуляторка, крупная разблокировка)',
           '   или событие в ближайшие часы, способное обнулить сетап?',
+        ]
+      : []),
+    ...(ctx.momentumSetup
+      ? [
+          '',
+          'ВАЖНО: сетап — MOMENTUM (пробой максимума, не откат). Для такого сетапа флаги 2 и 4',
+          '(перекупленность/погоня за свечой) ОЖИДАЕМЫ и НЕ являются сами по себе основанием для SKIP —',
+          'оценивай их вместе с объёмом и ADX, а не как жёсткий блок. Флаги 1, 3, 5' +
+            (withWebSearch ? ', 6' : '') +
+            ' остаются жёсткими.',
         ]
       : []),
     '',

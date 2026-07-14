@@ -285,7 +285,7 @@ redis-cli FLUSHALL     # если используется Redis
 | `DEEPSEEK_WEB_SEARCH_MAX_USES` | `3` | Потолок поисковых запросов на одно решение |
 | `DEEPSEEK_REQUIRED` | `false` | `true` = без ответа ИИ входы запрещены (fail-closed). Рекомендуется для реальных денег |
 | `DEEPSEEK_TEMPERATURE` | `0.2` | Низкая — решение должно быть воспроизводимым |
-| `DEEPSEEK_MAX_TOKENS` | `8000` | Запас на thinking + веб-поиск + JSON |
+| `DEEPSEEK_MAX_TOKENS` | `12000` | Запас на thinking + веб-поиск + JSON |
 | `DEEPSEEK_TIMEOUT_MS` | `90000` | Таймаут (thinking + поиск дольше обычного чата) |
 | `DEEPSEEK_MIN_CONFIDENCE` | `60` | Нижний порог уверенности AI |
 | `AI_MIN_CONFIDENCE_AFTER_LOSS` | `75` | Строгий порог уверенности AI для входа сразу после убыточного закрытия |
