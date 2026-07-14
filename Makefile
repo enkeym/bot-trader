@@ -20,7 +20,7 @@ help:
 	@echo ""
 	@echo "  Docker (сервер / прод):"
 	@echo "    make up          — весь стек: Postgres + Redis + Nest в контейнере bot-trader (--build)"
-	@echo "    make infra       — только Postgres + Redis (локально под npm run start:dev)"
+	@echo "    make infra       — только Postgres + Redis (локально под npm run dev)"
 	@echo "    make down        — остановить контейнеры (данные в volume сохраняются)"
 	@echo "    make restart     — перезапустить контейнеры"
 	@echo "    make rebuild     — пересобрать образ + миграции + up. ДАННЫЕ БД СОХРАНЯЮТСЯ"
@@ -32,8 +32,8 @@ help:
 	@echo "  Приложение:"
 	@echo "    make install     — npm install"
 	@echo "    make dev         — только nest --watch (БД уже доступна по DATABASE_URL)"
-	@echo "    make start       — Docker: postgres+redis + миграции + start:dev (нужен docker compose)"
-	@echo "    make app         — без Docker: миграции + start:dev (PostgreSQL по DATABASE_URL в .env)"
+	@echo "    make start       — Docker: postgres+redis + миграции + dev (нужен docker compose)"
+	@echo "    make app         — без Docker: миграции + dev (PostgreSQL по DATABASE_URL в .env)"
 	@echo "    make prod        — build + start:prod"
 	@echo "    make build       — nest build"
 	@echo ""
@@ -105,7 +105,7 @@ build:
 	@npm run build
 
 dev:
-	@npm run start:dev
+	@npm run dev
 
 prod: build
 	@npm run start:prod
@@ -115,12 +115,12 @@ start: infra
 	@$(SLEEP_DB)
 	@npm run build
 	@npm run migrate
-	@npm run start:dev
+	@npm run dev
 
 # Без Docker: PostgreSQL (и при необходимости Redis) вы поднимаете сами; строки в .env
 app: build
 	@npm run migrate
-	@npm run start:dev
+	@npm run dev
 
 migrate:
 	@$(COMPOSE) up -d postgres
