@@ -1,9 +1,11 @@
 # syntax=docker/dockerfile:1
-FROM node:20-alpine AS builder
+FROM node:24-alpine AS builder
 RUN apk add --no-cache openssl
-# Версия закреплена: без неё Docker кэширует слой навсегда, а pnpm-lock.yaml
-# (lockfileVersion 9.0, overrides) писался этой версией — рассинхрон ловится
-# только на build/деплое как ERR_PNPM_LOCKFILE_CONFIG_MISMATCH.
+# pnpm 11.x требует Node >=22.13 — образ поднят с 20 до 24 (Active LTS,
+# совпадает с версией, под которой собран pnpm-lock.yaml локально).
+# Версия pnpm закреплена: без неё Docker кэширует слой навсегда, а
+# pnpm-lock.yaml (lockfileVersion 9.0, overrides) писался этой версией —
+# рассинхрон ловится только на build/деплое как ERR_PNPM_LOCKFILE_CONFIG_MISMATCH.
 RUN npm install -g pnpm@11.11.0
 WORKDIR /app
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
@@ -12,7 +14,7 @@ COPY drizzle ./drizzle
 COPY . .
 RUN npm run build
 
-FROM node:20-alpine AS runner
+FROM node:24-alpine AS runner
 RUN apk add --no-cache libc6-compat openssl
 RUN npm install -g pnpm@11.11.0
 WORKDIR /app
