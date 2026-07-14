@@ -149,6 +149,18 @@ class EnvironmentVariables {
   @Min(0)
   AI_MIN_CONFIDENCE_AFTER_LOSS?: number;
 
+  /** Сколько дней хранится журнал решений ИИ; 0 = очистка выключена. */
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  AI_DECISION_RETENTION_DAYS?: number;
+
+  /** Отказов ИИ подряд до Telegram-алерта. */
+  @IsOptional()
+  @IsNumber()
+  @Min(1)
+  AI_CONSECUTIVE_FAILURE_ALERT?: number;
+
   @IsOptional()
   @IsNumber()
   @Min(0)
@@ -234,6 +246,8 @@ export function validateEnv(config: Record<string, unknown>) {
     'DEEPSEEK_MAX_TOKENS',
     'DEEPSEEK_TIMEOUT_MS',
     'AI_MIN_CONFIDENCE_AFTER_LOSS',
+    'AI_DECISION_RETENTION_DAYS',
+    'AI_CONSECUTIVE_FAILURE_ALERT',
   ] as const;
   for (const k of numeric) {
     if (coerce[k] !== undefined) coerce[k] = Number(coerce[k]);

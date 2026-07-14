@@ -36,6 +36,13 @@
       "when": 1783939095123,
       "tag": "0004_bot_block_state",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1784061811636,
+      "tag": "0005_ai_decision",
+      "breakpoints": true
     }
   ]
 }

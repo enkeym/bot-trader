@@ -8,11 +8,41 @@ export type LotSizeFilter = {
   stepSize: number;
 };
 
-/** Округление вниз к кратности stepSize (шаг лота базового актива). */
+/**
+ * Относительный допуск для гашения ошибки представления double перед Math.floor.
+ * Шум двоичной дроби — порядка 1e-16 относительных единиц (8.03/0.01 в double
+ * равно 802.9999999999999), а любая осмысленная разница между значением и
+ * границей шага на порядки больше. 1e-12 надёжно разделяет эти два случая:
+ * шум поглощается, реальный недобор до следующего шага — нет.
+ */
+const FLOOR_REL_EPS = 1e-12;
+
+/** Math.floor с поправкой на FP-шум: 802.9999999999999 → 803, но 802.9 → 802. */
+function floorWithEps(scaled: number): number {
+  const eps = Math.max(Math.abs(scaled), 1) * FLOOR_REL_EPS;
+  return Math.floor(scaled + eps);
+}
+
+/** Кол-во знаков после запятой у шага лота: 0.01 → 2, 1 → 0, 1e-7 → 7. */
+function decimalPlaces(step: number): number {
+  if (!Number.isFinite(step) || step <= 0) return 0;
+  const s = step.toString();
+  const exp = s.match(/e-(\d+)$/);
+  if (exp) return parseInt(exp[1], 10);
+  const frac = s.split('.')[1];
+  return frac ? frac.length : 0;
+}
+
+/**
+ * Округление вниз к кратности stepSize (шаг лота базового актива).
+ * Результат приводится к scale шага: без этого 24 × 0.1 в double даёт
+ * 2.4000000000000004 — MEXC отвечает на такое 'amount scale is invalid'.
+ */
 export function floorToLotSize(qty: number, stepSize: number): number {
   if (stepSize <= 0 || !Number.isFinite(qty) || qty <= 0) return 0;
-  const steps = Math.floor(qty / stepSize);
-  return steps * stepSize;
+  const steps = floorWithEps(qty / stepSize);
+  if (steps <= 0) return 0;
+  return Number((steps * stepSize).toFixed(decimalPlaces(stepSize)));
 }
 
 /**
@@ -22,8 +52,9 @@ export function floorToLotSize(qty: number, stepSize: number): number {
  */
 export function floorToDecimals(value: number, decimals: number): number {
   if (!Number.isFinite(value) || value <= 0) return 0;
-  const factor = 10 ** Math.max(0, Math.floor(decimals));
-  return Math.floor(value * factor) / factor;
+  const d = Math.max(0, Math.floor(decimals));
+  const factor = 10 ** d;
+  return Number((floorWithEps(value * factor) / factor).toFixed(d));
 }
 
 /**

@@ -1,5 +1,7 @@
 import {
   boolean,
+  index,
+  integer,
   jsonb,
   numeric,
   pgTable,
@@ -139,8 +141,48 @@ export const capitalLedger = pgTable('CapitalLedger', {
   createdAt: timestamp('createdAt', { precision: 3 }).notNull().defaultNow(),
 });
 
+/**
+ * Журнал решений ИИ-фильтра входа. Хранится 30 дней (cron-очистка в
+ * AiDecisionService) — этого хватает на пост-анализ «SKIP/BUY против факта»
+ * и калибровку DEEPSEEK_MIN_CONFIDENCE, но не превращает БД в архив.
+ * Отказы модели (consulted=false) пишутся тоже: по ним видно, как часто
+ * fail-closed реально блокирует входы и по какой причине.
+ */
+export const aiDecision = pgTable(
+  'AiDecision',
+  {
+    id: text('id').primaryKey(),
+    symbol: text('symbol').notNull(),
+    /** true — модель ответила; false — отказ (парсинг/429/таймаут), action=null. */
+    consulted: boolean('consulted').notNull(),
+    /** BUY | SKIP; null — модель не ответила. */
+    action: text('action'),
+    confidence: numeric('confidence', { precision: 6, scale: 2 }),
+    /** Текст решения либо код отказа (deepseek_parse_failed и т.п.). */
+    reason: text('reason'),
+    /** Номера сработавших флагов чеклиста — по ним видно, какой флаг чаще убивает входы. */
+    flags: jsonb('flags'),
+    news: text('news'),
+    sources: jsonb('sources'),
+    latencyMs: integer('latencyMs'),
+    model: text('model'),
+    promptTokens: integer('promptTokens'),
+    completionTokens: integer('completionTokens'),
+    totalTokens: integer('totalTokens'),
+    /** Заполняется, только если по этому решению реально был открыт вход. */
+    orderIntentId: text('orderIntentId'),
+    createdAt: timestamp('createdAt', { precision: 3 }).notNull().defaultNow(),
+  },
+  (t) => [
+    // Очистка по retention и выборки за период идут по createdAt.
+    index('AiDecision_createdAt_idx').on(t.createdAt),
+    index('AiDecision_symbol_idx').on(t.symbol),
+  ],
+);
+
 export type OrderIntentRow = typeof orderIntent.$inferSelect;
 export type AuditLogRow = typeof auditLog.$inferSelect;
 export type TelegramUserRow = typeof telegramUser.$inferSelect;
 export type BotStateRow = typeof botState.$inferSelect;
 export type CapitalLedgerRow = typeof capitalLedger.$inferSelect;
+export type AiDecisionRow = typeof aiDecision.$inferSelect;

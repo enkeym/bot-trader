@@ -63,6 +63,16 @@ export interface AiDecision {
   sources: string[];
   /** true — модель реально ответила; false — fail-open (решает техстратегия). */
   consulted: boolean;
+  /** Время ответа модели, мс. Нет у решений, отданных из кэша. */
+  latencyMs?: number;
+  model?: string;
+  usage?: {
+    promptTokens?: number;
+    completionTokens?: number;
+    totalTokens?: number;
+  };
+  /** true — решение отдано из кэша по той же свече; в журнал повторно не пишется. */
+  cached?: boolean;
 }
 
 /** Снимок состояния ИИ для меню статистики. */
@@ -149,6 +159,8 @@ export class DeepSeekService {
   private tokensUsedTotal = 0;
   /** Подряд идущие отказы (consulted=false, кроме deepseek_disabled) — для алерта. */
   private consecutiveFailures = 0;
+  /** usage последнего запроса к API — прикладывается к решению для журнала. */
+  private lastUsage: AiDecision['usage'] = undefined;
 
   constructor(
     private readonly config: ConfigService,
@@ -173,9 +185,21 @@ export class DeepSeekService {
     const cacheKey = this.buildCacheKey(ctx);
     const ttl = this.config.get<number>('ai.deepseek.cacheMs') ?? 300_000;
     const cached = this.cache.get(cacheKey);
-    if (cached && Date.now() - cached.at < ttl) return cached.decision;
+    if (cached && Date.now() - cached.at < ttl) {
+      // cached=true → журнал решений не пишет дубль: по этой свече и символу
+      // решение уже записано, повторные тики лишь переиспользуют его.
+      return { ...cached.decision, cached: true };
+    }
 
-    const decision = await this.requestDecision(ctx);
+    this.lastUsage = undefined;
+    const startedAt = Date.now();
+    const raw = await this.requestDecision(ctx);
+    const decision: AiDecision = {
+      ...raw,
+      latencyMs: Date.now() - startedAt,
+      model: this.model(),
+      usage: this.lastUsage,
+    };
     if (decision.consulted) {
       this.cache.set(cacheKey, { at: Date.now(), decision });
       this.lastConsultedAt = new Date();
@@ -223,7 +247,11 @@ export class DeepSeekService {
     };
   }
 
-  /** Извлекает usage (prompt+completion/input+output) из ответа API и копит счётчик (§1.3). */
+  /**
+   * Извлекает usage (prompt+completion у OpenAI-пути, input+output у Anthropic)
+   * из ответа API, копит общий счётчик (§1.3) и запоминает разбивку последнего
+   * запроса — она уходит в журнал решений (AiDecision).
+   */
   private accumulateUsage(data: unknown): void {
     const usage =
       data && typeof data === 'object'
@@ -231,11 +259,19 @@ export class DeepSeekService {
         : undefined;
     if (!usage || typeof usage !== 'object') return;
     const u = usage as Record<string, unknown>;
+    const num = (k: string): number | undefined =>
+      typeof u[k] === 'number' && Number.isFinite(u[k]) ? u[k] : undefined;
+
+    const promptTokens = num('prompt_tokens') ?? num('input_tokens');
+    const completionTokens = num('completion_tokens') ?? num('output_tokens');
     const total =
-      typeof u['total_tokens'] === 'number'
-        ? u['total_tokens']
-        : (typeof u['input_tokens'] === 'number' ? u['input_tokens'] : 0) +
-          (typeof u['output_tokens'] === 'number' ? u['output_tokens'] : 0);
+      num('total_tokens') ?? (promptTokens ?? 0) + (completionTokens ?? 0);
+
+    this.lastUsage = {
+      promptTokens,
+      completionTokens,
+      totalTokens: total > 0 ? total : undefined,
+    };
     if (Number.isFinite(total) && total > 0) this.tokensUsedTotal += total;
   }
 
@@ -760,7 +796,13 @@ function mentionsWebSearchTool(data: unknown): boolean {
   return raw.includes('web_search') || raw.includes('server_tool');
 }
 
-function parseDecision(
+/**
+ * Строгий разбор ответа модели. Экспортирован ради тестов: JSON-mode DeepSeek
+ * штатно отдаёт пустой content и обрывает JSON по max_tokens, поэтому поведение
+ * парсера на битом вводе — часть контракта fail-closed, а не деталь реализации.
+ * null означает «модель не ответила» → вызывающий уходит в fail-open/fail-closed.
+ */
+export function parseDecision(
   text: string,
 ): Omit<AiDecision, 'consulted' | 'sources'> | null {
   const jsonStart = text.indexOf('{');

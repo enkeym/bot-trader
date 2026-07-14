@@ -32,6 +32,7 @@ import { SymbolScannerService } from '../strategy/symbol-scanner.service';
 import { computeSymbolCooldownUntil } from '../strategy/symbol-cooldown.util';
 import { RiskService } from '../risk/risk.service';
 import { nextRiskPercent } from '../risk/risk-sizing.util';
+import { AiDecisionService } from '../ai/ai-decision.service';
 import { DeepSeekService } from '../ai/deepseek.service';
 import { CapitalService } from '../capital/capital.service';
 import { parseSpotExchangeFill } from './balance-telegram.format';
@@ -143,6 +144,7 @@ export class SimulationService {
     private readonly binanceSpot: MexcSpotService,
     private readonly regime: RegimeService,
     private readonly ai: DeepSeekService,
+    private readonly aiDecisions: AiDecisionService,
     private readonly scanner: SymbolScannerService,
     private readonly capital: CapitalService,
   ) {}
@@ -251,7 +253,12 @@ export class SimulationService {
       }
     | { ok: false }
   > {
-    const tick = await this.binanceSpot.getTickerPrice(symbol);
+    // Цена и фильтры символа независимы — последовательные запросы только
+    // растили worst-case тика (сканер обходит до SCANNER_MAX_SYMBOLS_PER_SCAN пар).
+    const [tick, symFil] = await Promise.all([
+      this.binanceSpot.getTickerPrice(symbol),
+      this.binanceSpot.getLotSizeFilter(symbol),
+    ]);
     if (!tick.ok) {
       await this.audit.log('warn', 'tick_skip', {
         reason: 'ticker_failed',
@@ -260,7 +267,6 @@ export class SimulationService {
       });
       return { ok: false };
     }
-    const symFil = await this.binanceSpot.getLotSizeFilter(symbol);
     if (!symFil.ok) {
       // Повторный WARN по одному и тому же символу в TTL блэклиста — спам;
       // getLotSizeFilter уже залогировал причину при первом обнаружении.
@@ -1209,12 +1215,15 @@ export class SimulationService {
     }
 
     // Оборот 24ч нужен дважды: в контексте ИИ и в лимите ликвидности ниже.
-    const tick24 = await this.binanceSpot.getTicker24hr(symbol);
+    // Он и балансы независимы — идут параллельно, а не друг за другом.
+    const [tick24, bal] = await Promise.all([
+      this.binanceSpot.getTicker24hr(symbol),
+      this.binanceSpot.getAccountBalances(),
+    ]);
     const quoteVolume24h = tick24.ok
       ? tick24.volume * tick24.lastPrice
       : undefined;
 
-    const bal = await this.binanceSpot.getAccountBalances();
     if (!bal.ok) {
       await this.audit.log('warn', 'tick_skip', {
         reason: 'balance_failed',
@@ -1387,6 +1396,13 @@ export class SimulationService {
     const minConf = lastClosedTradeLoss
       ? (this.config.get<number>('ai.deepseek.minConfidenceAfterLoss') ?? 75)
       : (this.config.get<number>('ai.deepseek.minConfidence') ?? 60);
+
+    // Журнал решений (30 дней): по нему считается качество фильтра — доля BUY/SKIP,
+    // частота флагов и сопоставление «решение → фактический исход сделки».
+    const aiDecisionId = await this.aiDecisions.record({
+      symbol,
+      decision: aiDecision,
+    });
 
     // Каждое решение попадает в журнал: по нему /stats считает, какая доля входов
     // прошла через ИИ, а какая — мимо него (fail-open).
@@ -1700,6 +1716,11 @@ export class SimulationService {
       status: 'EXECUTED',
       payload: payload as Record<string, unknown>,
     });
+    // Связка «решение ИИ → сделка»: без неё пост-анализ не отличит BUY, дошедший
+    // до ордера, от BUY, отсечённого слиппедж-гардом или min notional.
+    if (aiDecisionId != null) {
+      await this.aiDecisions.linkOrderIntent(aiDecisionId, record.id);
+    }
     await this.audit.log('info', 'spot_order_recorded', {
       orderIntentId: record.id,
       idempotencyKey: intentKey,
