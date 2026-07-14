@@ -14,6 +14,92 @@ Node.js + NestJS + TypeScript. Торгует **MEXC Spot** по стратег�
 
 ---
 
+## Быстрый старт
+
+### Требования
+- **Node.js 20+** и **pnpm** (`npm install -g pnpm`) — если запускаете без Docker.
+- **Docker + Docker Compose** — рекомендуемый способ, не требует локального Postgres/Redis/Node.
+- Аккаунт **Telegram** и бот, созданный через [@BotFather](https://t.me/BotFather) — без токена бот не стартует.
+- Ключи **MEXC Spot API** — нужны только для реальной торговли; без них бот запускается и показывает статистику, но ордера не отправляет.
+
+### 1. Клонировать и настроить `.env`
+
+```bash
+git clone <repo-url> trader
+cd trader
+cp .env.example .env
+```
+
+Минимум, который нужно заполнить в `.env`, чтобы бот стартовал:
+- `TELEGRAM_BOT_TOKEN` — токен от BotFather (раздел «Получение ключей» ниже).
+- `ADMIN_TELEGRAM_IDS` — ваш Telegram ID через запятую (без этого кнопки управления в боте скрыты).
+- `DATABASE_URL` — можно оставить дефолт из `.env.example`, если Postgres поднимаете через `docker compose`/`make` (логин/пароль/база там уже совпадают).
+
+`MEXC_API_KEY` / `MEXC_API_SECRET` можно оставить пустыми на первом запуске — бот поднимется,
+покажет `/stats`, но `placeMarketOrder` будет возвращать «Нет MEXC_API_KEY / MEXC_API_SECRET»,
+пока ключи не заданы. Остальные переменные — с безопасными дефолтами (см. таблицу ниже).
+
+### 2. Запуск через Docker (рекомендуется)
+
+Поднимает Postgres, Redis и сам бот в контейнерах; локально нужен только Docker.
+
+```bash
+make up
+```
+
+Под капотом: `postgres` + `redis` → миграции схемы (`node dist/src/migrate.js`) → контейнер `bot-trader`.
+Эквивалент без `make`:
+
+```bash
+docker compose up -d --build postgres redis
+docker compose run --rm bot-trader node dist/src/migrate.js
+docker compose up -d bot-trader
+# или всё разом одной командой:
+docker compose up -d --build
+```
+
+Проверка, что бот жив:
+
+```bash
+make ps                              # bot-trader должен быть в статусе Up (healthy)
+make logs                            # логи в реальном времени, Ctrl+C для выхода
+curl http://localhost:3000/health    # {"status":"ok", ...}
+```
+
+### 3. Запуск локально без Docker (для разработки)
+
+Postgres/Redis можно поднять тем же Docker (`make infra`), а сам процесс бота — локально с
+автоперезапуском при изменении кода:
+
+```bash
+pnpm install
+make infra           # только postgres+redis в контейнерах
+pnpm run build
+pnpm run migrate      # применить миграции схемы (node dist/src/migrate.js)
+pnpm run dev          # nest start --watch
+# для прод-режима вместо dev: pnpm run start:prod
+```
+
+> Если `pnpm install`/`pnpm run *` падает с `[ERR_PNPM_IGNORED_BUILDS]` — в `pnpm-workspace.yaml`
+> замените плейсхолдеры `allowBuilds` на `true`/`false` или выполните `pnpm approve-builds`.
+> Сборки через `docker compose`/`make up` эта проблема не касается — `pnpm-workspace.yaml`
+> в образ на шаге установки зависимостей не попадает.
+
+### 4. Первый запуск в Telegram
+
+1. Откройте бота → `/start`.
+2. Нажмите **▶️ Включить автоторговлю** → введите текущий банк в USDT — это стартовая точка
+   отсчёта прибыли (см. «Банк и точность статистики» ниже).
+3. `/stats` — убедиться, что бот видит баланс MEXC и (если включён) отвечает ИИ-фильтр DeepSeek.
+
+### Дальше
+- Полный список переменных окружения — раздел «Основные переменные (.env)» ниже и [.env.example](.env.example).
+- Получение токенов/ключей (Telegram, MEXC, DeepSeek) — раздел «Получение ключей».
+- Все доступные `make`-команды — `make help`.
+- Обновление на VPS и сброс тестовых данных перед боевым запуском — [docs/RESET_ON_VPS.md](docs/RESET_ON_VPS.md).
+
+---
+
 ## Стратегия
 
 1. **Контекст по 4h** — [src/strategy/regime.service.ts](src/strategy/regime.service.ts):
@@ -99,25 +185,6 @@ Node.js + NestJS + TypeScript. Торгует **MEXC Spot** по стратег�
 присылает причину в `TELEGRAM_ALERT_CHAT_ID`, а клавиатура в Telegram показывает
 реальное состояние: `▶️ Включить` / `⏹ Выключить` / `▶️ Возобновить` (снять паузу
 после серии убытков).
-
----
-
-## Запуск
-
-```bash
-cp .env.example .env   # заполните секреты
-docker compose up -d postgres redis
-pnpm install
-pnpm run build
-pnpm run migrate
-pnpm run start:prod
-```
-
-Или всё в Docker:
-
-```bash
-docker compose up -d --build
-```
 
 ---
 
