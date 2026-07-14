@@ -1,10 +1,20 @@
+# Незаполненные плейсхолдеры здесь ("set this to true or false") ловились как
+# ERR_PNPM_IGNORED_BUILDS ТОЛЬКО в неинтерактивном stdin (docker build, CI) —
+# в интерактивном шелле pnpm лишь предупреждал и продолжал, поэтому баг был
+# незаметен локально. Все шесть — не нужны в рантайме:
+# @prisma/client, @prisma/engines, prisma — мёртвый транзитивный довесок
+#   drizzle-orm (опциональный адаптер под Prisma-схемы, в коде не импортируется);
+# esbuild, unrs-resolver — нужны только dev-тулам (drizzle-kit CLI, jest),
+#   которые внутри Docker-образа не запускаются;
+# @nestjs/core — сам без скриптов, флаг тянет безобидный postinstall
+#   вложенной зависимости (funding-сообщение).
 allowBuilds:
-  '@nestjs/core': set this to true or false
-  '@prisma/client': set this to true or false
-  '@prisma/engines': set this to true or false
-  esbuild: set this to true or false
-  prisma: set this to true or false
-  unrs-resolver: set this to true or false
+  '@nestjs/core': false
+  '@prisma/client': false
+  '@prisma/engines': false
+  esbuild: false
+  prisma: false
+  unrs-resolver: false
 
 # Форс патч-версий транзитивных зависимостей express/axios: апстрим (express@5.2.1,
 # самая свежая) ещё не подтянул фикс в свои поддеревья — путей апгрейда через сам
