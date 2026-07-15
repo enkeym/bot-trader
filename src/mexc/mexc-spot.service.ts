@@ -150,6 +150,8 @@ export interface SpotOrderFill {
   /** Суммарная комиссия ордера: для spot BUY — в base-монете, для SELL — в quote. */
   cumExecFee: string;
   outcome: SpotOrderFillOutcome;
+  /** Причина последней неудачной попытки опроса при outcome='unknown' (для логов/аудита). */
+  diagnostic?: string;
 }
 
 /** Статусы MEXC, при которых ордер завершён без исполнения. */
@@ -423,6 +425,7 @@ export class MexcSpotService {
             status: fill.orderStatus,
             cumExecFee: fill.cumExecFee,
             fillOutcome: fill.outcome,
+            diagnostic: fill.diagnostic,
           },
         };
       }
@@ -476,8 +479,15 @@ export class MexcSpotService {
     side: 'BUY' | 'SELL',
   ): Promise<SpotOrderFill> {
     const attempts = 10;
+    let lastError: string | null = null;
     for (let i = 0; i < attempts; i++) {
-      const row = await this.queryOrder(cred, symbol, orderId);
+      const { row, error } = await this.queryOrder(cred, symbol, orderId);
+      if (error) {
+        lastError = error;
+        this.log.debug(
+          `queryOrder ${orderId} (${symbol}) попытка ${i + 1}/${attempts}: ${error}`,
+        );
+      }
       if (row) {
         const execQty = Number(row.executedQty ?? '0');
         if (execQty > 0) {
@@ -523,7 +533,8 @@ export class MexcSpotService {
       await this.sleep(Math.min(2_000, Math.round(300 * 1.35 ** i)));
     }
     this.log.warn(
-      `Филл ордера ${orderId} (${symbol}) не подтверждён за ${attempts} попыток — outcome=unknown`,
+      `Филл ордера ${orderId} (${symbol}) не подтверждён за ${attempts} попыток — outcome=unknown` +
+        (lastError ? `, последняя ошибка: ${lastError}` : ''),
     );
     return {
       cumExecQty: '0',
@@ -532,6 +543,7 @@ export class MexcSpotService {
       orderStatus: '',
       cumExecFee: '0',
       outcome: 'unknown',
+      diagnostic: lastError ?? undefined,
     };
   }
 
@@ -556,8 +568,9 @@ export class MexcSpotService {
     cred: { key: string; secret: string },
     symbol: string,
     orderId: string,
-  ): Promise<MexcOrderRow | null> {
-    if (this.rateLimitGuard()) return null;
+  ): Promise<{ row: MexcOrderRow | null; error: string | null }> {
+    const guardMsg = this.rateLimitGuard();
+    if (guardMsg) return { row: null, error: guardMsg };
     const base = this.getBaseUrl().replace(/\/$/, '');
     try {
       await this.ensureServerTime();
@@ -569,11 +582,23 @@ export class MexcSpotService {
       });
       this.noteRateLimit(res.status, res.headers);
       if (res.status >= 200 && res.status < 300) {
-        return res.data as MexcOrderRow;
+        return { row: res.data as MexcOrderRow, error: null };
       }
-      return null;
-    } catch {
-      return null;
+      const err = res.data as MexcErrorEnvelope;
+      return {
+        row: null,
+        error: `HTTP ${res.status}${err?.code != null ? ` code=${err.code}` : ''}${err?.msg ? ` msg=${err.msg}` : ''}`,
+      };
+    } catch (e) {
+      const axErr = e as AxiosError<MexcErrorEnvelope>;
+      if (axErr.response) {
+        const err = axErr.response.data;
+        return {
+          row: null,
+          error: `HTTP ${axErr.response.status}${err?.code != null ? ` code=${err.code}` : ''}${err?.msg ? ` msg=${err.msg}` : ''}`,
+        };
+      }
+      return { row: null, error: axErr.message ?? 'network_error' };
     }
   }
 

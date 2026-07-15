@@ -9,6 +9,10 @@ export const BTN_EXPORT = '📦 Выгрузка JSON';
 export const BTN_AUTO_ON = '▶️ Включить автоторговлю';
 export const BTN_AUTO_OFF = '⏹ Выключить автоторговлю';
 export const BTN_AUTO_RESUME = '▶️ Возобновить';
+/** Разблокировка kill-switch: тот же setEnabled(true), другая подпись для BLOCKED. */
+export const BTN_AUTO_UNBLOCK = '🔓 Разблокировать (ввести банк)';
+/** Полная остановка без разблокировки: тот же setEnabled(false), другая подпись для BLOCKED. */
+export const BTN_AUTO_STOP = '⛔ Остановить полностью';
 
 /**
  * Раскладка главного меню под текущее состояние автоторговли.
@@ -29,9 +33,10 @@ export function mainKeyboardLayout(p: {
     return rows;
   }
   if (p.state === 'BLOCKED') {
-    // Разблокировка kill-switch — только через «Включить» (с повторным вводом банка).
-    rows.push([BTN_AUTO_ON]);
-    rows.push([BTN_AUTO_OFF]);
+    // Разблокировка kill-switch — через «Разблокировать» (с повторным вводом банка);
+    // «Остановить полностью» — тот же setEnabled(false), не снимает блокировку.
+    rows.push([BTN_AUTO_UNBLOCK]);
+    rows.push([BTN_AUTO_STOP]);
     return rows;
   }
   if (p.state === 'PAUSED' && p.resumable) {
