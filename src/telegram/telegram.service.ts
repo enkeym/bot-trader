@@ -31,8 +31,13 @@ import {
   BTN_AUTO_RESUME,
   BTN_AUTO_STOP,
   BTN_AUTO_UNBLOCK,
+  BTN_AUTOTRADE_STATUS,
+  BTN_BANK,
+  BTN_CANCEL_BANK,
   BTN_EXPORT,
   BTN_HISTORY,
+  BTN_MARKET,
+  BTN_RECONCILE,
   BTN_STATS,
   mainKeyboardLayout,
 } from './telegram-buttons.const';
@@ -180,9 +185,12 @@ export class TelegramService
 
     this.bot.filter((ctx) => ctx.hasText(BTN_EXPORT)).use(exportHandler);
 
-    this.bot.command('market', async (ctx) => {
+    const marketHandler = async (ctx: Context) => {
       if (!this.isTelegramAdmin(ctx)) return;
-      const arg = ctx.message?.text?.trim().split(/\s+/)[1];
+      // Аргумент-символ разбираем только из реального «/market SYMBOL» —
+      // текст кнопки BTN_MARKET тоже содержит пробел и не должен приниматься за аргумент.
+      const raw = ctx.message?.text?.trim() ?? '';
+      const arg = raw.startsWith('/') ? raw.split(/\s+/)[1] : undefined;
       const report = await this.marketStats.getReport(arg);
       if (!report) {
         await ctx.reply('Свечи недоступны (проверьте MEXC_BASE_URL).', {
@@ -193,7 +201,10 @@ export class TelegramService
       await ctx.reply(clip(this.marketStats.formatTelegram(report)), {
         reply_markup: await this.mainKeyboardForUser(ctx),
       });
-    });
+    };
+    this.bot
+      .filter((ctx) => ctx.hasCommand('market') || ctx.hasText(BTN_MARKET))
+      .use(marketHandler);
 
     // Запуск только через ввод банка: без актуальной точки отсчёта статистика врёт.
     // BTN_AUTO_UNBLOCK — та же кнопка, но с подписью для состояния BLOCKED.
@@ -221,16 +232,24 @@ export class TelegramService
       });
     });
 
+    const autotradeStatusHandler = async (ctx: Context) => {
+      if (!this.isTelegramAdmin(ctx)) return;
+      const status = await this.autoTrade.getRuntimeStatus();
+      const hasKeys = Boolean(this.config.get<string>('mexc.apiKey')?.trim());
+      await ctx.reply(
+        `${statusMessage(status)} · ${hasKeys ? 'ключи ✓' : 'без ключей'}`,
+        { reply_markup: await this.mainKeyboardForUser(ctx) },
+      );
+    };
+    this.bot
+      .filter((ctx) => ctx.hasText(BTN_AUTOTRADE_STATUS))
+      .use(autotradeStatusHandler);
+
     this.bot.command('autotrade', async (ctx) => {
       if (!this.isTelegramAdmin(ctx)) return;
       const arg = ctx.message?.text?.trim().split(/\s+/)[1]?.toLowerCase();
       if (!arg || arg === 'status') {
-        const status = await this.autoTrade.getRuntimeStatus();
-        const hasKeys = Boolean(this.config.get<string>('mexc.apiKey')?.trim());
-        await ctx.reply(
-          `${statusMessage(status)} · ${hasKeys ? 'ключи ✓' : 'без ключей'}`,
-          { reply_markup: await this.mainKeyboardForUser(ctx) },
-        );
+        await autotradeStatusHandler(ctx);
         return;
       }
       if (arg === 'on') {
@@ -246,22 +265,67 @@ export class TelegramService
       await ctx.reply('/autotrade on | off | status');
     });
 
-    this.bot.command('bank', async (ctx) => {
+    // Ручное восстановление позиции, когда автосверка филла с биржей зависла,
+    // а покупка по факту подтверждена балансом на MEXC (см. /autotrade status).
+    // Кнопка BTN_RECONCILE только показывает подсказку — числа отправляются
+    // отдельным сообщением («/reconcile <кол-во> <цена>»), кнопка их не собирает.
+    const reconcileHandler = async (ctx: Context) => {
+      if (!this.isTelegramAdmin(ctx)) return;
+      const raw = ctx.message?.text?.trim() ?? '';
+      const args = raw.startsWith('/') ? raw.split(/\s+/).slice(1) : [];
+      const quantity = Number(args[0]);
+      const avgPrice = Number(args[1]);
+      if (
+        args.length < 2 ||
+        !Number.isFinite(quantity) ||
+        !Number.isFinite(avgPrice)
+      ) {
+        await ctx.reply(
+          'Использование: /reconcile <количество> <средняя_цена>\n' +
+            'Например: /reconcile 0.1 331.5\n\n' +
+            'Количество и цену берите из истории сделок на MEXC для ' +
+            'неподтверждённого ордера.',
+        );
+        return;
+      }
+      const result = await this.simulation.manualReconcileBuy({
+        quantity,
+        avgPrice,
+      });
+      await ctx.reply(result.message, {
+        reply_markup: await this.mainKeyboardForUser(ctx),
+      });
+    };
+    this.bot
+      .filter((ctx) => ctx.hasCommand('reconcile') || ctx.hasText(BTN_RECONCILE))
+      .use(reconcileHandler);
+
+    const bankHandler = async (ctx: Context) => {
       if (!this.isTelegramAdmin(ctx)) return;
       await ctx.reply(await this.buildBankReport(), {
         reply_markup: await this.mainKeyboardForUser(ctx),
       });
-    });
+    };
+    this.bot
+      .filter((ctx) => ctx.hasCommand('bank') || ctx.hasText(BTN_BANK))
+      .use(bankHandler);
 
-    this.bot.command('cancel', async (ctx) => {
+    const cancelHandler = async (ctx: Context) => {
       if (!this.isTelegramAdmin(ctx)) return;
       const uid = ctx.from?.id;
       if (uid == null) return;
+      const hadPrompt = (await this.readBankPrompt(uid)) != null;
       await this.clearBankPrompt(uid);
-      await ctx.reply('Ввод банка отменён — автоторговля не включена.', {
-        reply_markup: await this.mainKeyboardForUser(ctx),
-      });
-    });
+      await ctx.reply(
+        hadPrompt
+          ? 'Ввод банка отменён — автоторговля не включена.'
+          : 'Нечего отменять — диалог ввода банка не запущен.',
+        { reply_markup: await this.mainKeyboardForUser(ctx) },
+      );
+    };
+    this.bot
+      .filter((ctx) => ctx.hasCommand('cancel') || ctx.hasText(BTN_CANCEL_BANK))
+      .use(cancelHandler);
 
     this.bot.on('callback_query:data', async (ctx) => {
       if (!this.isTelegramAdmin(ctx)) {
@@ -288,7 +352,12 @@ export class TelegramService
         { command: 'history', description: 'История' },
         { command: 'bank', description: 'Банк и вложенный капитал' },
         { command: 'market', description: 'Свечи 24h/7d/30d' },
-        { command: 'autotrade', description: 'Автоторговля' },
+        { command: 'autotrade', description: 'Автоторговля: on | off | status' },
+        { command: 'cancel', description: 'Отменить ввод банка' },
+        {
+          command: 'reconcile',
+          description: 'Восстановить позицию вручную: <кол-во> <цена>',
+        },
       ])
       .catch(() => void 0);
 
