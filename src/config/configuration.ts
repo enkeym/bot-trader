@@ -215,6 +215,28 @@ export default () => ({
       10,
     ),
     /**
+     * K4: механический BTC-режим-гейт входов. При слабом BTC (ниже EMA50(4h) с
+     * наклоном вниз, либо суточное изменение ниже порога) новые входы по альтам
+     * закрыты — сопровождение открытой позиции продолжается.
+     */
+    btcRegimeGateEnabled:
+      (process.env.BTC_REGIME_GATE_ENABLED ?? 'true') === 'true',
+    /** Символ-барометр рынка для BTC-гейта. */
+    btcRegimeSymbol: (process.env.BTC_REGIME_SYMBOL ?? 'BTCUSDT').trim(),
+    /** Порог суточного изменения BTC (%), ниже которого входы закрыты. */
+    btcRegimeChange24hMinPct: parseFloat(
+      process.env.BTC_REGIME_CHANGE24H_MIN_PCT ?? '-3',
+    ),
+    /**
+     * K6: после скольких подряд неудачных SELL по символу слать Telegram-алерт и
+     * включать backoff попыток (защита от вечного цикла при приостановке торгов
+     * парой на бирже). 0 = выкл.
+     */
+    sellFailureAlertThreshold: parseInt(
+      process.env.SELL_FAILURE_ALERT_THRESHOLD ?? '5',
+      10,
+    ),
+    /**
      * Time-stop (§6.2): позиция, не дошедшая ни до TP1, ни до трейлинга за N часов,
      * закрывается по рынку (exitKind time_stop) — капитал не заперт в боковике.
      * 0 = выкл.

@@ -276,20 +276,36 @@ export class RiskService {
           ),
         );
       let lossSum = 0;
+      // M5: сумма ВСЕГО реализованного PnL за сутки (оба знака) — чтобы
+      // восстановить equity на начало UTC-суток = текущий эквити − realizedToday.
+      let realizedToday = 0;
       for (const row of sells) {
         const p = row.payload as SpotPayloadForLoss | null;
         const est = p?.roundtrip?.realizedPnlUsdtEstimate;
-        if (est != null && typeof est === 'number' && est < 0) {
-          lossSum += -est;
+        if (est != null && typeof est === 'number') {
+          realizedToday += est;
+          if (est < 0) lossSum += -est;
         }
       }
       if (maxLoss > 0 && lossSum >= maxLoss) {
         return { ok: false, reason: 'daily_max_loss_usdt' };
       }
-      if (maxLossPct > 0) {
-        const baseline = await this.capital.getBaselineUsdt();
-        if (baseline != null && baseline > 0) {
-          const pctFloor = (baseline * maxLossPct) / 100;
+      if (maxLossPct > 0 && lossSum > 0) {
+        // M5: база лимита — equity на начало UTC-суток, а не введённый банк:
+        // при просадке банка фиксированный baseline делал лимит слабее ровно
+        // тогда, когда он должен ужесточаться. Fallback на baseline при сбое эквити.
+        let dayStartEquity: number | null = null;
+        const equityRes = await this.binanceSpot.getSpotEquityUsdt();
+        if (equityRes.ok) {
+          const candidate = equityRes.equityUsdt - realizedToday;
+          if (candidate > 0) dayStartEquity = candidate;
+        }
+        if (dayStartEquity == null) {
+          const baseline = await this.capital.getBaselineUsdt();
+          if (baseline != null && baseline > 0) dayStartEquity = baseline;
+        }
+        if (dayStartEquity != null) {
+          const pctFloor = (dayStartEquity * maxLossPct) / 100;
           if (lossSum >= pctFloor) {
             return { ok: false, reason: 'daily_max_loss_percent' };
           }
