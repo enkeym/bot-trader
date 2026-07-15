@@ -26,6 +26,8 @@ export function mainKeyboardLayout(p: {
   state: 'ON' | 'PAUSED' | 'OFF' | 'BLOCKED';
   resumable: boolean;
   isAdmin: boolean;
+  /** true — для пользователя активен диалог ввода банка (есть pending BankPrompt). */
+  awaitingBankInput?: boolean;
 }): string[][] {
   const rows: string[][] = [[BTN_STATS, BTN_HISTORY]];
   if (!p.isAdmin) return rows;
@@ -33,8 +35,9 @@ export function mainKeyboardLayout(p: {
   rows.push([BTN_EXPORT, BTN_MARKET]);
   if (p.state === 'OFF') {
     rows.push([BTN_AUTO_ON]);
-    // Диалог ввода банка возможен только до перехода в ON — там же и кнопка отмены.
-    rows.push([BTN_CANCEL_BANK]);
+    // Кнопка отмены — только пока реально идёт диалог ввода банка (после «▶️»),
+    // иначе отменять нечего и она лишь мозолит глаза.
+    if (p.awaitingBankInput) rows.push([BTN_CANCEL_BANK]);
     return rows;
   }
   if (p.state === 'BLOCKED') {
@@ -42,7 +45,7 @@ export function mainKeyboardLayout(p: {
     // «Остановить полностью» — тот же setEnabled(false), не снимает блокировку.
     rows.push([BTN_AUTO_UNBLOCK]);
     rows.push([BTN_AUTO_STOP]);
-    rows.push([BTN_CANCEL_BANK]);
+    if (p.awaitingBankInput) rows.push([BTN_CANCEL_BANK]);
     return rows;
   }
   if (p.state === 'PAUSED' && p.resumable) {

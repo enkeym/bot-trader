@@ -1,0 +1,1 @@
+ALTER TABLE "BotState" ADD COLUMN "positionOpenedAt" timestamp (3);

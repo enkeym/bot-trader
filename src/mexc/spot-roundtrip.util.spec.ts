@@ -5,6 +5,7 @@ import {
   effectiveTakeProfitPercent,
   floorToDecimals,
   floorToLotSize,
+  isDustPosition,
   priceHitsEmergencyDrawdown,
 } from './spot-roundtrip.util';
 
@@ -185,5 +186,91 @@ describe('spot-roundtrip.util emergency & sizing', () => {
     });
     expect(r.quantity).toBe(0.001);
     expect(r.belowMinNotional).toBeUndefined();
+  });
+
+  // P0-1: единый признак dust для случаев minQty И minNotional.
+  it('dust=true при min(free,tracked) < minQty (кейс XMR из лога)', () => {
+    const r = computeSellQuantityRespectingMinNotional({
+      freeBtc: 0.00095,
+      trackedBtc: 0.00095,
+      lot: { minQty: 0.001, stepSize: 0.001 },
+      markPriceQuote: 333,
+      minNotionalQuote: 1,
+    });
+    expect(r.quantity).toBe(0);
+    expect(r.dust).toBe(true);
+  });
+
+  it('dust=true при провале minNotional', () => {
+    const r = computeSellQuantityRespectingMinNotional({
+      freeBtc: 1,
+      trackedBtc: 0.00001,
+      lot: { minQty: 0.00001, stepSize: 0.00001 },
+      markPriceQuote: 70_000,
+      minNotionalQuote: 5,
+    });
+    expect(r.quantity).toBe(0);
+    expect(r.dust).toBe(true);
+    expect(r.belowMinNotional).toBe(true);
+  });
+
+  it('dust не ставится для продаваемого объёма', () => {
+    const r = computeSellQuantityRespectingMinNotional({
+      freeBtc: 1,
+      trackedBtc: 0.001,
+      lot: { minQty: 0.00001, stepSize: 0.00001 },
+      markPriceQuote: 70_000,
+      minNotionalQuote: 5,
+    });
+    expect(r.quantity).toBe(0.001);
+    expect(r.dust).toBeUndefined();
+  });
+});
+
+describe('isDustPosition — непродаваемый остаток', () => {
+  const lot = { minQty: 0.001, stepSize: 0.001 };
+
+  it('остаток ниже minQty — пыль (кейс XMR)', () => {
+    expect(
+      isDustPosition({
+        trackedBase: 0.00095,
+        markPriceQuote: 333,
+        lot,
+        minNotionalQuote: 1,
+      }),
+    ).toBe(true);
+  });
+
+  it('остаток выше minQty, но ниже minNotional — пыль', () => {
+    expect(
+      isDustPosition({
+        trackedBase: 0.002,
+        markPriceQuote: 1,
+        lot,
+        minNotionalQuote: 10,
+      }),
+    ).toBe(true);
+  });
+
+  it('нормальная позиция — не пыль', () => {
+    expect(
+      isDustPosition({
+        trackedBase: 0.5,
+        markPriceQuote: 333,
+        lot,
+        minNotionalQuote: 5,
+      }),
+    ).toBe(false);
+  });
+
+  it('нулевой/отрицательный tracked — не пыль (позиции нет)', () => {
+    expect(
+      isDustPosition({
+        trackedBase: 0,
+        markPriceQuote: 333,
+        lot,
+        minNotionalQuote: 5,
+      }),
+    ).toBe(false);
   });
 });

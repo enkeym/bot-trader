@@ -96,4 +96,34 @@ describe('parseDecision', () => {
     expect(r?.action).toBe('BUY');
     expect(r?.reason).toBe('no reason');
   });
+
+  // P2-3: опциональные множители ATR.
+  it('множители ATR отсутствуют → null-поля, решение живо', () => {
+    const r = parseDecision(
+      '{"action":"BUY","confidence":70,"reason":"x","flags":[]}',
+    );
+    expect(r?.action).toBe('BUY');
+    expect(r?.slAtrMult).toBeNull();
+    expect(r?.tp1AtrMult).toBeNull();
+    expect(r?.tp2AtrMult).toBeNull();
+  });
+
+  it('валидные множители парсятся', () => {
+    const r = parseDecision(
+      '{"action":"BUY","confidence":75,"reason":"x","slAtrMult":2,"tp1AtrMult":3,"tp2AtrMult":4.5}',
+    );
+    expect(r?.slAtrMult).toBe(2);
+    expect(r?.tp1AtrMult).toBe(3);
+    expect(r?.tp2AtrMult).toBe(4.5);
+  });
+
+  it('мусорные/нулевые множители → null, решение не падает', () => {
+    const r = parseDecision(
+      '{"action":"BUY","confidence":75,"reason":"x","slAtrMult":"abc","tp1AtrMult":0,"tp2AtrMult":null}',
+    );
+    expect(r?.action).toBe('BUY');
+    expect(r?.slAtrMult).toBeNull();
+    expect(r?.tp1AtrMult).toBeNull();
+    expect(r?.tp2AtrMult).toBeNull();
+  });
 });

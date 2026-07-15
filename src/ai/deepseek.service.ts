@@ -49,6 +49,20 @@ export interface AiEntryContext {
   momentumSetup?: boolean;
   /** openTime текущей 1h-свечи (ms) — квантует ключ кэша решений по свече, а не по живой цене. */
   lastCandleOpenTime?: number;
+  /**
+   * P2-1: последние закрытые сделки бота — контекст осторожности для ИИ (НЕ сигнал).
+   * НЕ входят в ключ кэша (иначе кэш перестанет попадать): достаточно свечи+символа.
+   */
+  recentTrades?: Array<{
+    symbol: string;
+    exitKind: string;
+    pnlPct: number;
+    holdMinutes: number;
+  }>;
+  /** Текущая серия подряд убыточных полных закрытий. */
+  lossStreak?: number;
+  /** Текущий риск на сделку (% эквити) из anti-martingale-леддера. */
+  currentRiskPercent?: number;
 }
 
 export interface AiDecision {
@@ -73,6 +87,13 @@ export interface AiDecision {
   };
   /** true — решение отдано из кэша по той же свече; в журнал повторно не пишется. */
   cached?: boolean;
+  /**
+   * P2-3: опциональная поправка геометрии выхода от ИИ (множители ATR). ИИ только
+   * предлагает — код зажимает (clampAiExitParams). null/отсутствие = дефолты конфига.
+   */
+  slAtrMult?: number | null;
+  tp1AtrMult?: number | null;
+  tp2AtrMult?: number | null;
 }
 
 /** Снимок состояния ИИ для меню статистики. */
@@ -132,7 +153,12 @@ const SYSTEM_PROMPT =
   'Ответ — СТРОГО валидный JSON без markdown и комментариев по схеме: ' +
   '{"action":"BUY"|"SKIP","confidence":0-100,"reason":"одна короткая фраза с номерами ' +
   'сработавших флагов чеклиста","flags":[номера сработавших флагов чеклиста, пустой массив если флагов нет],' +
-  '"news":"новостной фон одной фразой или пустая строка"}.';
+  '"news":"новостной фон одной фразой или пустая строка",' +
+  '"slAtrMult":число|null,"tp1AtrMult":число|null,"tp2AtrMult":число|null}. ' +
+  'Поля *AtrMult — опциональная поправка геометрии выхода (множители ATR): ' +
+  'предлагай их, ТОЛЬКО если сетап явно требует иной геометрии (напр. широкий стоп ' +
+  'под волатильный пробой); в обычном случае ставь null. Код всё равно зажмёт ' +
+  'значения в безопасные рамки, а SL после установки неприкосновенен.';
 
 /**
  * DeepSeek (V4): подтверждение входа. Fail-open при ошибках — решение остаётся
@@ -620,6 +646,48 @@ function buildPrompt(
       ? `- ${ctx.baseAsset} за 24ч: ${ctx.symbolChange24hPct >= 0 ? '+' : ''}${ctx.symbolChange24hPct.toFixed(2)}%.`
       : '';
 
+  const historyBlock = ((): string[] => {
+    const lines: string[] = [
+      '',
+      'ИСТОРИЯ ПОСЛЕДНИХ СДЕЛОК БОТА (контекст осторожности, НЕ торговый сигнал):',
+    ];
+    const trades = Array.isArray(ctx.recentTrades)
+      ? ctx.recentTrades.slice(0, 5)
+      : [];
+    if (trades.length === 0) {
+      lines.push('- История пуста (закрытых сделок ещё не было).');
+    } else {
+      for (const t of trades) {
+        const pnl = Number.isFinite(t.pnlPct)
+          ? `${t.pnlPct >= 0 ? '+' : ''}${t.pnlPct.toFixed(2)}%`
+          : '—';
+        const hold = Number.isFinite(t.holdMinutes)
+          ? `${Math.round(t.holdMinutes)} мин`
+          : '—';
+        lines.push(
+          `- ${t.symbol}: ${t.exitKind}, PnL ${pnl}, удержание ${hold}.`,
+        );
+      }
+    }
+    if (typeof ctx.lossStreak === 'number' && ctx.lossStreak > 0) {
+      lines.push(`- Подряд убыточных закрытий: ${ctx.lossStreak}.`);
+    }
+    if (
+      typeof ctx.currentRiskPercent === 'number' &&
+      Number.isFinite(ctx.currentRiskPercent)
+    ) {
+      lines.push(
+        `- Текущий риск на сделку: ${ctx.currentRiskPercent.toFixed(2)}% эквити.`,
+      );
+    }
+    lines.push(
+      '- Используй историю ТОЛЬКО как контекст осторожности: после убытка по этому же ' +
+        'символу или похожему паттерну повышай планку для BUY. Итоговое решение принимай ' +
+        'по чеклисту, а не по истории.',
+    );
+    return lines;
+  })();
+
   const nowLine = `Текущие дата и время (UTC): ${nowIso}. Это единственный источник «сейчас» — не путай с датами публикации найденных материалов и не полагайся на свои внутренние знания о том, какой сегодня день.`;
 
   const setupTypeLine = ctx.momentumSetup
@@ -660,6 +728,7 @@ function buildPrompt(
     `- EMA20(4h)/EMA50(4h): ${fmtPrice(ctx.ema20_4h)} / ${fmtPrice(ctx.ema50_4h)}.`,
     ...(btcLine ? [btcLine] : []),
     ...(symbolChangeLine ? [symbolChangeLine] : []),
+    ...historyBlock,
     '',
     'СЕТАП (1h):',
     ctx.momentumSetup
@@ -712,8 +781,12 @@ function buildPrompt(
     '  нет — так и напиши («флагов нет»). В поле flags продублируй те же номера числовым массивом',
     '  (например [1,5]) — пустой массив [], если флагов нет. Это для статистики, а не для решения.',
     '',
+    '- Поля slAtrMult/tp1AtrMult/tp2AtrMult — опциональная поправка геометрии выхода',
+    '  (множители ATR). Ставь null, если дефолтная геометрия подходит; предлагай числа,',
+    '  только когда сетап явно требует иного стопа/цели. Код зажмёт их в безопасные рамки.',
+    '',
     'Ответ — ОДИН объект JSON, без markdown и текста вокруг:',
-    '{"action":"BUY"|"SKIP","confidence":0-100,"reason":"одна короткая фраза с номерами флагов","flags":[номера],"news":"фон одной фразой или пустая строка"}',
+    '{"action":"BUY"|"SKIP","confidence":0-100,"reason":"одна короткая фраза с номерами флагов","flags":[номера],"news":"фон одной фразой или пустая строка","slAtrMult":число|null,"tp1AtrMult":число|null,"tp2AtrMult":число|null}',
   ].join('\n');
 }
 
@@ -822,6 +895,9 @@ export function parseDecision(
     reason?: unknown;
     news?: unknown;
     flags?: unknown;
+    slAtrMult?: unknown;
+    tp1AtrMult?: unknown;
+    tp2AtrMult?: unknown;
   };
   const action = o.action === 'BUY' || o.action === 'SKIP' ? o.action : null;
   const confidence = parseConfidence(o.confidence);
@@ -835,7 +911,24 @@ export function parseDecision(
       : null;
   const flags = parseFlags(o.flags);
   if (!action || confidence == null) return null;
-  return { action, confidence, reason, news, flags };
+  return {
+    action,
+    confidence,
+    reason,
+    news,
+    flags,
+    // P2-3: множители опциональны и НЕ роняют решение — мусор превращается в null,
+    // зажим и инварианты применяет clampAiExitParams на стороне торгового ядра.
+    slAtrMult: parseMult(o.slAtrMult),
+    tp1AtrMult: parseMult(o.tp1AtrMult),
+    tp2AtrMult: parseMult(o.tp2AtrMult),
+  };
+}
+
+/** Опциональный множитель ATR из ответа ИИ: конечное положительное число или null. */
+function parseMult(raw: unknown): number | null {
+  const n = typeof raw === 'number' ? raw : Number(raw);
+  return Number.isFinite(n) && n > 0 ? n : null;
 }
 
 /** Номера флагов чеклиста (§6.2.8): опциональное поле, не должно ронять парсинг решения. */

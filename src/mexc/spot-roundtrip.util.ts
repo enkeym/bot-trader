@@ -98,6 +98,14 @@ export function computeSellQuantityRespectingMinNotional(params: {
   skipReason?: string;
   /** Позиция по лоту есть, но сделка на бирже будет отклонена из‑за min notional */
   belowMinNotional?: boolean;
+  /**
+   * Единый признак «непродаваемой пыли»: запрошенный объём невозможно исполнить —
+   * либо min(free, tracked) < minQty / после floor к stepSize < minQty,
+   * либо notional < minNotional. Ставится в ЛЮБОМ из этих случаев (в отличие от
+   * belowMinNotional, который только про notional). Потребитель использует его,
+   * чтобы закрыть позицию как пыль, а не залипнуть в вечном skip.
+   */
+  dust?: boolean;
 } {
   const base = computeSellQuantity({
     freeBtc: params.freeBtc,
@@ -105,7 +113,7 @@ export function computeSellQuantityRespectingMinNotional(params: {
     lot: params.lot,
   });
   if (base.quantity <= 0) {
-    return { quantity: 0, skipReason: base.skipReason };
+    return { quantity: 0, skipReason: base.skipReason, dust: true };
   }
   const { markPriceQuote, minNotionalQuote } = params;
   if (!(markPriceQuote > 0) || !(minNotionalQuote > 0)) {
@@ -117,9 +125,35 @@ export function computeSellQuantityRespectingMinNotional(params: {
       quantity: 0,
       skipReason: `notional≈${notional.toFixed(4)} < minNotional=${minNotionalQuote} (qty=${base.quantity})`,
       belowMinNotional: true,
+      dust: true,
     };
   }
   return { quantity: base.quantity };
+}
+
+/**
+ * Позиция «непродаваемая пыль»: остаток нельзя исполнить на бирже, поэтому его
+ * нельзя и сопровождать (§5.1 п.2 плана аудита). Условие «позиция открыта» —
+ * tracked ≥ minQty И tracked×цена ≥ minNotional, а не tracked > 1e-12.
+ */
+export function isDustPosition(params: {
+  trackedBase: number;
+  markPriceQuote: number;
+  lot: LotSizeFilter;
+  minNotionalQuote: number;
+}): boolean {
+  const { trackedBase, markPriceQuote, lot, minNotionalQuote } = params;
+  if (!(trackedBase > 0)) return false;
+  if (trackedBase < lot.minQty) return true;
+  if (floorToLotSize(trackedBase, lot.stepSize) < lot.minQty) return true;
+  if (
+    minNotionalQuote > 0 &&
+    markPriceQuote > 0 &&
+    trackedBase * markPriceQuote + 1e-12 < minNotionalQuote
+  ) {
+    return true;
+  }
+  return false;
 }
 
 const BALANCE_DIV_EPS = 1e-10;
