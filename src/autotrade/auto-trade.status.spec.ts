@@ -45,16 +45,17 @@ describe('statusMessage — kill-switch и новые причины паузы'
 });
 
 describe('mainKeyboardLayout — состояние BLOCKED', () => {
-  it('BLOCKED: разблокировка через «Включить» + доступно «Выключить»', () => {
+  it('BLOCKED: разблокировка и полная остановка, восстановления вручную нет', () => {
     const rows = mainKeyboardLayout({
       state: 'BLOCKED',
       resumable: false,
       isAdmin: true,
     });
     const flat = rows.flat();
-    expect(flat).toContain('▶️ Включить автоторговлю');
-    expect(flat).toContain('⏹ Выключить автоторговлю');
+    expect(flat).toContain('🔓 Разблокировать (ввести банк)');
+    expect(flat).toContain('⛔ Остановить полностью');
     expect(flat).not.toContain('▶️ Возобновить');
+    expect(flat).not.toContain('🛠 Восстановить позицию вручную');
   });
 
   it('не-админ не видит управляющих кнопок', () => {

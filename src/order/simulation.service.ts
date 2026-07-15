@@ -1,7 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { createHash, randomUUID } from 'crypto';
-import { and, asc, desc, eq, gte, lt } from 'drizzle-orm';
+import { and, asc, desc, eq, lt } from 'drizzle-orm';
 import { AuditService } from '../audit/audit.service';
 import {
   MexcSpotService,
@@ -21,12 +21,7 @@ import {
   priceHitsTakeProfit,
 } from '../mexc/spot-roundtrip.util';
 import { DrizzleService } from '../drizzle/drizzle.service';
-import {
-  auditLog,
-  botState,
-  orderIntent,
-  type BotStateRow,
-} from '../drizzle/schema';
+import { botState, orderIntent, type BotStateRow } from '../drizzle/schema';
 import { RegimeService } from '../strategy/regime.service';
 import { SymbolScannerService } from '../strategy/symbol-scanner.service';
 import { computeSymbolCooldownUntil } from '../strategy/symbol-cooldown.util';
@@ -2175,114 +2170,6 @@ export class SimulationService {
   }
 
   /**
-   * Ручное восстановление BUY-позиции, когда автосверка с биржей не может
-   * подтвердить филл (см. reconcileUnconfirmedFill), а монеты по факту куплены —
-   * подтверждено балансом на бирже. Количество/цену оператор берёт из истории
-   * сделок MEXC. SL/TP считаются по тому же плану сделки, что был сохранён
-   * при первичном обнаружении неподтверждённого филла.
-   */
-  async manualReconcileBuy(params: {
-    quantity: number;
-    avgPrice: number;
-  }): Promise<{ ok: boolean; message: string }> {
-    if (!(params.quantity > 0) || !(params.avgPrice > 0)) {
-      return { ok: false, message: 'Количество и цена должны быть больше 0.' };
-    }
-    const intent = await this.drizzle.db
-      .select()
-      .from(orderIntent)
-      .where(eq(orderIntent.status, 'UNRECONCILED'))
-      .orderBy(desc(orderIntent.createdAt))
-      .limit(1)
-      .then((r) => r[0] ?? null);
-    if (!intent) {
-      return {
-        ok: false,
-        message: 'Нет ордера в статусе UNRECONCILED — сверять нечего.',
-      };
-    }
-
-    const pl = intent.payload as SpotLivePayload | null;
-    const u = pl?.unreconciled;
-    if (!u?.symbol || u.side !== 'BUY') {
-      return {
-        ok: false,
-        message:
-          'Неподтверждённый ордер не BUY или повреждён — ручное восстановление недоступно.',
-      };
-    }
-
-    const entry = params.avgPrice;
-    const slPct = u.plan?.slPercent ?? 0;
-    const tp1Pct = u.plan?.tp1Percent ?? 0;
-    const tp2Pct = u.plan?.tp2Percent ?? 0;
-    const slPrice = slPct > 0 ? entry * (1 - slPct / 100) : 0;
-    const tp1Price = tp1Pct > 0 ? entry * (1 + tp1Pct / 100) : 0;
-    const tp2Price = tp2Pct > 0 ? entry * (1 + tp2Pct / 100) : 0;
-
-    await this.persistState({
-      tracked: params.quantity,
-      avgEntry: entry,
-      peakMark: entry,
-      trailStop: 0,
-      tpPrice: tp2Price,
-      slPrice,
-      tp1Price,
-      tp2Price,
-      tp1Done: false,
-      initialStopDist: Math.max(0, entry - slPrice),
-      recordSellCooldown: false,
-    });
-    await this.setActiveSymbol(u.symbol);
-
-    const spotBaseUrl =
-      this.config.get<string>('mexc.spotBaseUrl') ?? 'https://api.mexc.com';
-    const payload: SpotLivePayload = {
-      spot: pl?.spot ?? {
-        baseUrl: spotBaseUrl,
-        symbol: u.symbol,
-        side: 'BUY',
-      },
-      exchangeResponse: {
-        orderId: u.orderId,
-        manualReconcile: true,
-        quantity: params.quantity,
-        avgPrice: entry,
-      },
-      roundtrip: {
-        trackedBtcAfter: params.quantity,
-        avgEntryUsdtAfter: entry,
-        takeProfitPercent: tp2Pct,
-        markPrice: u.plan?.markPrice ?? entry,
-        tpPriceUsdt: tp2Price,
-        tp1PriceUsdt: tp1Price,
-        tp2PriceUsdt: tp2Price,
-        slPriceUsdt: slPrice,
-        trailingStopUsdt: 0,
-      },
-    };
-    const record = await this.orders.updateById(intent.id, {
-      status: 'EXECUTED',
-      payload: payload as Record<string, unknown>,
-    });
-    await this.clearUnreconciledBlock('manual_buy_recovered');
-    await this.audit.log('info', 'unreconciled_buy_recovered_manual', {
-      orderIntentId: record.id,
-      symbol: u.symbol,
-      entry,
-      tracked: params.quantity,
-    });
-    return {
-      ok: true,
-      message:
-        `Позиция восстановлена вручную: ${params.quantity} ${u.symbol} @ ${entry}` +
-        (slPrice > 0
-          ? ` (SL ${slPrice.toFixed(4)}, TP1 ${tp1Price.toFixed(4)}, TP2 ${tp2Price.toFixed(4)})`
-          : ''),
-    };
-  }
-
-  /**
    * Аварийный выход при экстремальном проскальзывании BUY (>3× лимита):
    * позиция куплена совсем не по той цене, что оценивали стратегия и ИИ.
    * Возвращает результат тика при успешной продаже, null — если продать
@@ -2657,9 +2544,6 @@ export class SimulationService {
       ];
     }
 
-    const dayAgo = new Date(Date.now() - 24 * 60 * 60 * 1000);
-    const c = await this.countAiDecisionsSince(dayAgo);
-
     const head =
       status.blockedUntil != null
         ? `⏸ пауза (лимит запросов) ещё ${fmtDurationShort(status.blockedUntil.getTime() - Date.now())}`
@@ -2678,81 +2562,10 @@ export class SimulationService {
         ? ` · ${status.tokensUsedSinceStart.toLocaleString('en-US')} токенов с запуска`
         : '';
 
-    const lines = [
+    return [
       `🤖 ИИ: ${head} · ${status.model} (${search})${ping}`,
       `   Режим: ${guard}${tokens}`,
     ];
-
-    if (c.total === 0) {
-      lines.push('   За 24ч решений не было — техфильтр не предлагал вход');
-    } else {
-      const ago =
-        status.lastConsultedAt != null
-          ? ` · последнее ${fmtDurationShort(Date.now() - status.lastConsultedAt.getTime())} назад`
-          : '';
-      lines.push(
-        `   За 24ч: ${c.consulted}/${c.total} решений через ИИ (BUY ${c.buy} / SKIP ${c.skip}), сбоев ${c.failed}${ago}`,
-      );
-    }
-    if (status.lastDecision != null) {
-      const d = status.lastDecision;
-      lines.push(
-        `   Последнее: ${d.action} ${d.confidence.toFixed(0)}% по ${d.symbol}`,
-      );
-    }
-
-    const retentionDays =
-      this.config.get<number>('ai.decisionRetentionDays') ?? 30;
-    const since = new Date(Date.now() - retentionDays * 24 * 60 * 60_000);
-    const stats = await this.aiDecisions.statsSince(since);
-    if (stats.total > 0) {
-      const avgConf =
-        stats.avgConfidence != null
-          ? `${stats.avgConfidence.toFixed(0)}%`
-          : '—';
-      lines.push(
-        `   За ${retentionDays}д: ${stats.total} решений — BUY ${stats.buy} (в сделку ${stats.buyWithOrder}) / SKIP ${stats.skip}, отказов ${stats.failures}, ср. confidence ${avgConf}`,
-      );
-      const topFlags = Object.entries(stats.flagCounts)
-        .sort((a, b) => b[1] - a[1])
-        .slice(0, 3)
-        .map(([flag, n]) => `${flag} (${n})`)
-        .join(', ');
-      if (topFlags) {
-        lines.push(`   Частые флаги SKIP: ${topFlags}`);
-      }
-    }
-    return lines;
-  }
-
-  /** Сколько решений ИИ реально принял (consulted) против fail-open за период. */
-  private async countAiDecisionsSince(since: Date): Promise<{
-    total: number;
-    consulted: number;
-    failed: number;
-    buy: number;
-    skip: number;
-  }> {
-    const rows = await this.drizzle.db
-      .select({ meta: auditLog.meta })
-      .from(auditLog)
-      .where(
-        and(eq(auditLog.action, 'ai_decision'), gte(auditLog.createdAt, since)),
-      );
-
-    const out = { total: 0, consulted: 0, failed: 0, buy: 0, skip: 0 };
-    for (const r of rows) {
-      const m = r.meta as { consulted?: unknown; action?: unknown } | null;
-      out.total++;
-      if (m?.consulted === true) {
-        out.consulted++;
-        if (m.action === 'BUY') out.buy++;
-        if (m.action === 'SKIP') out.skip++;
-      } else {
-        out.failed++;
-      }
-    }
-    return out;
   }
 
   async buildTelegramTradingHistoryReport(): Promise<string> {
