@@ -31,13 +31,10 @@ import {
   BTN_AUTO_RESUME,
   BTN_AUTO_STOP,
   BTN_AUTO_UNBLOCK,
-  BTN_AUTOTRADE_STATUS,
-  BTN_BANK,
   BTN_CANCEL_BANK,
   BTN_EXPORT,
   BTN_HISTORY,
   BTN_MARKET,
-  BTN_RECONCILE,
   BTN_STATS,
   mainKeyboardLayout,
 } from './telegram-buttons.const';
@@ -241,9 +238,6 @@ export class TelegramService
         { reply_markup: await this.mainKeyboardForUser(ctx) },
       );
     };
-    this.bot
-      .filter((ctx) => ctx.hasText(BTN_AUTOTRADE_STATUS))
-      .use(autotradeStatusHandler);
 
     this.bot.command('autotrade', async (ctx) => {
       if (!this.isTelegramAdmin(ctx)) return;
@@ -264,51 +258,6 @@ export class TelegramService
       }
       await ctx.reply('/autotrade on | off | status');
     });
-
-    // Ручное восстановление позиции, когда автосверка филла с биржей зависла,
-    // а покупка по факту подтверждена балансом на MEXC (см. /autotrade status).
-    // Кнопка BTN_RECONCILE только показывает подсказку — числа отправляются
-    // отдельным сообщением («/reconcile <кол-во> <цена>»), кнопка их не собирает.
-    const reconcileHandler = async (ctx: Context) => {
-      if (!this.isTelegramAdmin(ctx)) return;
-      const raw = ctx.message?.text?.trim() ?? '';
-      const args = raw.startsWith('/') ? raw.split(/\s+/).slice(1) : [];
-      const quantity = Number(args[0]);
-      const avgPrice = Number(args[1]);
-      if (
-        args.length < 2 ||
-        !Number.isFinite(quantity) ||
-        !Number.isFinite(avgPrice)
-      ) {
-        await ctx.reply(
-          'Использование: /reconcile <количество> <средняя_цена>\n' +
-            'Например: /reconcile 0.1 331.5\n\n' +
-            'Количество и цену берите из истории сделок на MEXC для ' +
-            'неподтверждённого ордера.',
-        );
-        return;
-      }
-      const result = await this.simulation.manualReconcileBuy({
-        quantity,
-        avgPrice,
-      });
-      await ctx.reply(result.message, {
-        reply_markup: await this.mainKeyboardForUser(ctx),
-      });
-    };
-    this.bot
-      .filter((ctx) => ctx.hasCommand('reconcile') || ctx.hasText(BTN_RECONCILE))
-      .use(reconcileHandler);
-
-    const bankHandler = async (ctx: Context) => {
-      if (!this.isTelegramAdmin(ctx)) return;
-      await ctx.reply(await this.buildBankReport(), {
-        reply_markup: await this.mainKeyboardForUser(ctx),
-      });
-    };
-    this.bot
-      .filter((ctx) => ctx.hasCommand('bank') || ctx.hasText(BTN_BANK))
-      .use(bankHandler);
 
     const cancelHandler = async (ctx: Context) => {
       if (!this.isTelegramAdmin(ctx)) return;
@@ -352,7 +301,10 @@ export class TelegramService
         { command: 'history', description: 'История' },
         { command: 'bank', description: 'Банк и вложенный капитал' },
         { command: 'market', description: 'Свечи 24h/7d/30d' },
-        { command: 'autotrade', description: 'Автоторговля: on | off | status' },
+        {
+          command: 'autotrade',
+          description: 'Автоторговля: on | off | status',
+        },
         { command: 'cancel', description: 'Отменить ввод банка' },
         {
           command: 'reconcile',
@@ -579,45 +531,6 @@ export class TelegramService
     );
   }
 
-  /** Отчёт /bank: сколько вложено, сколько на счёте, сколько заработано. */
-  private async buildBankReport(): Promise<string> {
-    const snap = await this.capital.getSnapshot();
-    if (snap.summary.entryCount === 0) {
-      return 'Банк не задан. Нажмите «▶️ Включить автоторговлю» и укажите сумму — с неё начнётся статистика.';
-    }
-
-    const s = snap.summary;
-    const rubRate = await this.fx.getUsdtRubRate();
-    // Учёт всегда в USDT; рубли — витрина по live-курсу (скрывается, если курс недоступен).
-    const rub = (usdt: number): string =>
-      rubRate != null
-        ? ` (≈ ${Math.round(usdt * rubRate).toLocaleString('ru-RU')} ₽)`
-        : '';
-
-    const lines = [
-      `🏦 Первый банк: ${fmtUsd(s.firstBankUsdt)} USDT${s.firstEntryAt ? ` (${s.firstEntryAt.toLocaleDateString('ru-RU')})` : ''}`,
-      `💵 Пополнения: ${fmtUsd(s.depositsUsdt)} · 🏧 Выводы: ${fmtUsd(s.withdrawalsUsdt)}`,
-      `📥 Вложено (net): ${fmtUsd(s.netContributedUsdt)} USDT${rub(s.netContributedUsdt)}`,
-      '',
-      snap.equityUsdt != null
-        ? `💼 Сейчас на счёте: ${fmtUsd(snap.equityUsdt)} USDT${rub(snap.equityUsdt)}`
-        : '💼 Сейчас на счёте: эквити недоступно',
-    ];
-
-    if (snap.pnlUsdt != null) {
-      const pct =
-        snap.pnlPercent != null ? ` (${fmtSigned(snap.pnlPercent)}%)` : '';
-      lines.push(`💰 Прибыль от банка: ${fmtSigned(snap.pnlUsdt)} USDT${pct}`);
-    }
-    lines.push(
-      `📊 По сделкам: ${fmtSigned(snap.realizedPnlUsdt)} USDT закрыто · ${fmtSigned(snap.unrealizedPnlUsdt)} USDT в позиции`,
-    );
-    if (rubRate != null) {
-      lines.push(`💱 Курс: 1 USDT ≈ ${rubRate.toLocaleString('ru-RU')} ₽`);
-    }
-    return lines.join('\n');
-  }
-
   private bankPromptKey(uid: number): string {
     return `telegram:bank_prompt:${uid}`;
   }
@@ -737,8 +650,4 @@ function fmtUsd(n: number): string {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   });
-}
-
-function fmtSigned(n: number): string {
-  return `${n >= 0 ? '+' : '−'}${fmtUsd(Math.abs(n))}`;
 }
