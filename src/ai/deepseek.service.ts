@@ -136,6 +136,24 @@ export interface AiRuntimeStatus {
   blockedUntil: Date | null;
 }
 
+/** Снимок депозита ИИ (DeepSeek /user/balance) для статистики и стоп-гейта. */
+export interface AiBalanceSnapshot {
+  /** Опрос баланса удался. false — сеть/ключ; на стоп не влияет (fail-open). */
+  ok: boolean;
+  /** Флаг is_available от API: есть ли доступный баланс вообще. */
+  isAvailable: boolean;
+  /** Валюта аккаунта (USD/CNY). */
+  currency: string;
+  /** Текущий остаток на депозите. */
+  totalBalance: number;
+  /** База для процента: env-максимум или пиковый наблюдённый баланс. */
+  maxBalance: number;
+  /** Израсходовано от максимума, %. 0..100. */
+  usedPercent: number;
+  /** Депозит исчерпан: is_available=false или остаток ≤ порога. Триггер стопа. */
+  exhausted: boolean;
+}
+
 type CacheEntry = { at: number; decision: AiDecision };
 type ChatOutcome =
   | { kind: 'decision'; decision: AiDecision }
@@ -202,6 +220,10 @@ export class DeepSeekService {
   private consecutiveFailures = 0;
   /** usage последнего запроса к API — прикладывается к решению для журнала. */
   private lastUsage: AiDecision['usage'] = undefined;
+  /** Кэш опроса /user/balance — баланс меняется медленно, не дёргаем каждый тик. */
+  private balanceCache: { at: number; snap: AiBalanceSnapshot } | null = null;
+  /** Пиковый наблюдённый баланс — база процента, когда депозит-максимум не задан явно. */
+  private balancePeak = 0;
 
   constructor(
     private readonly config: ConfigService,
@@ -286,6 +308,89 @@ export class DeepSeekService {
       blockedUntil:
         this.blockedUntil > Date.now() ? new Date(this.blockedUntil) : null,
     };
+  }
+
+  /**
+   * Депозит ИИ: опрос DeepSeek /user/balance с кэшем (ai.deepseek.balanceCacheMs).
+   * Процент израсходованного = (max − остаток)/max, где max — заданный депозит
+   * (DEEPSEEK_DEPOSIT_MAX_USDT) или пиковый наблюдённый баланс. `exhausted`
+   * (is_available=false или остаток ≤ порога) — триггер полной блокировки входов.
+   * Fail-open: ошибка сети/ключа возвращает ok=false и НЕ останавливает бота.
+   */
+  async getBalance(): Promise<AiBalanceSnapshot | null> {
+    const enabled =
+      this.config.get<boolean>('ai.deepseek.balanceCheckEnabled') ?? true;
+    if (!enabled || !this.isConfigured()) return null;
+
+    const ttl =
+      this.config.get<number>('ai.deepseek.balanceCacheMs') ?? 900_000;
+    const c = this.balanceCache;
+    if (c && Date.now() - c.at < ttl) return c.snap;
+
+    const snap = await this.fetchBalance();
+    this.balanceCache = { at: Date.now(), snap };
+    return snap;
+  }
+
+  private async fetchBalance(): Promise<AiBalanceSnapshot> {
+    const fail: AiBalanceSnapshot = {
+      ok: false,
+      isAvailable: true,
+      currency: 'USD',
+      totalBalance: 0,
+      maxBalance: 0,
+      usedPercent: 0,
+      exhausted: false,
+    };
+    try {
+      const res = await axios.get(`${this.baseUrl()}/user/balance`, {
+        ...this.axiosCfgBase(),
+        headers: {
+          Authorization: `Bearer ${this.apiKey()}`,
+          Accept: 'application/json',
+        },
+      });
+      if (res.status < 200 || res.status >= 300) {
+        this.lastError = {
+          reason: `deepseek_balance_http_${res.status}`,
+          at: new Date(),
+        };
+        return fail;
+      }
+      const parsed = parseBalanceResponse(res.data);
+      if (!parsed) return fail;
+
+      const { isAvailable, currency, totalBalance } = parsed;
+      this.balancePeak = Math.max(this.balancePeak, totalBalance);
+      const envMax = this.config.get<number>('ai.deepseek.depositMaxUsdt') ?? 0;
+      const maxBalance =
+        envMax > 0 ? Math.max(envMax, totalBalance) : this.balancePeak;
+      const usedPercent =
+        maxBalance > 0
+          ? Math.min(
+              100,
+              Math.max(0, ((maxBalance - totalBalance) / maxBalance) * 100),
+            )
+          : 0;
+      const minRemaining =
+        this.config.get<number>('ai.deepseek.balanceMinUsdt') ?? 0.05;
+      const exhausted = !isAvailable || totalBalance <= minRemaining;
+      return {
+        ok: true,
+        isAvailable,
+        currency,
+        totalBalance,
+        maxBalance,
+        usedPercent,
+        exhausted,
+      };
+    } catch (e) {
+      this.lastError = {
+        reason: `deepseek_balance_${errText(e)}`,
+        at: new Date(),
+      };
+      return fail;
+    }
   }
 
   /**
@@ -951,6 +1056,36 @@ export function parseDecision(
     slAtrMult: parseMult(o.slAtrMult),
     tp1AtrMult: parseMult(o.tp1AtrMult),
     tp2AtrMult: parseMult(o.tp2AtrMult),
+  };
+}
+
+/**
+ * Разбор ответа DeepSeek /user/balance. Приоритет валюты USD, иначе первая запись.
+ * Возвращает null только на структурно невалидном ответе.
+ */
+function parseBalanceResponse(
+  data: unknown,
+): { isAvailable: boolean; currency: string; totalBalance: number } | null {
+  if (typeof data !== 'object' || data === null) return null;
+  const obj = data as Record<string, unknown>;
+  const isAvailable = obj.is_available === true;
+  const infos: unknown[] = Array.isArray(obj.balance_infos)
+    ? obj.balance_infos
+    : [];
+  const isInfo = (i: unknown): i is Record<string, unknown> =>
+    typeof i === 'object' && i !== null;
+  // Приоритет валюты USD, иначе первая запись.
+  const raw = infos.find((i) => isInfo(i) && i.currency === 'USD') ?? infos[0];
+  if (!isInfo(raw)) {
+    // Разбивки нет/структура неожиданная — флаг доступности известен, остаток 0.
+    return { isAvailable, currency: 'USD', totalBalance: 0 };
+  }
+  const currency = typeof raw.currency === 'string' ? raw.currency : 'USD';
+  const totalBalance = Number(raw.total_balance ?? 0);
+  return {
+    isAvailable,
+    currency,
+    totalBalance: Number.isFinite(totalBalance) ? totalBalance : 0,
   };
 }
 

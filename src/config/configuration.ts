@@ -273,6 +273,23 @@ export default () => ({
     provider: 'deepseek',
     deepseek: {
       enabled: (process.env.DEEPSEEK_ENABLED ?? 'true') === 'true',
+      /** Опрашивать /user/balance DeepSeek: процент израсходованного депозита + стоп при исчерпании. */
+      balanceCheckEnabled:
+        (process.env.DEEPSEEK_BALANCE_CHECK_ENABLED ?? 'true') === 'true',
+      /**
+       * База для процента использования. 0 = авто (пиковый наблюдённый баланс),
+       * иначе фиксированный максимум депозита в валюте аккаунта DeepSeek (USD).
+       */
+      depositMaxUsdt: parseFloat(process.env.DEEPSEEK_DEPOSIT_MAX_USDT ?? '0'),
+      /** Порог «токены кончились»: остаток ≤ этого (валюта баланса) → полная блокировка входов. */
+      balanceMinUsdt: parseFloat(
+        process.env.DEEPSEEK_BALANCE_MIN_USDT ?? '0.05',
+      ),
+      /** TTL кэша опроса баланса (мс). По умолчанию 15 мин — баланс меняется медленно. */
+      balanceCacheMs: parseInt(
+        process.env.DEEPSEEK_BALANCE_CACHE_MS ?? '900000',
+        10,
+      ),
       /** Платный ключ из platform.deepseek.com (списывается с баланса). */
       apiKey: (process.env.DEEPSEEK_API_KEY ?? '').trim(),
       /** deepseek-v4-pro — точнее на чеклистах; deepseek-v4-flash — дешевле и быстрее. */

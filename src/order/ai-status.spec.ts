@@ -1,5 +1,9 @@
 import { SimulationService } from './simulation.service';
-import type { AiRuntimeStatus, DeepSeekService } from '../ai/deepseek.service';
+import type {
+  AiBalanceSnapshot,
+  AiRuntimeStatus,
+  DeepSeekService,
+} from '../ai/deepseek.service';
 
 /** Доступ к приватному билдеру строки «ИИ» в /stats. */
 type WithAiStatus = { buildAiStatusLines(): Promise<string[]> };
@@ -20,9 +24,13 @@ const baseStatus: AiRuntimeStatus = {
   blockedUntil: null,
 };
 
-function makeService(status: Partial<AiRuntimeStatus>): WithAiStatus {
+function makeService(
+  status: Partial<AiRuntimeStatus>,
+  balance: AiBalanceSnapshot | null = null,
+): WithAiStatus {
   const ai = {
     getRuntimeStatus: () => Promise.resolve({ ...baseStatus, ...status }),
+    getBalance: () => Promise.resolve(balance),
   } as unknown as DeepSeekService;
 
   const svc = Object.create(SimulationService.prototype) as SimulationService;
@@ -75,5 +83,43 @@ describe('пункт «ИИ» в /stats', () => {
     expect(text).not.toContain('За 24ч');
     expect(text).not.toContain('За 30д');
     expect(text).not.toContain('Частые флаги SKIP');
+  });
+
+  it('депозит ИИ: рисует процент использования и остаток', async () => {
+    const svc = makeService(
+      {},
+      {
+        ok: true,
+        isAvailable: true,
+        currency: 'USD',
+        totalBalance: 4,
+        maxBalance: 10,
+        usedPercent: 60,
+        exhausted: false,
+      },
+    );
+    const text = (await svc.buildAiStatusLines()).join('\n');
+    expect(text).toContain('Депозит ИИ');
+    expect(text).toContain('60%');
+    expect(text).toContain('4.00 USD');
+    expect(text).not.toContain('токенов с запуска');
+  });
+
+  it('депозит ИИ исчерпан: помечает остановку входов', async () => {
+    const svc = makeService(
+      {},
+      {
+        ok: true,
+        isAvailable: false,
+        currency: 'USD',
+        totalBalance: 0,
+        maxBalance: 10,
+        usedPercent: 100,
+        exhausted: true,
+      },
+    );
+    const text = (await svc.buildAiStatusLines()).join('\n');
+    expect(text).toContain('100%');
+    expect(text).toContain('исчерпан');
   });
 });
