@@ -29,6 +29,8 @@ import {
   BTN_AUTO_OFF,
   BTN_AUTO_ON,
   BTN_AUTO_RESUME,
+  BTN_AUTO_STOP,
+  BTN_AUTO_UNBLOCK,
   BTN_EXPORT,
   BTN_HISTORY,
   BTN_STATS,
@@ -194,12 +196,15 @@ export class TelegramService
     });
 
     // Запуск только через ввод банка: без актуальной точки отсчёта статистика врёт.
-    this.bot.hears(BTN_AUTO_ON, async (ctx) => {
+    // BTN_AUTO_UNBLOCK — та же кнопка, но с подписью для состояния BLOCKED.
+    this.bot.hears([BTN_AUTO_ON, BTN_AUTO_UNBLOCK], async (ctx) => {
       if (!this.isTelegramAdmin(ctx)) return;
       await this.startBankPrompt(ctx);
     });
 
-    this.bot.hears(BTN_AUTO_OFF, async (ctx) => {
+    // BTN_AUTO_STOP — та же кнопка, но с подписью для состояния BLOCKED
+    // (полная остановка без снятия блокировки kill-switch).
+    this.bot.hears([BTN_AUTO_OFF, BTN_AUTO_STOP], async (ctx) => {
       if (!this.isTelegramAdmin(ctx)) return;
       // Единственное подтверждение шлёт AutoTradeService.setEnabled →
       // notifyStateChange, повторный ctx.reply тут дублировал сообщение.

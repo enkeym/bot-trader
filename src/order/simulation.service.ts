@@ -1034,6 +1034,7 @@ export class SimulationService {
         baseAsset,
         quoteAsset,
         exchangeResponse: placed.data,
+        diagnostic: strField(placed.data, 'diagnostic') || undefined,
         plan: {
           exitKind: exitKind ?? undefined,
           isPartial,
@@ -1596,6 +1597,7 @@ export class SimulationService {
         baseAsset,
         quoteAsset,
         exchangeResponse: placed.data,
+        diagnostic: strField(placed.data, 'diagnostic') || undefined,
         plan: {
           markPrice: regime.markPrice,
           slPercent: regime.slPercent,
@@ -1848,6 +1850,8 @@ export class SimulationService {
     baseAsset: string;
     quoteAsset: string;
     exchangeResponse: Record<string, unknown>;
+    /** Причина, по которой первичный опрос филла не подтвердился (для аудита). */
+    diagnostic?: string;
     plan?: NonNullable<SpotLivePayload['unreconciled']>['plan'];
   }): Promise<SimulationTickResult> {
     const payload: SpotLivePayload = {
@@ -1876,6 +1880,7 @@ export class SimulationService {
       orderId: p.orderId,
       side: p.side,
       symbol: p.symbol,
+      diagnostic: p.diagnostic ?? null,
     });
     return {
       ok: true,
@@ -1988,7 +1993,7 @@ export class SimulationService {
       await this.audit.log('warn', 'unreconciled_still_unknown', {
         orderIntentId: intent.id,
         orderId: u.orderId,
-        error: fill.ok ? null : fill.error,
+        error: fill.ok ? (fill.diagnostic ?? null) : fill.error,
       });
       return this.skipResult(base.executionMode, base.isTestnet);
     }
