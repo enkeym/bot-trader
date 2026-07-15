@@ -279,6 +279,34 @@ export default () => ({
     givebackEnabled: (process.env.GIVEBACK_ENABLED ?? 'false') === 'true',
     /** Порог активации giveback: пиковая прибыль в долях R (initialStopDist). */
     givebackActivationR: parseFloat(process.env.GIVEBACK_ACTIVATION_R ?? '0.5'),
+    /**
+     * P1 (SELL_FIX_PLAN §3): master-switch AI-выходов. По умолчанию ВЫКЛ —
+     * сначала наблюдаем эффект P0 в изоляции. Жёсткие предохранители
+     * (SL/emergency/трейлинг/TP) остаются механическими и НЕ проходят через ИИ.
+     */
+    aiExitEnabled: (process.env.AI_EXIT_ENABLED ?? 'false') === 'true',
+    /** Порог уверенности — и для HOLD в гейте time_stop (§3.1), и для SELL в review (§3.2). */
+    aiExitMinConfidence: parseFloat(process.env.AI_EXIT_MIN_CONFIDENCE ?? '65'),
+    /** Интервал периодического AI-review открытой позиции (мс). 0 = выкл. */
+    aiExitReviewIntervalMs: parseInt(
+      process.env.AI_EXIT_REVIEW_INTERVAL_MS ?? '3600000',
+      10,
+    ),
+    /** Анти-дёрганье: не продавать по ai_exit раньше этого возраста позиции (мс). */
+    aiExitMinHoldMs: parseInt(process.env.AI_EXIT_MIN_HOLD_MS ?? '7200000', 10),
+    /** Продление дедлайна time_stop при HOLD от ИИ (часы). 0 = гейт time_stop выключен. */
+    aiTimeStopExtensionHours: parseFloat(
+      process.env.AI_TIME_STOP_EXTENSION_HOURS ?? '4',
+    ),
+    /**
+     * P2.1 (SELL_FIX_PLAN §4): BUY market по base-quantity (заранее округлённой
+     * вниз к stepSize с поправкой на комиссию), а не по quoteOrderQty — меньше
+     * пыли на каждой покупке. По умолчанию ВЫКЛ: путь размещения ордера не
+     * покрыт unit-тестами (mexc-spot.service.ts без spec), включать после
+     * проверки на реальных сделках/testnet.
+     */
+    buyByBaseQtyEnabled:
+      (process.env.BUY_BY_BASE_QTY_ENABLED ?? 'false') === 'true',
   },
   ai: {
     provider: 'deepseek',

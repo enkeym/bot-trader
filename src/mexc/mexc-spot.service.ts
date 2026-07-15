@@ -356,17 +356,34 @@ export class MexcSpotService {
       type: 'MARKET',
     };
     if (params.side === 'BUY') {
-      if (params.quoteOrderQty == null || params.quoteOrderQty <= 0) {
-        return { ok: false, error: 'BUY требует quoteOrderQty > 0' };
+      // P2.1 (SELL_FIX_PLAN §4): caller может задать base-quantity вместо
+      // quoteOrderQty (меньше пыли от грубого stepSize) — приоритет у quantity,
+      // если передан явно; quoteOrderQty остаётся дефолтным путём.
+      if (params.quantity != null && params.quantity > 0) {
+        const qty = floorToDecimals(params.quantity, 8);
+        if (qty <= 0) {
+          return { ok: false, error: 'BUY: quantity после округления ≤ 0' };
+        }
+        base.quantity = qty;
+      } else {
+        if (params.quoteOrderQty == null || params.quoteOrderQty <= 0) {
+          return {
+            ok: false,
+            error: 'BUY требует quoteOrderQty > 0 или quantity > 0',
+          };
+        }
+        // floor, не round: toFixed(8) мог округлить ВВЕРХ последний знак и увести
+        // сумму за пределы scale, допустимого для символа (caller уже floor'ит по
+        // quoteAssetPrecision — здесь лишь защитный повторный floor, не toFixed).
+        const qty = floorToDecimals(params.quoteOrderQty, 8);
+        if (qty <= 0) {
+          return {
+            ok: false,
+            error: 'BUY: quoteOrderQty после округления ≤ 0',
+          };
+        }
+        base.quoteOrderQty = qty;
       }
-      // floor, не round: toFixed(8) мог округлить ВВЕРХ последний знак и увести
-      // сумму за пределы scale, допустимого для символа (caller уже floor'ит по
-      // quoteAssetPrecision — здесь лишь защитный повторный floor, не toFixed).
-      const qty = floorToDecimals(params.quoteOrderQty, 8);
-      if (qty <= 0) {
-        return { ok: false, error: 'BUY: quoteOrderQty после округления ≤ 0' };
-      }
-      base.quoteOrderQty = qty;
     } else {
       if (params.quantity == null || params.quantity <= 0) {
         return { ok: false, error: 'SELL требует quantity > 0' };

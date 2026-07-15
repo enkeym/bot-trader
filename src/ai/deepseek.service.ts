@@ -107,6 +107,64 @@ export interface AiDecision {
   tp2AtrMult?: number | null;
 }
 
+/**
+ * P1 (SELL_FIX_PLAN §3): контекст AI-review ОТКРЫТОЙ позиции. В отличие от
+ * AiEntryContext — ИИ здесь ничего не решает про SL/TP/трейлинг (те остаются
+ * механическими и неприкосновенными), только HOLD или SELL прямо сейчас.
+ */
+export interface AiExitContext {
+  symbol: string;
+  baseAsset: string;
+  markPrice: number;
+  /** Реальная цена исполнения входа (после P0) — база для % и R-расчётов. */
+  avgFillPrice: number;
+  ageHours: number;
+  unrealizedPnlPercent: number;
+  /** Пиковая прибыль от входа в долях R (initialStopDist). */
+  peakProfitR: number;
+  /** Просадка от пика в долях R (0 — на пике). */
+  drawdownFromPeakR: number;
+  /** Расстояние от текущей цены до SL, % от текущей цены (положительное = запас). */
+  distanceToSlPercent: number;
+  /** Расстояние до TP1, % от текущей цены. null — TP1 не задан (legacy). */
+  distanceToTp1Percent: number | null;
+  ema20: number;
+  ema50: number;
+  ema200: number;
+  ema20_4h: number;
+  ema50_4h: number;
+  ema50Slope4h: number;
+  rsi14: number;
+  rsi14Prev: number;
+  adx14: number;
+  atr14: number;
+  atrPercent: number;
+  trend4hUp: boolean;
+  recentCloses1h: number[];
+  recentCloses4h: number[];
+  btcChange24hPct?: number;
+  /** 'time_stop_gate' — вопрос HOLD (продлить дедлайн) или SELL; 'periodic_review' — только SELL или ничего. */
+  reviewReason: 'time_stop_gate' | 'periodic_review';
+  /** Только для reviewReason='time_stop_gate' — сколько часов уже держим и на сколько продлить. */
+  timeStopHours?: number;
+  extensionHours?: number;
+}
+
+export interface AiExitDecision {
+  action: 'SELL' | 'HOLD' | null;
+  confidence: number | null;
+  reason: string;
+  consulted: boolean;
+  latencyMs?: number;
+  model?: string;
+  usage?: {
+    promptTokens?: number;
+    completionTokens?: number;
+    totalTokens?: number;
+  };
+  cached?: boolean;
+}
+
 /** Снимок состояния ИИ для меню статистики. */
 export interface AiRuntimeStatus {
   /** Флаг включён и ключ задан. */
@@ -155,6 +213,7 @@ export interface AiBalanceSnapshot {
 }
 
 type CacheEntry = { at: number; decision: AiDecision };
+type ExitCacheEntry = { at: number; decision: AiExitDecision };
 type ChatOutcome =
   | { kind: 'decision'; decision: AiDecision }
   | { kind: 'web_search_unsupported' };
@@ -193,6 +252,18 @@ const SYSTEM_PROMPT =
   'под волатильный пробой); в обычном случае ставь null. Код всё равно зажмёт ' +
   'значения в безопасные рамки, а SL после установки неприкосновенен.';
 
+/** P1 (SELL_FIX_PLAN §3): системный промпт для AI-review открытой позиции. */
+const EXIT_SYSTEM_PROMPT =
+  'Ты — риск-менеджер, сопровождающий уже ОТКРЫТУЮ длинную позицию в крипте. ' +
+  'Вход уже случился — твоя задача НЕ оценивать вход, а решить: держать позицию ' +
+  'дальше (HOLD) или закрыть по рынку прямо сейчас (SELL). Стоп-лосс, тейк-профиты ' +
+  'и трейлинг-стоп управляются кодом отдельно и МЕХАНИЧЕСКИ — ты их не двигаешь, ' +
+  'не отменяешь и не обсуждаешь, они сработают независимо от твоего ответа. ' +
+  'Решение принимай строго по приведённым цифрам, не выдумывай данных, которых ' +
+  'нет во входе. Если по какому-то пункту данных нет — не додумывай. ' +
+  'Ответ — СТРОГО валидный JSON без markdown и текста вокруг, по схеме: ' +
+  '{"action":"SELL"|"HOLD","confidence":0-100,"reason":"одна короткая фраза"}.';
+
 /**
  * DeepSeek (V4): подтверждение входа. Fail-open при ошибках — решение остаётся
  * за техстратегией, если не включён DEEPSEEK_REQUIRED.
@@ -207,6 +278,8 @@ const SYSTEM_PROMPT =
 export class DeepSeekService {
   private readonly log = new Logger(DeepSeekService.name);
   private readonly cache = new Map<string, CacheEntry>();
+  /** P1: отдельный кэш решений AI-review позиции (ключ бакетится по интервалу review). */
+  private readonly exitCache = new Map<string, ExitCacheEntry>();
   private blockedUntil = 0;
   /** Веб-поиск отключён в рантайме: API отверг инструмент. */
   private webSearchDisabledAtRuntime = false;
@@ -283,6 +356,149 @@ export class DeepSeekService {
       }
     }
     return decision;
+  }
+
+  /**
+   * P1 (SELL_FIX_PLAN §3): AI-review ОТКРЫТОЙ позиции — HOLD или SELL. Никогда
+   * не двигает SL/TP/трейлинг (те механические и вызывающая сторона их не
+   * передаёт сюда для решения). Fail-open: при недоступности/ошибке ИИ
+   * consulted=false — вызывающая сторона обязана трактовать это как «продолжай
+   * механическое поведение, как будто ИИ не было» (fail-closed к текущему
+   * поведению, не fail-closed к продаже).
+   */
+  async confirmExit(ctx: AiExitContext): Promise<AiExitDecision> {
+    if (!this.isConfigured()) return failOpenExit('deepseek_disabled');
+    if (Date.now() < this.blockedUntil)
+      return failOpenExit('deepseek_rate_limited');
+
+    const cacheKey = this.buildExitCacheKey(ctx);
+    // Для periodic_review TTL должен покрывать весь интервал review, иначе
+    // бакетированный ключ (floor(now/interval)) не даёт «раз в интервал»: запись
+    // протухала бы через cacheMs (<интервала) и запрос повторялся бы внутри
+    // одного бакета. Для гейта time_stop бакет фиксированный — хватает cacheMs.
+    const cacheMs = this.config.get<number>('ai.deepseek.cacheMs') ?? 300_000;
+    const ttl =
+      ctx.reviewReason === 'periodic_review'
+        ? Math.max(
+            cacheMs,
+            this.config.get<number>('strategy.aiExitReviewIntervalMs') ??
+              3_600_000,
+          )
+        : cacheMs;
+    const cached = this.exitCache.get(cacheKey);
+    if (cached && Date.now() - cached.at < ttl) {
+      return { ...cached.decision, cached: true };
+    }
+
+    this.lastUsage = undefined;
+    const startedAt = Date.now();
+    const raw = await this.requestExitDecision(ctx);
+    const decision: AiExitDecision = {
+      ...raw,
+      latencyMs: Date.now() - startedAt,
+      model: this.model(),
+      usage: this.lastUsage,
+    };
+    if (decision.consulted) {
+      this.exitCache.set(cacheKey, { at: Date.now(), decision });
+      this.lastConsultedAt = new Date();
+      this.lastError = null;
+      this.consecutiveFailures = 0;
+    } else {
+      this.lastError = { reason: decision.reason, at: new Date() };
+      if (decision.reason !== 'deepseek_disabled') {
+        this.consecutiveFailures += 1;
+      }
+    }
+    return decision;
+  }
+
+  /**
+   * Ключ кэша review бакетится по интервалу AI_EXIT_REVIEW_INTERVAL_MS —
+   * это и есть троттлинг «не чаще одного review-запроса в интервал» из §3.2,
+   * без отдельной колонки «последний review» в БД. Для гейта time_stop (§3.1)
+   * бакет фиксированный ('gate') — по позиции он и так вызывается максимум раз
+   * (см. spotTimeStopExtensionUsed на стороне SimulationService).
+   */
+  private buildExitCacheKey(ctx: AiExitContext): string {
+    const bucket =
+      ctx.reviewReason === 'periodic_review'
+        ? Math.floor(
+            Date.now() /
+              (this.config.get<number>('strategy.aiExitReviewIntervalMs') ??
+                3_600_000),
+          )
+        : 'gate';
+    const payload = [ctx.symbol, ctx.reviewReason, String(bucket)].join('|');
+    return createHash('sha1').update(payload).digest('hex');
+  }
+
+  private async requestExitDecision(
+    ctx: AiExitContext,
+  ): Promise<AiExitDecision> {
+    const runOnce = async (): Promise<AiExitDecision> =>
+      this.requestExitViaChat(buildExitPrompt(ctx));
+
+    const first = await runOnce();
+    if (first.consulted || !RETRYABLE_PARSE_REASONS.has(first.reason)) {
+      return first;
+    }
+    this.log.warn(`DeepSeek exit: ретрай после ${first.reason}`);
+    await new Promise<void>((resolve) => setTimeout(resolve, RETRY_BACKOFF_MS));
+    return runOnce();
+  }
+
+  /** Review позиции всегда без веб-поиска: новостной фон не нужен для HOLD/SELL. */
+  private async requestExitViaChat(prompt: string): Promise<AiExitDecision> {
+    const body = {
+      model: this.model(),
+      temperature: this.temperature(),
+      max_tokens: this.maxTokens(),
+      stream: false,
+      response_format: { type: 'json_object' },
+      messages: [
+        { role: 'system', content: EXIT_SYSTEM_PROMPT },
+        { role: 'user', content: prompt },
+      ],
+    };
+    try {
+      const res = await axios.post(
+        `${this.baseUrl()}/chat/completions`,
+        body,
+        this.axiosCfgBearer(),
+      );
+      if (res.status === 429) {
+        this.blockedUntil = Date.now() + RATE_LIMIT_PAUSE_MS;
+        this.log.warn('DeepSeek 429 (exit) — пауза 15 мин');
+        return failOpenExit('deepseek_429');
+      }
+      if (res.status === 402) {
+        this.log.warn('DeepSeek 402 (exit) — нет средств на балансе аккаунта');
+        return failOpenExit('deepseek_402_no_balance');
+      }
+      if (res.status < 200 || res.status >= 300) {
+        this.log.warn(`DeepSeek HTTP ${res.status} (exit)`);
+        return failOpenExit(`deepseek_http_${res.status}`);
+      }
+      this.accumulateUsage(res.data);
+      const text = extractChatText(res.data);
+      return this.toExitDecision(text);
+    } catch (e) {
+      this.log.warn(`DeepSeek exit chat error: ${errText(e)}`);
+      return failOpenExit(`deepseek_${errText(e)}`);
+    }
+  }
+
+  private toExitDecision(text: string | null): AiExitDecision {
+    if (!text) return failOpenExit('deepseek_empty_response');
+    const parsed = parseExitDecision(text);
+    if (!parsed) {
+      this.log.warn(
+        `DeepSeek exit: parse_failed, raw="${text.slice(0, 300)}${text.length > 300 ? '…' : ''}"`,
+      );
+      return failOpenExit('deepseek_parse_failed');
+    }
+    return { ...parsed, consulted: true };
   }
 
   /**
@@ -701,6 +917,10 @@ function failOpen(reason: string): AiDecision {
   };
 }
 
+function failOpenExit(reason: string): AiExitDecision {
+  return { action: null, confidence: null, reason, consulted: false };
+}
+
 function errText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
@@ -924,6 +1144,82 @@ function buildPrompt(
   ].join('\n');
 }
 
+/** P1 (SELL_FIX_PLAN §3): промпт AI-review открытой позиции. */
+function buildExitPrompt(
+  ctx: AiExitContext,
+  nowIso: string = new Date().toISOString(),
+): string {
+  const fmtArr = (arr: number[]) =>
+    arr.length === 0 ? '—' : arr.map((n) => fmtPrice(n)).join(',');
+  const trendLabel = ctx.trend4hUp ? 'вверх' : 'вниз/боковик';
+  const rsiDir = !Number.isFinite(ctx.rsi14Prev)
+    ? 'нет данных'
+    : ctx.rsi14 > ctx.rsi14Prev
+      ? 'растёт'
+      : ctx.rsi14 < ctx.rsi14Prev
+        ? 'падает'
+        : 'без изменений';
+  const btcLine =
+    typeof ctx.btcChange24hPct === 'number' &&
+    Number.isFinite(ctx.btcChange24hPct)
+      ? `- BTC за 24ч: ${ctx.btcChange24hPct >= 0 ? '+' : ''}${ctx.btcChange24hPct.toFixed(2)}%.`
+      : '';
+  const tp1Line =
+    ctx.distanceToTp1Percent != null
+      ? `- До TP1 ещё ${ctx.distanceToTp1Percent.toFixed(2)}% роста цены (отрицательное — цена уже выше TP1).`
+      : '- TP1 не задан (legacy-позиция).';
+
+  const questionBlock =
+    ctx.reviewReason === 'time_stop_gate'
+      ? [
+          `Позиция открыта уже ${ctx.ageHours.toFixed(1)}ч и достигла лимита time-stop ` +
+            `(${ctx.timeStopHours ?? '?'}ч без прогресса до TP1/трейлинга) — по правилам её пора ` +
+            'закрывать по рынку прямо сейчас, ЕСЛИ ты не увидишь причины подождать ещё.',
+          `Вопрос: подождать ещё ${ctx.extensionHours ?? '?'}ч в надежде на разворот (HOLD, разово, ` +
+            'повторного продления не будет) или закрыть сейчас (SELL)? Отвечай HOLD, только если видишь ' +
+            'явный признак разворота момента (RSI разворачивается вверх, объём подтверждает и т.п.) — ' +
+            'по умолчанию склоняйся к SELL, это уже просроченная по времени позиция.',
+        ]
+      : [
+          'Позиция ещё «неразогнана»: TP1 не взят, трейлинг-стоп не активирован. Периодическая проверка — ' +
+            'момент ещё жив (HOLD, ничего не делать) или явно умер и пора зафиксировать результат сейчас (SELL)?',
+          'Отвечай SELL, только если видишь явные признаки того, что движение выдохлось (RSI без силы, ' +
+            'тренд 4h сломан, цена не может закрепиться выше EMA20). По умолчанию — HOLD.',
+        ];
+
+  return [
+    `Ведёшь ОТКРЫТУЮ длинную позицию по ${ctx.baseAsset} (пара ${ctx.symbol} на MEXC Spot).`,
+    '',
+    `Текущие дата и время (UTC): ${nowIso}.`,
+    '',
+    'СОСТОЯНИЕ ПОЗИЦИИ:',
+    `- Возраст позиции: ${ctx.ageHours.toFixed(1)}ч.`,
+    `- Вход (факт. цена): ${fmtPrice(ctx.avgFillPrice)}. Текущая цена: ${fmtPrice(ctx.markPrice)}.`,
+    `- Нереализованный PnL: ${ctx.unrealizedPnlPercent >= 0 ? '+' : ''}${ctx.unrealizedPnlPercent.toFixed(2)}%.`,
+    `- Пиковая прибыль от входа: ${ctx.peakProfitR.toFixed(2)}R. Просадка от пика: ${ctx.drawdownFromPeakR.toFixed(2)}R.`,
+    `- Запас до стоп-лосса: ${ctx.distanceToSlPercent.toFixed(2)}% (стоп механический, не меняется по твоему ответу).`,
+    tp1Line,
+    '',
+    'КОНТЕКСТ (4h):',
+    `- Тренд: ${trendLabel}, EMA50(4h) сейчас vs раньше Δ=${fmtPrice(ctx.ema50Slope4h)}.`,
+    `- EMA20(4h)/EMA50(4h): ${fmtPrice(ctx.ema20_4h)} / ${fmtPrice(ctx.ema50_4h)}.`,
+    ...(btcLine ? [btcLine] : []),
+    '',
+    'СЕТАП (1h):',
+    `- EMA20/50/200: ${fmtPrice(ctx.ema20)} / ${fmtPrice(ctx.ema50)} / ${fmtPrice(ctx.ema200)}.`,
+    `- RSI14: ${ctx.rsi14.toFixed(1)} (динамика: ${rsiDir}).`,
+    `- ADX14: ${ctx.adx14.toFixed(1)} | ATR14: ${fmtPrice(ctx.atr14)} (${ctx.atrPercent.toFixed(2)}%).`,
+    `- 20 закрытий 1h: ${fmtArr(ctx.recentCloses1h)}.`,
+    `- 10 закрытий 4h: ${fmtArr(ctx.recentCloses4h)}.`,
+    '',
+    'ВОПРОС:',
+    ...questionBlock,
+    '',
+    'Ответ — ОДИН объект JSON, без markdown и текста вокруг:',
+    '{"action":"SELL"|"HOLD","confidence":0-100,"reason":"одна короткая фраза"}',
+  ].join('\n');
+}
+
 /** OpenAI-совместимый ответ: choices[0].message.content. */
 function extractChatText(data: unknown): string | null {
   if (!data || typeof data !== 'object') return null;
@@ -1059,6 +1355,36 @@ export function parseDecision(
   };
 }
 
+/** Аналог parseDecision, но для AiExitDecision (action SELL|HOLD, без flags/news/mults). */
+export function parseExitDecision(
+  text: string,
+): Omit<AiExitDecision, 'consulted'> | null {
+  const jsonStart = text.indexOf('{');
+  const jsonEnd = text.lastIndexOf('}');
+  if (jsonStart < 0 || jsonEnd <= jsonStart) return null;
+  const slice = text.slice(jsonStart, jsonEnd + 1);
+  let obj: unknown;
+  try {
+    obj = JSON.parse(slice);
+  } catch {
+    return null;
+  }
+  if (!obj || typeof obj !== 'object') return null;
+  const o = obj as {
+    action?: unknown;
+    confidence?: unknown;
+    reason?: unknown;
+  };
+  const action = o.action === 'SELL' || o.action === 'HOLD' ? o.action : null;
+  const confidence = parseConfidence(o.confidence);
+  const reason =
+    typeof o.reason === 'string' && o.reason.trim().length > 0
+      ? o.reason.trim().slice(0, 200)
+      : 'no reason';
+  if (!action || confidence == null) return null;
+  return { action, confidence, reason };
+}
+
 /**
  * Разбор ответа DeepSeek /user/balance. Приоритет валюты USD, иначе первая запись.
  * Возвращает null только на структурно невалидном ответе.
@@ -1076,17 +1402,16 @@ function parseBalanceResponse(
     typeof i === 'object' && i !== null;
   // Берём валюту с наибольшим остатком (пополнение может быть в CNY, а не USD);
   // при равенстве остатков — приоритет USD.
-  const raw = infos.filter(isInfo).reduce<Record<string, unknown> | undefined>(
-    (best, cur) => {
+  const raw = infos
+    .filter(isInfo)
+    .reduce<Record<string, unknown> | undefined>((best, cur) => {
       if (!best) return cur;
       const bestBalance = Number(best.total_balance ?? 0);
       const curBalance = Number(cur.total_balance ?? 0);
       if (curBalance > bestBalance) return cur;
       if (curBalance === bestBalance && cur.currency === 'USD') return cur;
       return best;
-    },
-    undefined,
-  );
+    }, undefined);
   if (!isInfo(raw)) {
     // Разбивки нет/структура неожиданная — флаг доступности известен, остаток 0.
     return { isAvailable, currency: 'USD', totalBalance: 0 };

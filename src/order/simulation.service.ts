@@ -24,13 +24,16 @@ import {
 } from '../mexc/spot-roundtrip.util';
 import { DrizzleService } from '../drizzle/drizzle.service';
 import { botState, orderIntent, type BotStateRow } from '../drizzle/schema';
-import { RegimeService } from '../strategy/regime.service';
+import {
+  RegimeService,
+  type ExitIndicatorSnapshot,
+} from '../strategy/regime.service';
 import { SymbolScannerService } from '../strategy/symbol-scanner.service';
 import { computeSymbolCooldownUntil } from '../strategy/symbol-cooldown.util';
 import { RiskService } from '../risk/risk.service';
 import { clampAiExitParams, nextRiskPercent } from '../risk/risk-sizing.util';
 import { AiDecisionService } from '../ai/ai-decision.service';
-import { DeepSeekService } from '../ai/deepseek.service';
+import { DeepSeekService, type AiExitContext } from '../ai/deepseek.service';
 import { CapitalService } from '../capital/capital.service';
 import { parseSpotExchangeFill } from './balance-telegram.format';
 import { OrderIntentService } from './order-intent.service';
@@ -51,6 +54,7 @@ export type SpotExitKind =
   | 'time_stop'
   | 'rotation'
   | 'giveback'
+  | 'ai_exit'
   | 'slippage_exit';
 
 /**
@@ -307,7 +311,11 @@ export class SimulationService {
       if (!st?.activeSymbol) {
         return this.blockMissingActiveSymbol(tracked, base);
       }
-      const res = await this.manageSymbol(st.activeSymbol, st, base);
+      // P1 §3.2: периодический AI-review — только на ПОЛНОМ тике (managementOnly=false),
+      // не на быстром 45с сопровождении (экономим латентность/деньги на горячем пути).
+      const res = await this.manageSymbol(st.activeSymbol, st, base, {
+        isFullTick: !managementOnly,
+      });
       const watchdog = await this.trackPositionWatchdog(
         res.managementFailed === true,
         st.activeSymbol,
@@ -407,6 +415,7 @@ export class SimulationService {
       isTestnet: boolean;
       executionMode: string | undefined;
     },
+    tick: { isFullTick: boolean },
   ): Promise<SimulationTickResult> {
     const meta = await this.fetchSymbolMeta(symbol);
     if (!meta.ok) {
@@ -469,6 +478,8 @@ export class SimulationService {
       lot: meta.lot,
       minNotionalQuote: meta.minNotionalQuote,
       positionOpenedAt: st?.positionOpenedAt ?? null,
+      timeStopExtensionUsed: Boolean(st?.spotTimeStopExtensionUsed ?? false),
+      isFullTick: tick.isFullTick,
     });
   }
 
@@ -742,33 +753,281 @@ export class SimulationService {
    */
   private async evaluateTimeAndRotationExit(p: {
     symbol: string;
+    baseAsset: string;
     markPrice: number;
+    peakMark: number;
+    slPrice: number;
+    tp1Price: number;
+    /** Реальная fill-цена (geoEntry), НЕ cost-basis avgEntry — см. P0. */
     avgEntry: number;
     initialStopDist: number;
     tp1Done: boolean;
     trailStop: number;
     positionOpenedAt: Date | null;
-  }): Promise<SpotExitKind | null> {
+    timeStopExtensionUsed: boolean;
+    isFullTick: boolean;
+  }): Promise<{
+    exitKind: SpotExitKind | null;
+    grantTimeStopExtension?: boolean;
+  }> {
     // Оба триггера — только на «неактивированной» позиции: TP1 не был и трейлинг
     // не включён (позиция ещё не в управляемой прибыли).
-    if (p.tp1Done || p.trailStop > 0) return null;
+    if (p.tp1Done || p.trailStop > 0) return { exitKind: null };
     const openedAtMs = p.positionOpenedAt ? p.positionOpenedAt.getTime() : 0;
-    if (!(openedAtMs > 0)) return null; // legacy-позиция без отметки — не трогаем
+    if (!(openedAtMs > 0)) return { exitKind: null }; // legacy-позиция без отметки — не трогаем
     const ageMs = Date.now() - openedAtMs;
 
     // 1) Time-stop: держим дольше N часов без прогресса → выходим по рынку.
+    // P1 §3.1: перед ПЕРВЫМ срабатыванием (продление ещё не использовано) и при
+    // включённом AI_EXIT_ENABLED спрашиваем ИИ — HOLD с достаточной уверенностью
+    // продлевает дедлайн РОВНО ОДИН раз; иначе (SELL/низкая увер./ИИ недоступен)
+    // продаём как раньше — fail-closed к текущему поведению.
     const timeStopHours =
       this.config.get<number>('strategy.timeStopHours') ?? 0;
-    if (timeStopHours > 0 && ageMs >= timeStopHours * 3_600_000) {
-      await this.audit.log('info', 'time_stop_triggered', {
-        symbol: p.symbol,
-        ageHours: ageMs / 3_600_000,
-        timeStopHours,
-      });
-      return 'time_stop';
+    if (timeStopHours > 0) {
+      const extensionHours =
+        this.config.get<number>('strategy.aiTimeStopExtensionHours') ?? 4;
+      const effectiveHours = p.timeStopExtensionUsed
+        ? timeStopHours + extensionHours
+        : timeStopHours;
+      if (ageMs >= effectiveHours * 3_600_000) {
+        const aiExitEnabled =
+          this.config.get<boolean>('strategy.aiExitEnabled') ?? false;
+        if (aiExitEnabled && !p.timeStopExtensionUsed && extensionHours > 0) {
+          const extended = await this.gateTimeStopWithAi(
+            p,
+            ageMs,
+            timeStopHours,
+            extensionHours,
+          );
+          if (extended) return { exitKind: null, grantTimeStopExtension: true };
+        }
+        await this.audit.log('info', 'time_stop_triggered', {
+          symbol: p.symbol,
+          ageHours: ageMs / 3_600_000,
+          timeStopHours: effectiveHours,
+        });
+        return { exitKind: 'time_stop' };
+      }
     }
 
-    // 2) Мягкая ротация (по умолчанию выкл). Все условия — И, не ИЛИ.
+    // 2) Мягкая ротация (по умолчанию выкл). Все условия внутри — И, не ИЛИ.
+    const rotationExit = await this.evaluateRotation(p, ageMs);
+    if (rotationExit) return { exitKind: rotationExit };
+
+    // 3) P1 §3.2: периодический AI-review «неразогнанной» позиции — момент
+    // умер, но ни time_stop, ни ротация ещё не сработали. Только на ПОЛНОМ
+    // тике (не быстром 45с) — не тратим латентность/деньги на горячем пути.
+    const aiExitExit = await this.evaluatePeriodicAiExitReview(p, ageMs);
+    if (aiExitExit) return { exitKind: aiExitExit };
+
+    return { exitKind: null };
+  }
+
+  /**
+   * P1 §3.1: спрашивает ИИ, стоит ли продлить дедлайн time_stop. true — продлить
+   * (звонок ai_time_stop_extended уже залогирован); false — продавать как обычно
+   * (SELL/низкая уверенность/ИИ недоступен/индикаторы недоступны — fail-closed).
+   */
+  private async gateTimeStopWithAi(
+    p: {
+      symbol: string;
+      baseAsset: string;
+      markPrice: number;
+      peakMark: number;
+      slPrice: number;
+      tp1Price: number;
+      avgEntry: number;
+      initialStopDist: number;
+    },
+    ageMs: number,
+    timeStopHours: number,
+    extensionHours: number,
+  ): Promise<boolean> {
+    const indicators = await this.regime.getExitIndicators(p.symbol);
+    if (!indicators.ok) return false;
+    const btcChange24hPct = await this.fetchBtcChange24hForAiExit();
+    const ctx = this.buildAiExitContext(
+      p,
+      ageMs,
+      indicators,
+      'time_stop_gate',
+      { timeStopHours, extensionHours },
+      btcChange24hPct,
+    );
+    const decision = await this.ai.confirmExit(ctx);
+    const minConf =
+      this.config.get<number>('strategy.aiExitMinConfidence') ?? 65;
+    if (
+      decision.consulted &&
+      decision.action === 'HOLD' &&
+      (decision.confidence ?? 0) >= minConf
+    ) {
+      await this.audit.log('info', 'ai_time_stop_extended', {
+        symbol: p.symbol,
+        confidence: decision.confidence,
+        reason: decision.reason,
+        extensionHours,
+      });
+      return true;
+    }
+    if (decision.consulted) {
+      await this.audit.log('info', 'ai_time_stop_confirmed_sell', {
+        symbol: p.symbol,
+        action: decision.action,
+        confidence: decision.confidence,
+        reason: decision.reason,
+      });
+    }
+    return false;
+  }
+
+  /**
+   * P1 §3.2: периодический review «неразогнанной» позиции. Возвращает 'ai_exit',
+   * только если ИИ ответил SELL с уверенностью ≥ порога; иначе null (HOLD/
+   * молчание/ошибка/индикаторы недоступны — fail-closed = держим, как сейчас).
+   */
+  private async evaluatePeriodicAiExitReview(
+    p: {
+      symbol: string;
+      baseAsset: string;
+      markPrice: number;
+      peakMark: number;
+      slPrice: number;
+      tp1Price: number;
+      avgEntry: number;
+      initialStopDist: number;
+      isFullTick: boolean;
+    },
+    ageMs: number,
+  ): Promise<SpotExitKind | null> {
+    if (!(this.config.get<boolean>('strategy.aiExitEnabled') ?? false)) {
+      return null;
+    }
+    // §3.2: интервал 0 (или ≤0) — периодический review выключен (гейт time_stop
+    // при этом продолжает работать отдельно).
+    const reviewIntervalMs =
+      this.config.get<number>('strategy.aiExitReviewIntervalMs') ?? 3_600_000;
+    if (!(reviewIntervalMs > 0)) return null;
+    // Не дёргаем ИИ на быстром 45с сопровождении — только на полном тике.
+    if (!p.isFullTick) return null;
+    const minHoldMs =
+      this.config.get<number>('strategy.aiExitMinHoldMs') ?? 7_200_000;
+    if (ageMs < minHoldMs) return null;
+
+    const indicators = await this.regime.getExitIndicators(p.symbol);
+    if (!indicators.ok) return null;
+    const btcChange24hPct = await this.fetchBtcChange24hForAiExit();
+    const ctx = this.buildAiExitContext(
+      p,
+      ageMs,
+      indicators,
+      'periodic_review',
+      undefined,
+      btcChange24hPct,
+    );
+    const decision = await this.ai.confirmExit(ctx);
+    const minConf =
+      this.config.get<number>('strategy.aiExitMinConfidence') ?? 65;
+    if (
+      decision.consulted &&
+      decision.action === 'SELL' &&
+      (decision.confidence ?? 0) >= minConf
+    ) {
+      await this.audit.log('info', 'ai_exit_triggered', {
+        symbol: p.symbol,
+        confidence: decision.confidence,
+        reason: decision.reason,
+        ageHours: ageMs / 3_600_000,
+      });
+      return 'ai_exit';
+    }
+    return null;
+  }
+
+  /** Best-effort изменение BTC за 24ч для контекста AI-review — молчаливый null при сбое. */
+  private async fetchBtcChange24hForAiExit(): Promise<number | undefined> {
+    const btcTick = await this.binanceSpot.getTicker24hr('BTCUSDT');
+    return btcTick.ok ? btcTick.priceChangePercent : undefined;
+  }
+
+  /** Собирает AiExitContext из состояния позиции + снимка индикаторов. */
+  private buildAiExitContext(
+    p: {
+      symbol: string;
+      baseAsset: string;
+      markPrice: number;
+      peakMark: number;
+      slPrice: number;
+      tp1Price: number;
+      avgEntry: number;
+      initialStopDist: number;
+    },
+    ageMs: number,
+    indicators: ExitIndicatorSnapshot,
+    reviewReason: 'time_stop_gate' | 'periodic_review',
+    extra: { timeStopHours: number; extensionHours: number } | undefined,
+    btcChange24hPct: number | undefined,
+  ): AiExitContext {
+    const geoEntry = p.avgEntry;
+    const unrealizedPnlPercent =
+      geoEntry > 0 ? ((p.markPrice - geoEntry) / geoEntry) * 100 : 0;
+    const peakProfitR =
+      p.initialStopDist > 0 ? (p.peakMark - geoEntry) / p.initialStopDist : 0;
+    const drawdownFromPeakR =
+      p.initialStopDist > 0
+        ? (p.peakMark - p.markPrice) / p.initialStopDist
+        : 0;
+    const distanceToSlPercent =
+      p.slPrice > 0 && p.markPrice > 0
+        ? ((p.markPrice - p.slPrice) / p.markPrice) * 100
+        : 0;
+    const distanceToTp1Percent =
+      p.tp1Price > 0 && p.markPrice > 0
+        ? ((p.tp1Price - p.markPrice) / p.markPrice) * 100
+        : null;
+    return {
+      symbol: p.symbol,
+      baseAsset: p.baseAsset,
+      markPrice: p.markPrice,
+      avgFillPrice: geoEntry,
+      ageHours: ageMs / 3_600_000,
+      unrealizedPnlPercent,
+      peakProfitR,
+      drawdownFromPeakR,
+      distanceToSlPercent,
+      distanceToTp1Percent,
+      ema20: indicators.ema20,
+      ema50: indicators.ema50,
+      ema200: indicators.ema200,
+      ema20_4h: indicators.ema20_4h,
+      ema50_4h: indicators.ema50_4h,
+      ema50Slope4h: indicators.ema50Slope4h,
+      rsi14: indicators.rsi14,
+      rsi14Prev: indicators.rsi14Prev,
+      adx14: indicators.adx14,
+      atr14: indicators.atr,
+      atrPercent: indicators.atrPercent,
+      trend4hUp: indicators.trend4hUp,
+      recentCloses1h: indicators.recentCloses1h,
+      recentCloses4h: indicators.recentCloses4h,
+      btcChange24hPct,
+      reviewReason,
+      timeStopHours: extra?.timeStopHours,
+      extensionHours: extra?.extensionHours,
+    };
+  }
+
+  /** Мягкая ротация (§P2-4, по умолчанию выкл). Все условия внутри — И, не ИЛИ. */
+  private async evaluateRotation(
+    p: {
+      symbol: string;
+      markPrice: number;
+      avgEntry: number;
+      initialStopDist: number;
+    },
+    ageMs: number,
+  ): Promise<SpotExitKind | null> {
     const rotationEnabled =
       this.config.get<boolean>('strategy.rotationEnabled') ?? false;
     if (!rotationEnabled) return null;
@@ -885,6 +1144,7 @@ export class SimulationService {
       avgFillPrice: 0,
       recordSellCooldown: true,
       positionOpenedAt: null,
+      timeStopExtensionUsed: false,
     });
     await this.onPositionClosed(symbol, realizedPnl);
     const dustValueUsdt = dustQty * markPrice;
@@ -939,6 +1199,9 @@ export class SimulationService {
     lot: { minQty: number; stepSize: number };
     minNotionalQuote: number;
     positionOpenedAt: Date | null;
+    timeStopExtensionUsed: boolean;
+    /** P1 §3.2: периодический AI-review только на полном тике. */
+    isFullTick: boolean;
   }): Promise<SimulationTickResult> {
     const {
       symbol,
@@ -950,6 +1213,8 @@ export class SimulationService {
       tracked,
       avgEntry,
       avgFillPrice,
+      timeStopExtensionUsed,
+      isFullTick,
       tpPrice,
       slPrice,
       tp1Price,
@@ -1073,21 +1338,29 @@ export class SimulationService {
       isPartial = true;
     }
 
-    // Механические выходы по времени/ротации — только если приоритетные
+    // Механические выходы по времени/ротации/ai-review — только если приоритетные
     // (SL/emergency/трейлинг/TP) не сработали. Они слабее и НЕ двигают SL.
+    let grantTimeStopExtension = false;
     if (exitKind == null) {
-      exitKind =
-        (await this.evaluateTimeAndRotationExit({
-          symbol,
-          markPrice,
-          // R-геометрия ротации (нулевая зона) — от той же fill-цены, что и
-          // initialStopDist, иначе |mark−entry| и R считались бы в разных базах.
-          avgEntry: geoEntry,
-          initialStopDist,
-          tp1Done,
-          trailStop,
-          positionOpenedAt,
-        })) ?? null;
+      const tsResult = await this.evaluateTimeAndRotationExit({
+        symbol,
+        baseAsset,
+        markPrice,
+        peakMark,
+        slPrice,
+        tp1Price,
+        // R-геометрия ротации (нулевая зона) и AI-контекста — от той же
+        // fill-цены, что и initialStopDist, иначе R считался бы в разных базах.
+        avgEntry: geoEntry,
+        initialStopDist,
+        tp1Done,
+        trailStop,
+        positionOpenedAt,
+        timeStopExtensionUsed,
+        isFullTick,
+      });
+      exitKind = tsResult.exitKind;
+      grantTimeStopExtension = tsResult.grantTimeStopExtension === true;
     }
 
     // P2 giveback-guard (SELL_FIX_PLAN §4): «неразогнанная» позиция (TP1 не взят,
@@ -1157,6 +1430,7 @@ export class SimulationService {
         tp1Done,
         initialStopDist,
         recordSellCooldown: false,
+        timeStopExtensionUsed: timeStopExtensionUsed || grantTimeStopExtension,
       });
       await this.audit.log('info', 'tick_hold_position', {
         symbol,
@@ -1548,6 +1822,7 @@ export class SimulationService {
       initialStopDist: newInitialStopDist,
       recordSellCooldown: positionClosed && !skipBuyCooldown,
       positionOpenedAt: positionClosed ? null : undefined,
+      timeStopExtensionUsed: positionClosed ? false : timeStopExtensionUsed,
     });
 
     // Позиция полностью закрыта — снять активный символ (и забанить при убытке, если включён сканер).
@@ -2019,11 +2294,26 @@ export class SimulationService {
       };
     }
 
-    const placed = await this.binanceSpot.placeMarketOrder({
-      symbol,
-      side: 'BUY',
-      quoteOrderQty,
-    });
+    // P2.1 (SELL_FIX_PLAN §4): BUY по base-quantity вместо quoteOrderQty — меньше
+    // пыли от грубого stepSize. floor учитывает комиссию (удерживается в base),
+    // чтобы после списания fee трекаемый остаток попадал ближе к шагу лота.
+    // По умолчанию ВЫКЛ (см. strategy.buyByBaseQtyEnabled); fallback на
+    // quoteOrderQty, если план по base-qty вышел нулевым (позиция мельче шага).
+    const buyByBaseQtyEnabled =
+      this.config.get<boolean>('strategy.buyByBaseQtyEnabled') ?? false;
+    const plannedBaseQty =
+      buyByBaseQtyEnabled && regime.markPrice > 0
+        ? floorToLotSize(
+            (quoteOrderQty / regime.markPrice) * (1 - sizingFeePct / 100),
+            lot.stepSize,
+          )
+        : 0;
+
+    const placed = await this.binanceSpot.placeMarketOrder(
+      plannedBaseQty > 0
+        ? { symbol, side: 'BUY', quantity: plannedBaseQty }
+        : { symbol, side: 'BUY', quoteOrderQty },
+    );
     if (!placed.ok) {
       return this.recordFailedOrder({
         side: 'BUY',
@@ -2249,6 +2539,7 @@ export class SimulationService {
       recordSellCooldown: false,
       // Отметка открытия позиции — для time-stop (§6.2) и ротации (P2-4).
       positionOpenedAt: new Date(),
+      timeStopExtensionUsed: false,
     });
     // Символ управляемой позиции всегда фиксируется здесь — вне зависимости
     // от SCANNER_ENABLED, чтобы смена конфигурации не подменила монету (§2.1).
@@ -2632,6 +2923,7 @@ export class SimulationService {
         tp1Done: false,
         initialStopDist: Math.max(0, geoEntry - slPrice),
         recordSellCooldown: false,
+        timeStopExtensionUsed: false,
       });
       await this.setActiveSymbol(u.symbol);
 
@@ -2710,6 +3002,9 @@ export class SimulationService {
       tp1Done: wasPartial ? true : stillOpen ? Boolean(st.spotTp1Done) : false,
       initialStopDist: stillOpen ? Number(st.spotInitialStopDistUsdt ?? 0) : 0,
       recordSellCooldown: !stillOpen,
+      timeStopExtensionUsed: stillOpen
+        ? Boolean(st.spotTimeStopExtensionUsed ?? false)
+        : false,
     });
     if (!stillOpen) {
       await this.onPositionClosed(u.symbol, realizedEst);
@@ -2829,6 +3124,7 @@ export class SimulationService {
       initialStopDist: 0,
       avgFillPrice: 0,
       recordSellCooldown: true,
+      timeStopExtensionUsed: false,
     });
     await this.onPositionClosed(p.symbol, realized);
 
@@ -2884,6 +3180,12 @@ export class SimulationService {
     recordSellCooldown: boolean;
     /** undefined — не трогаем поле; Date/null — выставляем (открытие/закрытие позиции). */
     positionOpenedAt?: Date | null;
+    /**
+     * P1 (SELL_FIX_PLAN §3.1): «максимум одно продление» time-stop по ИИ —
+     * false при открытии/закрытии позиции, иначе переносится как есть, true —
+     * когда гейт только что выдал продление.
+     */
+    timeStopExtensionUsed: boolean;
   }) {
     const now = new Date();
     const sellAt = s.recordSellCooldown ? now : null;
@@ -2893,6 +3195,7 @@ export class SimulationService {
       ...(s.avgFillPrice !== undefined
         ? { spotAvgFillPriceUsdt: s.avgFillPrice.toFixed(8) }
         : {}),
+      spotTimeStopExtensionUsed: s.timeStopExtensionUsed,
       spotRoundtripPeakMarkUsdt: s.peakMark.toFixed(8),
       spotTrailingStopUsdt: s.trailStop.toFixed(8),
       spotTpPriceUsdt: s.tpPrice.toFixed(8),
