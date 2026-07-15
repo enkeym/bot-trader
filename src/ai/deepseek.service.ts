@@ -59,6 +59,17 @@ export interface AiEntryContext {
     pnlPct: number;
     holdMinutes: number;
   }>;
+  /**
+   * Последнее закрытие именно по ЭТОМУ символу — может отсутствовать в recentTrades,
+   * если между ним и сейчас были закрытия по другим символам (топ-N там общий).
+   * НЕ входит в ключ кэша (как и recentTrades) — только контекст осторожности.
+   */
+  lastSymbolTrade?: {
+    exitKind: string;
+    pnlPct: number;
+    holdMinutes: number;
+    minutesAgo: number;
+  } | null;
   /** Текущая серия подряд убыточных полных закрытий. */
   lossStreak?: number;
   /** Текущий риск на сделку (% эквити) из anti-martingale-леддера. */
@@ -654,6 +665,20 @@ function buildPrompt(
     const trades = Array.isArray(ctx.recentTrades)
       ? ctx.recentTrades.slice(0, 5)
       : [];
+    if (ctx.lastSymbolTrade) {
+      const t = ctx.lastSymbolTrade;
+      const pnl = Number.isFinite(t.pnlPct)
+        ? `${t.pnlPct >= 0 ? '+' : ''}${t.pnlPct.toFixed(2)}%`
+        : '—';
+      const ago = Number.isFinite(t.minutesAgo)
+        ? t.minutesAgo < 60
+          ? `${Math.round(t.minutesAgo)} мин назад`
+          : `${(t.minutesAgo / 60).toFixed(1)} ч назад`
+        : '—';
+      lines.push(
+        `- Последняя сделка именно по ${ctx.symbol}: ${t.exitKind}, PnL ${pnl}, закрыта ${ago}.`,
+      );
+    }
     if (trades.length === 0) {
       lines.push('- История пуста (закрытых сделок ещё не было).');
     } else {

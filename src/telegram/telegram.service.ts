@@ -171,9 +171,17 @@ export class TelegramService
       const json = this.tradeExport.buildJsonPretty(bundle);
       const buf = Buffer.from(json, 'utf8');
       const name = `trades-export-${bundle.meta.generatedAt.slice(0, 10)}.json`;
-      const cap = bundle.meta.truncated
-        ? `Усечено до ${maxRows} записей.`
-        : `Записей: ${bundle.meta.rowCount}.`;
+      const tradesLine = bundle.meta.truncated
+        ? `сделки: усечено до ${maxRows}`
+        : `сделки: ${bundle.meta.rowCount}`;
+      const aiLine = bundle.meta.aiDecisionTruncated
+        ? `решения ИИ: усечено до ${bundle.meta.aiDecisionCount}`
+        : `решения ИИ: ${bundle.meta.aiDecisionCount}`;
+      const auditLine = bundle.meta.auditLogTruncated
+        ? `аудит: усечено до ${bundle.meta.auditLogCount}`
+        : `аудит: ${bundle.meta.auditLogCount}`;
+      const ledgerLine = `капитал: ${bundle.meta.capitalLedgerCount}`;
+      const cap = `${tradesLine}, ${aiLine}, ${auditLine}, ${ledgerLine}.`;
       await ctx.replyWithDocument(new InputFile(buf, name), {
         caption: cap,
         reply_markup: await this.mainKeyboardForUser(ctx),

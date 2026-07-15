@@ -1618,13 +1618,14 @@ export class SimulationService {
     const btcChange24hPct = btcTick.ok ? btcTick.priceChangePercent : undefined;
 
     // P2-1: история сделок как контекст осторожности для ИИ (НЕ входит в ключ кэша).
-    const aiHistory = await this.getRecentClosedTradesForAi(5);
+    const aiHistory = await this.getRecentClosedTradesForAi(5, symbol);
 
     const aiDecision = await this.ai.confirmEntry({
       symbol,
       baseAsset,
       markPrice: regime.markPrice,
       recentTrades: aiHistory.trades,
+      lastSymbolTrade: aiHistory.lastSymbolTrade,
       lossStreak: aiHistory.lossStreak,
       currentRiskPercent: riskPercent,
       ema20: regime.ema20,
@@ -3107,7 +3108,10 @@ export class SimulationService {
    * lossStreak — ведущая серия убыточных закрытий (в окне limit). Данные уже в
    * БД: один SELECT, история в ключ кэша решений НЕ входит.
    */
-  private async getRecentClosedTradesForAi(limit: number): Promise<{
+  private async getRecentClosedTradesForAi(
+    limit: number,
+    symbol?: string,
+  ): Promise<{
     trades: Array<{
       symbol: string;
       exitKind: string;
@@ -3115,6 +3119,12 @@ export class SimulationService {
       holdMinutes: number;
     }>;
     lossStreak: number;
+    lastSymbolTrade: {
+      exitKind: string;
+      pnlPct: number;
+      holdMinutes: number;
+      minutesAgo: number;
+    } | null;
   }> {
     const asc = await this.loadSpotExecutedAsc();
     const closes: Array<{
@@ -3123,8 +3133,12 @@ export class SimulationService {
       pnlPct: number;
       holdMinutes: number;
       realizedPnl: number;
+      closedAt: Date;
     }> = [];
-    for (let i = asc.length - 1; i >= 0 && closes.length < limit; i--) {
+    // Найденное closedAt берётся из массива, уже загруженного целиком выше —
+    // досканирование до конца ради конкретного символа не стоит лишнего запроса.
+    let lastSymbolClose: (typeof closes)[number] | null = null;
+    for (let i = asc.length - 1; i >= 0; i--) {
       const p = asc[i].payload as SpotLivePayload | null;
       if (p?.spot?.side !== 'SELL' || !p.exchangeResponse) continue;
       const rt = p.roundtrip;
@@ -3137,13 +3151,28 @@ export class SimulationService {
       const costBasis = Number.isFinite(quoteQty) ? quoteQty - realized : 0;
       const pnlPct = costBasis > 0 ? (realized / costBasis) * 100 : 0;
       const holdMs = this.sellHoldMs(asc, i);
-      closes.push({
+      const entry = {
         symbol: p.spot.symbol ?? '?',
         exitKind: rt?.exitKind ?? 'unknown',
         pnlPct,
         holdMinutes: holdMs != null ? holdMs / 60_000 : 0,
         realizedPnl: realized,
-      });
+        closedAt: asc[i].createdAt,
+      };
+      if (closes.length < limit) closes.push(entry);
+      if (
+        symbol != null &&
+        lastSymbolClose == null &&
+        entry.symbol === symbol
+      ) {
+        lastSymbolClose = entry;
+      }
+      if (
+        closes.length >= limit &&
+        (symbol == null || lastSymbolClose != null)
+      ) {
+        break;
+      }
     }
     let lossStreak = 0;
     for (const c of closes) {
@@ -3158,6 +3187,15 @@ export class SimulationService {
         holdMinutes: c.holdMinutes,
       })),
       lossStreak,
+      lastSymbolTrade: lastSymbolClose
+        ? {
+            exitKind: lastSymbolClose.exitKind,
+            pnlPct: lastSymbolClose.pnlPct,
+            holdMinutes: lastSymbolClose.holdMinutes,
+            minutesAgo:
+              (Date.now() - lastSymbolClose.closedAt.getTime()) / 60_000,
+          }
+        : null,
     };
   }
 

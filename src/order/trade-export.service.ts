@@ -1,8 +1,19 @@
 import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { asc, inArray } from 'drizzle-orm';
+import { asc, eq, inArray } from 'drizzle-orm';
 import { DrizzleService } from '../drizzle/drizzle.service';
-import { orderIntent } from '../drizzle/schema';
+import {
+  aiDecision,
+  auditLog,
+  botState,
+  capitalLedger,
+  orderIntent,
+} from '../drizzle/schema';
+import type {
+  AiDecisionRow,
+  AuditLogRow,
+  CapitalLedgerRow,
+} from '../drizzle/schema';
 import { parseSpotExchangeFill } from './balance-telegram.format';
 import type { SpotLivePayload } from './simulation.service';
 
@@ -12,7 +23,64 @@ export type TradeExportMeta = {
   spotBaseUrl: string;
   rowCount: number;
   truncated: boolean;
+  aiDecisionCount: number;
+  aiDecisionTruncated: boolean;
+  auditLogCount: number;
+  auditLogTruncated: boolean;
+  capitalLedgerCount: number;
+  capitalLedgerTruncated: boolean;
 };
+
+/** Решение ИИ (в т.ч. SKIP) — не только те, что привели к сделке. */
+export type AiDecisionExportRow = {
+  ts: string;
+  id: string;
+  symbol: string;
+  consulted: boolean;
+  action: 'BUY' | 'SKIP' | null;
+  confidence: number | null;
+  reason: string | null;
+  flags: number[] | null;
+  news: string | null;
+  sources: string[] | null;
+  latencyMs: number | null;
+  model: string | null;
+  promptTokens: number | null;
+  completionTokens: number | null;
+  totalTokens: number | null;
+  orderIntentId: string | null;
+};
+
+export type AuditLogExportRow = {
+  ts: string;
+  id: string;
+  level: string;
+  action: string;
+  meta: Record<string, unknown> | null;
+};
+
+export type CapitalLedgerExportRow = {
+  ts: string;
+  id: string;
+  kind: string;
+  amountUsdt: number;
+  declaredEquityUsdt: number;
+  exchangeEquityUsdt: number | null;
+  note: string | null;
+};
+
+/** Снимок текущего риск-состояния бота на момент выгрузки (не история). */
+export type BotStateSnapshot = {
+  autoTradeEnabled: boolean;
+  activeSymbol: string | null;
+  currentRiskPercent: number | null;
+  lossStreakPauseUntilAt: string | null;
+  searchCooldownUntilAt: string | null;
+  symbolCooldowns: Record<string, number> | null;
+  blockedReason: string | null;
+  blockedAt: string | null;
+  positionOpenedAt: string | null;
+} | null;
 
 export type NormalizedTradeRow = {
   ts: string;
@@ -41,9 +109,16 @@ export type NormalizedTradeRow = {
 export type TradeExportBundle = {
   meta: TradeExportMeta;
   trades: NormalizedTradeRow[];
+  aiDecisions: AiDecisionExportRow[];
+  auditLog: AuditLogExportRow[];
+  capitalLedger: CapitalLedgerExportRow[];
+  botState: BotStateSnapshot;
 };
 
 const DEFAULT_MAX_ROWS = 5000;
+const DEFAULT_MAX_AI_DECISIONS = 5000;
+const DEFAULT_MAX_AUDIT_LOG = 2000;
+const DEFAULT_MAX_CAPITAL_LEDGER = 1000;
 
 @Injectable()
 export class TradeExportService {
@@ -59,16 +134,60 @@ export class TradeExportService {
     const spotBaseUrl =
       this.config.get<string>('mexc.spotBaseUrl') ?? 'https://api.mexc.com';
 
-    const rows = await this.drizzle.db
-      .select()
-      .from(orderIntent)
-      .where(inArray(orderIntent.provider, ['binance', 'binance_spot']))
-      .orderBy(asc(orderIntent.createdAt))
-      .limit(maxRows + 1);
+    const [rows, aiRows, auditRows, ledgerRows, stateRows] = await Promise.all([
+      this.drizzle.db
+        .select()
+        .from(orderIntent)
+        .where(inArray(orderIntent.provider, ['binance', 'binance_spot']))
+        .orderBy(asc(orderIntent.createdAt))
+        .limit(maxRows + 1),
+      this.drizzle.db
+        .select()
+        .from(aiDecision)
+        .orderBy(asc(aiDecision.createdAt))
+        .limit(DEFAULT_MAX_AI_DECISIONS + 1),
+      this.drizzle.db
+        .select()
+        .from(auditLog)
+        .orderBy(asc(auditLog.createdAt))
+        .limit(DEFAULT_MAX_AUDIT_LOG + 1),
+      this.drizzle.db
+        .select()
+        .from(capitalLedger)
+        .orderBy(asc(capitalLedger.createdAt))
+        .limit(DEFAULT_MAX_CAPITAL_LEDGER + 1),
+      this.drizzle.db
+        .select()
+        .from(botState)
+        .where(eq(botState.id, 'default'))
+        .limit(1),
+    ]);
 
     const truncated = rows.length > maxRows;
-    const slice = truncated ? rows.slice(0, maxRows) : rows;
-    const trades = slice.map((r) => this.normalizeRow(r, spotSymbol));
+    const trades = (truncated ? rows.slice(0, maxRows) : rows).map((r) =>
+      this.normalizeRow(r, spotSymbol),
+    );
+
+    const aiDecisionTruncated = aiRows.length > DEFAULT_MAX_AI_DECISIONS;
+    const aiDecisions = (
+      aiDecisionTruncated ? aiRows.slice(0, DEFAULT_MAX_AI_DECISIONS) : aiRows
+    ).map((r) => this.normalizeAiDecision(r));
+
+    const auditLogTruncated = auditRows.length > DEFAULT_MAX_AUDIT_LOG;
+    const auditLogEntries = (
+      auditLogTruncated ? auditRows.slice(0, DEFAULT_MAX_AUDIT_LOG) : auditRows
+    ).map((r) => this.normalizeAuditLog(r));
+
+    const capitalLedgerTruncated =
+      ledgerRows.length > DEFAULT_MAX_CAPITAL_LEDGER;
+    const capitalLedgerEntries = (
+      capitalLedgerTruncated
+        ? ledgerRows.slice(0, DEFAULT_MAX_CAPITAL_LEDGER)
+        : ledgerRows
+    ).map((r) => this.normalizeCapitalLedger(r));
+
+    const botStateSnapshot = this.normalizeBotState(stateRows[0]);
+
     return {
       meta: {
         generatedAt: new Date().toISOString(),
@@ -76,8 +195,93 @@ export class TradeExportService {
         spotBaseUrl,
         rowCount: trades.length,
         truncated,
+        aiDecisionCount: aiDecisions.length,
+        aiDecisionTruncated,
+        auditLogCount: auditLogEntries.length,
+        auditLogTruncated,
+        capitalLedgerCount: capitalLedgerEntries.length,
+        capitalLedgerTruncated,
       },
       trades,
+      aiDecisions,
+      auditLog: auditLogEntries,
+      capitalLedger: capitalLedgerEntries,
+      botState: botStateSnapshot,
+    };
+  }
+
+  private normalizeAiDecision(r: AiDecisionRow): AiDecisionExportRow {
+    return {
+      ts: r.createdAt.toISOString(),
+      id: r.id,
+      symbol: r.symbol,
+      consulted: r.consulted,
+      action: r.action === 'BUY' || r.action === 'SKIP' ? r.action : null,
+      confidence: r.confidence != null ? Number(r.confidence) : null,
+      reason: r.reason,
+      flags: Array.isArray(r.flags) ? (r.flags as number[]) : null,
+      news: r.news,
+      sources: Array.isArray(r.sources) ? (r.sources as string[]) : null,
+      latencyMs: r.latencyMs,
+      model: r.model,
+      promptTokens: r.promptTokens,
+      completionTokens: r.completionTokens,
+      totalTokens: r.totalTokens,
+      orderIntentId: r.orderIntentId,
+    };
+  }
+
+  private normalizeAuditLog(r: AuditLogRow): AuditLogExportRow {
+    return {
+      ts: r.createdAt.toISOString(),
+      id: r.id,
+      level: r.level,
+      action: r.action,
+      meta: (r.meta as Record<string, unknown> | null) ?? null,
+    };
+  }
+
+  private normalizeCapitalLedger(r: CapitalLedgerRow): CapitalLedgerExportRow {
+    return {
+      ts: r.createdAt.toISOString(),
+      id: r.id,
+      kind: r.kind,
+      amountUsdt: Number(r.amountUsdt),
+      declaredEquityUsdt: Number(r.declaredEquityUsdt),
+      exchangeEquityUsdt:
+        r.exchangeEquityUsdt != null ? Number(r.exchangeEquityUsdt) : null,
+      note: r.note,
+    };
+  }
+
+  private normalizeBotState(
+    s:
+      | {
+          autoTradeEnabled: boolean;
+          activeSymbol: string | null;
+          currentRiskPercent: string | null;
+          lossStreakPauseUntilAt: Date | null;
+          searchCooldownUntilAt: Date | null;
+          symbolCooldowns: unknown;
+          blockedReason: string | null;
+          blockedAt: Date | null;
+          positionOpenedAt: Date | null;
+        }
+      | undefined,
+  ): BotStateSnapshot {
+    if (!s) return null;
+    return {
+      autoTradeEnabled: s.autoTradeEnabled,
+      activeSymbol: s.activeSymbol,
+      currentRiskPercent:
+        s.currentRiskPercent != null ? Number(s.currentRiskPercent) : null,
+      lossStreakPauseUntilAt: s.lossStreakPauseUntilAt?.toISOString() ?? null,
+      searchCooldownUntilAt: s.searchCooldownUntilAt?.toISOString() ?? null,
+      symbolCooldowns:
+        (s.symbolCooldowns as Record<string, number> | null) ?? null,
+      blockedReason: s.blockedReason,
+      blockedAt: s.blockedAt?.toISOString() ?? null,
+      positionOpenedAt: s.positionOpenedAt?.toISOString() ?? null,
     };
   }
 
@@ -88,7 +292,19 @@ export class TradeExportService {
   buildNdjson(bundle: TradeExportBundle): string {
     const lines = [
       JSON.stringify({ _type: 'meta', ...bundle.meta }),
-      ...bundle.trades.map((t) => JSON.stringify(t)),
+      ...(bundle.botState
+        ? [JSON.stringify({ _type: 'botState', ...bundle.botState })]
+        : []),
+      ...bundle.trades.map((t) => JSON.stringify({ _type: 'trade', ...t })),
+      ...bundle.aiDecisions.map((d) =>
+        JSON.stringify({ _type: 'aiDecision', ...d }),
+      ),
+      ...bundle.auditLog.map((a) =>
+        JSON.stringify({ _type: 'auditLog', ...a }),
+      ),
+      ...bundle.capitalLedger.map((c) =>
+        JSON.stringify({ _type: 'capitalLedger', ...c }),
+      ),
     ];
     return lines.join('\n');
   }
