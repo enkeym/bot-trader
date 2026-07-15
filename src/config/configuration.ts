@@ -361,6 +361,16 @@ export default () => ({
     watchdogStaleIntervals: parseFloat(
       process.env.AUTOTRADE_WATCHDOG_STALE_INTERVALS ?? '2',
     ),
+    /**
+     * K3 (1.6): быстрый интервал сопровождения ОТКРЫТОЙ позиции (мс) — только
+     * SL/emergency/трейл/TP, без скана рынка. Сокращает слепоту между полными
+     * тиками. 0 = выкл (сопровождение идёт только на полном intervalMs). Игнор,
+     * если ≥ intervalMs. Реком. 30000–60000.
+     */
+    manageIntervalMs: parseInt(
+      process.env.AUTOTRADE_MANAGE_INTERVAL_MS ?? '45000',
+      10,
+    ),
   },
   capital: {
     /**

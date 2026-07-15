@@ -94,6 +94,8 @@ export class AutoTradeService implements OnModuleInit, OnModuleDestroy {
   private lastTickCompletedAt = Date.now();
   /** K1 watchdog: отдельный интервал-сторож живости тик-цикла. */
   private watchdogRef: ReturnType<typeof setInterval> | null = null;
+  /** K3 (1.6): интервал быстрого сопровождения открытой позиции между полными тиками. */
+  private fastIntervalRef: ReturnType<typeof setInterval> | null = null;
   /** Алерт «позиция без контроля» по текущему эпизоду залипания уже отправлен. */
   private watchdogAlertSent = false;
 
@@ -125,6 +127,13 @@ export class AutoTradeService implements OnModuleInit, OnModuleDestroy {
       this.watchdogRef = setInterval(() => void this.runWatchdog(), watchdogMs);
       this.logger.log(`Auto-trade watchdog каждые ${watchdogMs} ms`);
     }
+    // 1.6 (K3): быстрое сопровождение открытой позиции между полными тиками —
+    // сокращает окно слепоты по SL/emergency/трейлу. Пропускаем скан/входы.
+    const manageMs = this.config.get<number>('autoTrade.manageIntervalMs') ?? 0;
+    if (manageMs > 0 && manageMs < ms) {
+      this.fastIntervalRef = setInterval(() => void this.fastTick(), manageMs);
+      this.logger.log(`Auto-trade fast-manage каждые ${manageMs} ms`);
+    }
   }
 
   onModuleDestroy() {
@@ -135,6 +144,10 @@ export class AutoTradeService implements OnModuleInit, OnModuleDestroy {
     if (this.watchdogRef) {
       clearInterval(this.watchdogRef);
       this.watchdogRef = null;
+    }
+    if (this.fastIntervalRef) {
+      clearInterval(this.fastIntervalRef);
+      this.fastIntervalRef = null;
     }
   }
 
@@ -398,6 +411,54 @@ export class AutoTradeService implements OnModuleInit, OnModuleDestroy {
       this.logger.warn(
         `watchdog: ${e instanceof Error ? e.message : String(e)}`,
       );
+    }
+  }
+
+  /**
+   * K3 (1.6): быстрый тик — только сопровождение ОТКРЫТОЙ позиции. Делит мьютекс
+   * `inFlight` с полным тиком, чтобы управление и скан не выполнялись одновременно
+   * (оба мутируют BotState); идемпотентность интентов страхует от двойной продажи.
+   */
+  private async fastTick() {
+    if (this.inFlight) return;
+    this.inFlight = true;
+    try {
+      await this.runFastTick();
+    } finally {
+      this.inFlight = false;
+      this.lastTickCompletedAt = Date.now();
+      void this.persistHeartbeat();
+    }
+  }
+
+  private async runFastTick() {
+    let st: BotStateRow;
+    try {
+      st = await this.getState();
+    } catch (e) {
+      this.logger.warn(`BotState (fast): ${e}`);
+      return;
+    }
+    if (!st.autoTradeEnabled) return;
+    // Нечего сопровождать — быстрый тик простаивает (скан/входы только на полном).
+    if (Number(st.spotTrackedBtc ?? 0) <= 0) return;
+
+    const maxNotional =
+      this.config.get<number>('strategy.maxNotionalUsdt') ?? 0;
+    try {
+      const res = await this.simulation.runPairSimulation({
+        notionalCap: maxNotional,
+        allowEntries: false,
+        managementOnly: true,
+      });
+      if (!res.ok || !res.orderCreated || !res.order) return;
+      const chatId = await this.resolveNotifyChatId();
+      if (!chatId) return;
+      const text = this.buildTradeNotification(res);
+      await this.sendTelegram(chatId, text, await this.currentReplyMarkup());
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      this.logger.warn(`autotrade fast tick: ${msg}`);
     }
   }
 

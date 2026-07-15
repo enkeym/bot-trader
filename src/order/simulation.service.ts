@@ -255,8 +255,13 @@ export class SimulationService {
   async runPairSimulation(p: {
     notionalCap: number;
     allowEntries: boolean;
+    /**
+     * 1.6: быстрый тик сопровождения — только ведёт открытую позицию
+     * (SL/emergency/трейл/TP), без скана рынка и новых входов.
+     */
+    managementOnly?: boolean;
   }): Promise<SimulationTickResult> {
-    const { notionalCap, allowEntries } = p;
+    const { notionalCap, allowEntries, managementOnly = false } = p;
     const spotBaseUrl =
       this.config.get<string>('mexc.spotBaseUrl') ?? 'https://api.mexc.com';
     const isTestnet = spotBaseUrl.includes('testnet');
@@ -308,6 +313,12 @@ export class SimulationService {
         base,
       );
       return watchdog ?? res;
+    }
+
+    // 1.6: быстрый тик сопровождает только открытую позицию — при её отсутствии
+    // скан/вход не выполняем (это работа медленного полного тика).
+    if (managementOnly) {
+      return this.skipResult(executionMode, isTestnet);
     }
 
     // Позиции нет и входы запрещены — не тратим квоту MEXC и вызовы AI.
