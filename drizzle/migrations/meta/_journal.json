@@ -50,6 +50,13 @@
       "when": 1784111391980,
       "tag": "0006_add_position_opened_at",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1784154956827,
+      "tag": "0007_add_spot_avg_fill_price",
+      "breakpoints": true
     }
   ]
 }

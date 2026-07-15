@@ -268,6 +268,17 @@ export default () => ({
       process.env.ROTATION_SCAN_MIN_INTERVAL_MS ?? '3600000',
       10,
     ),
+    /**
+     * P2 giveback-guard (SELL_FIX_PLAN §4): механическая страховка без ИИ.
+     * Если «неразогнанная» позиция (TP1 не взят, трейл не активирован) успела
+     * достичь ≥ givebackActivationR риска в прибыли и сползла обратно к ≤ 0 —
+     * выходим (exitKind 'giveback'), не дожидаясь time-stop на локальном дне.
+     * По умолчанию ВЫКЛ: включать после наблюдения за эффектом P0, не крутить
+     * одновременно с ним (геометрия принята без бэктеста).
+     */
+    givebackEnabled: (process.env.GIVEBACK_ENABLED ?? 'false') === 'true',
+    /** Порог активации giveback: пиковая прибыль в долях R (initialStopDist). */
+    givebackActivationR: parseFloat(process.env.GIVEBACK_ACTIVATION_R ?? '0.5'),
   },
   ai: {
     provider: 'deepseek',

@@ -1,0 +1,1 @@
+ALTER TABLE "BotState" ADD COLUMN "spotAvgFillPriceUsdt" numeric(18, 8) DEFAULT '0' NOT NULL;
