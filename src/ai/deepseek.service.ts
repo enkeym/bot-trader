@@ -1074,8 +1074,19 @@ function parseBalanceResponse(
     : [];
   const isInfo = (i: unknown): i is Record<string, unknown> =>
     typeof i === 'object' && i !== null;
-  // Приоритет валюты USD, иначе первая запись.
-  const raw = infos.find((i) => isInfo(i) && i.currency === 'USD') ?? infos[0];
+  // Берём валюту с наибольшим остатком (пополнение может быть в CNY, а не USD);
+  // при равенстве остатков — приоритет USD.
+  const raw = infos.filter(isInfo).reduce<Record<string, unknown> | undefined>(
+    (best, cur) => {
+      if (!best) return cur;
+      const bestBalance = Number(best.total_balance ?? 0);
+      const curBalance = Number(cur.total_balance ?? 0);
+      if (curBalance > bestBalance) return cur;
+      if (curBalance === bestBalance && cur.currency === 'USD') return cur;
+      return best;
+    },
+    undefined,
+  );
   if (!isInfo(raw)) {
     // Разбивки нет/структура неожиданная — флаг доступности известен, остаток 0.
     return { isAvailable, currency: 'USD', totalBalance: 0 };
