@@ -2903,38 +2903,10 @@ export class SimulationService {
         ? ` · ${status.tokensUsedSinceStart.toLocaleString('en-US')} токенов с запуска`
         : '';
 
-    const lines = [
+    return [
       `🤖 ИИ: ${head} · ${status.model} (${search})${ping}`,
       `   Режим: ${guard}${tokens}`,
     ];
-
-    // P2-2: сводка по журналу решений за 30 дней — потребитель таблицы AiDecision.
-    try {
-      const monthAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
-      const stats = await this.aiDecisions.statsSince(monthAgo);
-      if (stats.total > 0) {
-        const avg =
-          stats.avgConfidence != null
-            ? `, ср. conf ${stats.avgConfidence.toFixed(0)}`
-            : '';
-        lines.push(
-          `   30д: ${stats.total} решений (BUY ${stats.buy}/SKIP ${stats.skip}, ` +
-            `отказов ${stats.failures})${avg}; до ордера дошло ${stats.buyWithOrder} BUY`,
-        );
-        const topFlag = Object.entries(stats.flagCounts).sort(
-          (a, b) => b[1] - a[1],
-        )[0];
-        if (topFlag) {
-          lines.push(
-            `   Чаще всего срабатывал риск-флаг №${topFlag[0]} (${topFlag[1]}×)`,
-          );
-        }
-      }
-    } catch {
-      // Отчёт по журналу — необязательная витрина: сбой БД не должен ронять /stats.
-    }
-
-    return lines;
   }
 
   async buildTelegramTradingHistoryReport(): Promise<string> {
