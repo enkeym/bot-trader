@@ -61,7 +61,8 @@ export type ExitKind =
   | 'trailing_stop'
   | 'time_stop'
   | 'rotation'
-  | 'giveback';
+  | 'giveback'
+  | 'ai_exit';
 
 export function exitKindShort(k: string | null | undefined): string {
   switch (k) {
@@ -81,6 +82,8 @@ export function exitKindShort(k: string | null | undefined): string {
       return '🔁';
     case 'giveback':
       return '↩️';
+    case 'ai_exit':
+      return '🤖';
     case 'slippage_exit':
       return '⚡';
     default:

@@ -65,6 +65,34 @@ export interface RegimeBuySetup {
 
 export type RegimeResult = RegimeBuySetup | RegimeSkip;
 
+/** P1 (SELL_FIX_PLAN §3): снимок трендовых индикаторов для AI-review открытой позиции. */
+export interface ExitIndicatorSnapshot {
+  ok: true;
+  markPrice: number;
+  atr: number;
+  atrPercent: number;
+  ema20: number;
+  ema50: number;
+  ema200: number;
+  ema20_4h: number;
+  ema50_4h: number;
+  ema50Slope4h: number;
+  rsi14: number;
+  rsi14Prev: number;
+  adx14: number;
+  trend4hUp: boolean;
+  recentCloses1h: number[];
+  recentCloses4h: number[];
+  lastCandleOpenTime: number;
+}
+
+export type ExitIndicatorResult =
+  | ExitIndicatorSnapshot
+  | {
+      ok: false;
+      reason: 'candles_fetch_failed' | 'insufficient_history' | 'atr_invalid';
+    };
+
 /**
  * Стратегия «откат в тренде» (pullback-to-trend):
  *   контекст по 4h, вход на 1h-откате к EMA20 с разворотом.
@@ -358,7 +386,10 @@ export class RegimeService {
       1,
       Math.round(this.cfgNum('strategy.ema50Slope4hLookback', 6)),
     );
-    const change24hMinPct = this.cfgNum('strategy.btcRegimeChange24hMinPct', -3);
+    const change24hMinPct = this.cfgNum(
+      'strategy.btcRegimeChange24hMinPct',
+      -3,
+    );
     // EMA50(4h) требует ≥50 баров + запас на наклон и на 24h-изменение (≈6 баров).
     const limit = Math.max(60, 50 + slopeLookback + 6);
     const res = await this.fetchCandles(symbol, '4h', limit);
@@ -385,6 +416,83 @@ export class RegimeService {
     return { riskOff: false, reason: null, details };
   }
 
+  /**
+   * P1 (SELL_FIX_PLAN §3): снимок трендовых индикаторов для AI-review ОТКРЫТОЙ
+   * позиции. НЕ переиспользует evaluateBuySetup — там downtrend_4h/wide_stop/
+   * low_score и т.п. означают «не входить», а при сопровождении позиции ИИ
+   * должен УВИДЕТЬ именно эти условия, а не получить skip без данных. Метод
+   * умышленно дублирует вычисление EMA/RSI/ADX/ATR/trend4hUp из
+   * evaluateBuySetup — изолированное дополнение не трогает протестированный
+   * фильтр входа (regime.service.spec.ts).
+   */
+  async getExitIndicators(symbol: string): Promise<ExitIndicatorResult> {
+    const emaFast = this.cfgNum('strategy.emaFast', 20);
+    const emaSlow = this.cfgNum('strategy.emaSlow', 50);
+    const emaLong = this.cfgNum('strategy.emaLong', 200);
+    const atrPeriod = this.cfgNum('strategy.atrPeriod', 14);
+    const slopeLookback4h = this.cfgNum('strategy.ema50Slope4hLookback', 6);
+
+    const [c1h, c4h] = await Promise.all([
+      this.fetchCandles(symbol, '1h', 300),
+      this.fetchCandles(symbol, '4h', 200),
+    ]);
+    if (!c1h.ok || !c4h.ok)
+      return { ok: false, reason: 'candles_fetch_failed' };
+
+    const needed = Math.max(emaLong, atrPeriod * 2, 50);
+    if (c1h.candles.length < needed || c4h.candles.length < 50) {
+      return { ok: false, reason: 'insufficient_history' };
+    }
+
+    const closes1h = c1h.candles.map((c) => c.close);
+    const ema20 = emaLast(closes1h, emaFast);
+    const ema50 = emaLast(closes1h, emaSlow);
+    const ema200 = emaLast(closes1h, emaLong);
+    const rsiArr = rsi(closes1h, 14);
+    const rsi14 = rsiArr[rsiArr.length - 1];
+    const rsi14Prev = rsiArr[rsiArr.length - 2];
+    const adx14 = adxLast(c1h.candles, 14);
+    const atr = atrLast(c1h.candles, atrPeriod);
+    if (!(atr > 0)) return { ok: false, reason: 'atr_invalid' };
+
+    const closes4h = c4h.candles.map((c) => c.close);
+    const ema20_4h = emaLast(closes4h, emaFast);
+    const ema50_4h_arr = ema(closes4h, emaSlow);
+    const ema50_4h = ema50_4h_arr[ema50_4h_arr.length - 1];
+    const slopeIdx = Math.max(
+      0,
+      ema50_4h_arr.length - 1 - Math.max(1, slopeLookback4h),
+    );
+    const ema50_4h_back = ema50_4h_arr[slopeIdx] ?? ema50_4h;
+    const ema50Slope4h = ema50_4h - ema50_4h_back;
+    const close4hLast = closes4h[closes4h.length - 1];
+    const trend4hUp = close4hLast > ema50_4h && ema50Slope4h >= 0;
+
+    const mark = closes1h[closes1h.length - 1];
+    const last1h = c1h.candles[c1h.candles.length - 1];
+    const lastCandleOpenTime = last1h?.openTime ?? 0;
+    const atrPercent = mark > 0 ? (atr / mark) * 100 : 0;
+
+    return {
+      ok: true,
+      markPrice: mark,
+      atr,
+      atrPercent,
+      ema20,
+      ema50,
+      ema200,
+      ema20_4h,
+      ema50_4h,
+      ema50Slope4h,
+      rsi14,
+      rsi14Prev: Number.isFinite(rsi14Prev) ? rsi14Prev : rsi14,
+      adx14,
+      trend4hUp,
+      recentCloses1h: closes1h.slice(-20),
+      recentCloses4h: closes4h.slice(-10),
+      lastCandleOpenTime,
+    };
+  }
 
   private async fetchCandles(
     symbol: string,

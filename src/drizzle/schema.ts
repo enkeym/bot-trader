@@ -106,6 +106,14 @@ export const botState = pgTable('BotState', {
    * минимального удержания перед мягкой ротацией (P2-4). null — позиции нет.
    */
   positionOpenedAt: timestamp('positionOpenedAt', { precision: 3 }),
+  /**
+   * P1 (SELL_FIX_PLAN §3.1): AI-гейт time_stop уже продлил дедлайн один раз для
+   * ТЕКУЩЕЙ позиции — «максимум одно продление». Сбрасывается в false при
+   * открытии новой позиции и при полном закрытии.
+   */
+  spotTimeStopExtensionUsed: boolean('spotTimeStopExtensionUsed')
+    .notNull()
+    .default(false),
   lossStreakAckFingerprint: text('lossStreakAckFingerprint'),
   lossStreakPauseUntilAt: timestamp('lossStreakPauseUntilAt', { precision: 3 }),
   /** Символ активной/выбранной позиции (мультивалютная ротация). */
