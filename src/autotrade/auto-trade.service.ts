@@ -23,6 +23,7 @@ import {
   fmtStatsNumber,
   fmtStatsQtyBase,
 } from '../order/telegram-trading-report.format';
+import { RedisService } from '../redis/redis.service';
 import { RiskService } from '../risk/risk.service';
 import { mainKeyboardLayout } from '../telegram/telegram-buttons.const';
 
@@ -89,6 +90,12 @@ export class AutoTradeService implements OnModuleInit, OnModuleDestroy {
   private lastStatusNotifyKey = '';
   /** Алерт по подряд идущим отказам DeepSeek уже отправлен для текущей серии. */
   private aiFailureAlertSent = false;
+  /** K1 watchdog: момент завершения последнего тика (in-memory heartbeat). */
+  private lastTickCompletedAt = Date.now();
+  /** K1 watchdog: отдельный интервал-сторож живости тик-цикла. */
+  private watchdogRef: ReturnType<typeof setInterval> | null = null;
+  /** Алерт «позиция без контроля» по текущему эпизоду залипания уже отправлен. */
+  private watchdogAlertSent = false;
 
   constructor(
     private readonly config: ConfigService,
@@ -97,6 +104,7 @@ export class AutoTradeService implements OnModuleInit, OnModuleDestroy {
     private readonly audit: AuditService,
     private readonly risk: RiskService,
     private readonly ai: DeepSeekService,
+    private readonly redis: RedisService,
   ) {}
 
   async onModuleInit() {
@@ -110,12 +118,23 @@ export class AutoTradeService implements OnModuleInit, OnModuleDestroy {
     this.logger.log(
       `Auto-trade tick каждые ${ms} ms · ${this.config.get<string>('mexc.spotBaseUrl') ?? 'https://api.mexc.com'}`,
     );
+    // K1 watchdog: отдельный интервал (чаще тика) детектит залипший тик-цикл
+    // независимо от него — даже если сам tick() завис в await.
+    if (this.config.get<boolean>('autoTrade.watchdogEnabled') ?? true) {
+      const watchdogMs = Math.min(60_000, ms);
+      this.watchdogRef = setInterval(() => void this.runWatchdog(), watchdogMs);
+      this.logger.log(`Auto-trade watchdog каждые ${watchdogMs} ms`);
+    }
   }
 
   onModuleDestroy() {
     if (this.intervalRef) {
       clearInterval(this.intervalRef);
       this.intervalRef = null;
+    }
+    if (this.watchdogRef) {
+      clearInterval(this.watchdogRef);
+      this.watchdogRef = null;
     }
   }
 
@@ -310,6 +329,75 @@ export class AutoTradeService implements OnModuleInit, OnModuleDestroy {
       await this.runTick();
     } finally {
       this.inFlight = false;
+      // K1 heartbeat: тик завершился (даже ранним return) → цикл жив.
+      this.lastTickCompletedAt = Date.now();
+      void this.persistHeartbeat();
+    }
+  }
+
+  /**
+   * K1: heartbeat в Redis (если доступен) — для внешней наблюдаемости и переживания
+   * рестарта. In-process watchdog опирается на in-memory lastTickCompletedAt, так что
+   * отсутствие Redis его не ломает.
+   */
+  private async persistHeartbeat(): Promise<void> {
+    try {
+      const intervalMs = this.config.get<number>('autoTrade.intervalMs') ?? 180_000;
+      await this.redis.setJson(
+        'autotrade:heartbeat',
+        { at: this.lastTickCompletedAt },
+        Math.max(60, Math.ceil((intervalMs * 3) / 1000)),
+      );
+    } catch {
+      // Redis опционален/недоступен — heartbeat в памяти достаточно для watchdog.
+    }
+  }
+
+  /**
+   * K1 watchdog: тик-цикл не завершался дольше N интервалов при ОТКРЫТОЙ позиции →
+   * Telegram-алерт «позиция без контроля» (SL/TP/трейлинг не обновляются). Один
+   * алерт на эпизод; сбрасывается, когда цикл снова живой. Никогда не бросает.
+   */
+  private async runWatchdog(): Promise<void> {
+    try {
+      const intervalMs = this.config.get<number>('autoTrade.intervalMs') ?? 180_000;
+      const staleIntervals =
+        this.config.get<number>('autoTrade.watchdogStaleIntervals') ?? 2;
+      const staleMs = intervalMs * Math.max(1, staleIntervals);
+      const sinceTick = Date.now() - this.lastTickCompletedAt;
+      if (sinceTick <= staleMs) {
+        // Цикл жив — снимаем флаг, чтобы следующий эпизод снова смог алертить.
+        this.watchdogAlertSent = false;
+        return;
+      }
+      // Тик залип. Алертим только при открытой позиции (деньги под риском).
+      let hasPosition = false;
+      try {
+        const st = await this.getState();
+        hasPosition = Number(st.spotTrackedBtc ?? 0) > 0;
+      } catch {
+        // Не удалось прочитать состояние — без подтверждённой позиции не спамим.
+        return;
+      }
+      if (!hasPosition || this.watchdogAlertSent) return;
+      this.watchdogAlertSent = true;
+      const mins = Math.round(sinceTick / 60_000);
+      await this.audit.log('warn', 'autotrade_watchdog_stalled', {
+        sinceTickMs: sinceTick,
+        staleMs,
+      });
+      const chatId = await this.resolveNotifyChatId();
+      if (chatId) {
+        await this.sendTelegram(
+          chatId,
+          `🚨 Watchdog: тик автоторговли не завершался ~${mins} мин при ОТКРЫТОЙ ` +
+            'позиции — SL/TP/трейлинг НЕ обновляются. Проверьте процесс и логи бота.',
+        );
+      }
+    } catch (e) {
+      this.logger.warn(
+        `watchdog: ${e instanceof Error ? e.message : String(e)}`,
+      );
     }
   }
 
