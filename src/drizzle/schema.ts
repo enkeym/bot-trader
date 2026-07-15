@@ -86,6 +86,11 @@ export const botState = pgTable('BotState', {
   spotRoundtripLastSellAt: timestamp('spotRoundtripLastSellAt', {
     precision: 3,
   }),
+  /**
+   * Момент открытия текущей позиции (UTC). Нужен для time-stop (§6.2) и
+   * минимального удержания перед мягкой ротацией (P2-4). null — позиции нет.
+   */
+  positionOpenedAt: timestamp('positionOpenedAt', { precision: 3 }),
   lossStreakAckFingerprint: text('lossStreakAckFingerprint'),
   lossStreakPauseUntilAt: timestamp('lossStreakPauseUntilAt', { precision: 3 }),
   /** Символ активной/выбранной позиции (мультивалютная ротация). */

@@ -1,7 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { createHash, randomUUID } from 'crypto';
-import { and, asc, desc, eq, lt } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, lt } from 'drizzle-orm';
 import { AuditService } from '../audit/audit.service';
 import {
   MexcSpotService,
@@ -16,6 +16,8 @@ import {
   computeSellQuantityRespectingMinNotional,
   effectiveTakeProfitPercent,
   floorToDecimals,
+  floorToLotSize,
+  isDustPosition,
   priceHitsEmergencyDrawdown,
   priceHitsStopLoss,
   priceHitsTakeProfit,
@@ -26,7 +28,7 @@ import { RegimeService } from '../strategy/regime.service';
 import { SymbolScannerService } from '../strategy/symbol-scanner.service';
 import { computeSymbolCooldownUntil } from '../strategy/symbol-cooldown.util';
 import { RiskService } from '../risk/risk.service';
-import { nextRiskPercent } from '../risk/risk-sizing.util';
+import { clampAiExitParams, nextRiskPercent } from '../risk/risk-sizing.util';
 import { AiDecisionService } from '../ai/ai-decision.service';
 import { DeepSeekService } from '../ai/deepseek.service';
 import { CapitalService } from '../capital/capital.service';
@@ -46,6 +48,8 @@ export type SpotExitKind =
   | 'stop_loss'
   | 'emergency_drawdown'
   | 'trailing_stop'
+  | 'time_stop'
+  | 'rotation'
   | 'slippage_exit';
 
 /**
@@ -301,6 +305,31 @@ export class SimulationService {
     }
 
     const tracked = Number(st?.spotTrackedBtc ?? 0);
+
+    // P0-1 reconcile: залипшая пыль (< minQty / < minNotional) не может быть
+    // продана и не должна занимать слот — закрываем её до сопровождения,
+    // не доходя до manageOpenPosition (страховка + автолечение текущего залипания).
+    if (
+      isDustPosition({
+        trackedBase: tracked,
+        markPriceQuote: meta.markPrice,
+        lot: meta.lot,
+        minNotionalQuote: meta.minNotionalQuote,
+      })
+    ) {
+      return this.closeDustPosition({
+        symbol,
+        spotBaseUrl: base.spotBaseUrl,
+        baseAsset: meta.baseAsset,
+        quoteAsset: meta.quoteAsset,
+        dustQty: tracked,
+        markPrice: meta.markPrice,
+        realizedPnl: 0,
+        isTestnet: base.isTestnet,
+        executionMode: base.executionMode,
+      });
+    }
+
     const peakMark = computePeakMarkPrice({
       trackedBtc: tracked,
       prevPeakMarkUsdt: Number(st?.spotRoundtripPeakMarkUsdt ?? 0),
@@ -326,6 +355,7 @@ export class SimulationService {
       quoteAsset: meta.quoteAsset,
       lot: meta.lot,
       minNotionalQuote: meta.minNotionalQuote,
+      positionOpenedAt: st?.positionOpenedAt ?? null,
     });
   }
 
@@ -484,6 +514,12 @@ export class SimulationService {
    */
   private positionWatchdogFailStreak = 0;
 
+  /**
+   * P2-4: троттлинг скан-прохода ротации (in-memory epoch ms). Не чаще
+   * rotationScanMinIntervalMs дёргаем сканер из hold-пути; рестарт обнуляет.
+   */
+  private lastRotationScanAt = 0;
+
   private async trackPositionWatchdog(
     failed: boolean,
     symbol: string,
@@ -563,6 +599,8 @@ export class SimulationService {
         activeSymbol: null,
         symbolCooldowns: cooldowns,
         currentRiskPercent: riskPercent.toFixed(3),
+        // Позиция закрыта — сбрасываем отметку открытия (time-stop/ротация).
+        positionOpenedAt: null,
         updatedAt: new Date(),
       })
       .where(eq(botState.id, BOT_STATE_ID));
@@ -574,6 +612,194 @@ export class SimulationService {
       min: ladder.min,
       max: ladder.max,
     });
+  }
+
+  /**
+   * Закрыть позицию, остаток которой — непродаваемая пыль (< minQty или
+   * < minNotional). Единый путь для трёх точек (P0-1): пред-SELL пыль,
+   * остаток после SELL и reconcile на старте тика. Обнуляет состояние,
+   * снимает activeSymbol/пересчитывает риск (onPositionClosed), ставит
+   * sell-кулдаун и уведомляет владельца — монеты остаются на балансе MEXC.
+   */
+  /**
+   * Механические выходы «по времени» (§6.2) и «мягкая ротация» (P2-4) — оценка в
+   * hold-пути, когда приоритетные выходы (SL/TP/трейлинг) не сработали. Возвращает
+   * exitKind ('time_stop' | 'rotation') или null. SL неприкосновенен: это
+   * отдельный, более слабый триггер, а не сдвиг стопа.
+   */
+  private async evaluateTimeAndRotationExit(p: {
+    symbol: string;
+    markPrice: number;
+    avgEntry: number;
+    initialStopDist: number;
+    tp1Done: boolean;
+    trailStop: number;
+    positionOpenedAt: Date | null;
+  }): Promise<SpotExitKind | null> {
+    // Оба триггера — только на «неактивированной» позиции: TP1 не был и трейлинг
+    // не включён (позиция ещё не в управляемой прибыли).
+    if (p.tp1Done || p.trailStop > 0) return null;
+    const openedAtMs = p.positionOpenedAt ? p.positionOpenedAt.getTime() : 0;
+    if (!(openedAtMs > 0)) return null; // legacy-позиция без отметки — не трогаем
+    const ageMs = Date.now() - openedAtMs;
+
+    // 1) Time-stop: держим дольше N часов без прогресса → выходим по рынку.
+    const timeStopHours =
+      this.config.get<number>('strategy.timeStopHours') ?? 0;
+    if (timeStopHours > 0 && ageMs >= timeStopHours * 3_600_000) {
+      await this.audit.log('info', 'time_stop_triggered', {
+        symbol: p.symbol,
+        ageHours: ageMs / 3_600_000,
+        timeStopHours,
+      });
+      return 'time_stop';
+    }
+
+    // 2) Мягкая ротация (по умолчанию выкл). Все условия — И, не ИЛИ.
+    const rotationEnabled =
+      this.config.get<boolean>('strategy.rotationEnabled') ?? false;
+    if (!rotationEnabled) return null;
+    const minHoldMs =
+      this.config.get<number>('strategy.rotationMinHoldMs') ?? 14_400_000;
+    if (ageMs < minHoldMs) return null;
+    // Нулевая зона PnL: |mark − avg| ≤ neutralR × initialStopDist.
+    const neutralR =
+      this.config.get<number>('strategy.rotationNeutralZoneR') ?? 0.3;
+    if (!(p.initialStopDist > 0) || !(p.avgEntry > 0)) return null;
+    if (Math.abs(p.markPrice - p.avgEntry) > neutralR * p.initialStopDist) {
+      return null;
+    }
+    // Лимит ротаций за UTC-сутки (анти-зацикливание).
+    const maxPerDay =
+      this.config.get<number>('strategy.rotationMaxPerDay') ?? 2;
+    if (maxPerDay <= 0) return null;
+    const usedToday = await this.countRotationsToday();
+    if (usedToday >= maxPerDay) return null;
+    // Троттлинг скан-прохода: не чаще раза в час дёргаем сканер.
+    const scanInterval =
+      this.config.get<number>('strategy.rotationScanMinIntervalMs') ??
+      3_600_000;
+    const now = Date.now();
+    if (now - this.lastRotationScanAt < scanInterval) return null;
+    this.lastRotationScanAt = now;
+    // Лёгкий проход сканера: исключаем текущий символ и забаненные.
+    const rotSt = await this.drizzle.db
+      .select()
+      .from(botState)
+      .where(eq(botState.id, BOT_STATE_ID))
+      .limit(1)
+      .then((r) => r[0] ?? null);
+    const cooldowns = this.readSymbolCooldowns(rotSt);
+    const banned = new Set<string>([p.symbol]);
+    for (const [sym, until] of Object.entries(cooldowns)) {
+      if (until > now) banned.add(sym);
+    }
+    const candidates = await this.scanner.rankCandidates(banned);
+    const best = candidates[0];
+    const minScore =
+      this.config.get<number>('strategy.rotationMinCandidateScore') ?? 70;
+    if (!best || best.score < minScore) return null;
+    await this.audit.log('info', 'rotation_triggered', {
+      symbol: p.symbol,
+      ageHours: ageMs / 3_600_000,
+      candidate: best.symbol,
+      candidateScore: best.score,
+      usedToday,
+      maxPerDay,
+    });
+    return 'rotation';
+  }
+
+  /** Число ротаций (exitKind rotation) за текущие UTC-сутки — лимит анти-зацикливания. */
+  private async countRotationsToday(): Promise<number> {
+    const now = new Date();
+    const utcMidnight = new Date(
+      Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()),
+    );
+    const rows = await this.drizzle.db
+      .select({ payload: orderIntent.payload })
+      .from(orderIntent)
+      .where(
+        and(
+          eq(orderIntent.provider, 'binance_spot'),
+          eq(orderIntent.status, 'EXECUTED'),
+          gte(orderIntent.createdAt, utcMidnight),
+        ),
+      );
+    let count = 0;
+    for (const r of rows) {
+      const pl = r.payload as SpotLivePayload | null;
+      if (pl?.spot?.side === 'SELL' && pl.roundtrip?.exitKind === 'rotation') {
+        count++;
+      }
+    }
+    return count;
+  }
+
+  private async closeDustPosition(args: {
+    symbol: string;
+    spotBaseUrl: string;
+    baseAsset: string;
+    quoteAsset: string;
+    dustQty: number;
+    markPrice: number;
+    realizedPnl: number;
+    isTestnet: boolean;
+    executionMode: string | undefined;
+  }): Promise<SimulationTickResult> {
+    const {
+      symbol,
+      spotBaseUrl,
+      baseAsset,
+      quoteAsset,
+      dustQty,
+      markPrice,
+      realizedPnl,
+      isTestnet,
+      executionMode,
+    } = args;
+    await this.persistState({
+      tracked: 0,
+      avgEntry: 0,
+      peakMark: 0,
+      trailStop: 0,
+      tpPrice: 0,
+      slPrice: 0,
+      tp1Price: 0,
+      tp2Price: 0,
+      tp1Done: false,
+      initialStopDist: 0,
+      recordSellCooldown: true,
+      positionOpenedAt: null,
+    });
+    await this.onPositionClosed(symbol, realizedPnl);
+    const dustValueUsdt = dustQty * markPrice;
+    await this.audit.log('warn', 'roundtrip_dust_written_off', {
+      symbol,
+      dustQty,
+      dustValueUsdt,
+      realizedPnl,
+    });
+    const { record, created } = await this.orders.createIdempotent({
+      idempotencyKey: `spot-dust-${symbol}-${Date.now()}`,
+      provider: 'binance_spot',
+      side: 'SPOT_SELL_MARKET',
+      status: 'FAILED',
+      payload: {
+        spot: { baseUrl: spotBaseUrl, symbol, side: 'SELL', baseAsset },
+        error:
+          `Позиция закрыта, остаток ${dustQty} ${baseAsset} ≈ ` +
+          `${dustValueUsdt.toFixed(2)} ${quoteAsset} ниже минимального ордера ` +
+          'биржи и списан в пыль. Монеты остаются на балансе MEXC.',
+      } as Record<string, unknown>,
+    });
+    return {
+      ok: true,
+      executionMode,
+      orderCreated: created,
+      order: created ? record : null,
+      isTestnet,
+    };
   }
 
   private async manageOpenPosition(p: {
@@ -596,6 +822,7 @@ export class SimulationService {
     quoteAsset: string;
     lot: { minQty: number; stepSize: number };
     minNotionalQuote: number;
+    positionOpenedAt: Date | null;
   }): Promise<SimulationTickResult> {
     const {
       symbol,
@@ -617,6 +844,7 @@ export class SimulationService {
       quoteAsset,
       lot,
       minNotionalQuote,
+      positionOpenedAt,
     } = p;
 
     const emergencyPct =
@@ -703,6 +931,21 @@ export class SimulationService {
     else if (tp1Hit) {
       exitKind = 'take_profit_partial';
       isPartial = true;
+    }
+
+    // Механические выходы по времени/ротации — только если приоритетные
+    // (SL/emergency/трейлинг/TP) не сработали. Они слабее и НЕ двигают SL.
+    if (exitKind == null) {
+      exitKind =
+        (await this.evaluateTimeAndRotationExit({
+          symbol,
+          markPrice,
+          avgEntry,
+          initialStopDist,
+          tp1Done,
+          trailStop,
+          positionOpenedAt,
+        })) ?? null;
     }
 
     if (exitKind == null) {
@@ -837,12 +1080,9 @@ export class SimulationService {
       minNotionalQuote,
     });
 
-    // Половина < minNotional → закрываем позицию целиком как обычный TP.
-    if (
-      isPartial &&
-      sellCheck.quantity <= 0 &&
-      sellCheck.belowMinNotional === true
-    ) {
+    // Доля TP1 непродаваема (< minQty или < minNotional) → закрываем позицию
+    // целиком как обычный TP, а не залипаем в skip.
+    if (isPartial && sellCheck.quantity <= 0 && sellCheck.dust === true) {
       isPartial = false;
       exitKind = 'take_profit';
       desiredTracked = tracked;
@@ -855,10 +1095,13 @@ export class SimulationService {
       });
     }
 
-    const { quantity, skipReason, belowMinNotional } = sellCheck;
+    const { quantity, skipReason, dust } = sellCheck;
     if (quantity <= 0) {
-      if (belowMinNotional && !isPartial) {
-        await this.audit.log('warn', 'roundtrip_dust_below_min_notional', {
+      // P0-1: вся позиция непродаваема (< minQty / < stepSize / < minNotional) —
+      // закрываем как пыль вместо вечного tick_skip (дедлок). isPartial здесь
+      // всегда false: доля-пыль выше уже переключилась на продажу целиком.
+      if (dust && !isPartial) {
+        await this.audit.log('warn', 'roundtrip_dust_below_min', {
           reason: 'dust',
           skipReason,
           tracked,
@@ -867,58 +1110,33 @@ export class SimulationService {
           quoteAsset,
           symbol,
         });
-        await this.persistState({
-          tracked: 0,
-          avgEntry: 0,
-          peakMark: 0,
-          trailStop: 0,
-          tpPrice: 0,
-          slPrice: 0,
-          tp1Price: 0,
-          tp2Price: 0,
-          tp1Done: false,
-          initialStopDist: 0,
-          recordSellCooldown: false,
-        });
-        // Пыль ниже minNotional — позиция брошена: снять активный символ.
-        await this.onPositionClosed(symbol, 0);
-        // Уведомить владельца: монеты остаются на балансе, но бот их больше не ведёт.
-        const dustValueUsdt = tracked * markPrice;
-        const { record: dustRecord, created: dustCreated } =
-          await this.orders.createIdempotent({
-            idempotencyKey: `spot-dust-${symbol}-${Date.now()}`,
-            provider: 'binance_spot',
-            side: 'SPOT_SELL_MARKET',
-            status: 'FAILED',
-            payload: {
-              spot: { baseUrl: spotBaseUrl, symbol, side: 'SELL', baseAsset },
-              error:
-                `Позиция брошена как пыль: ${tracked} ${baseAsset} ≈ ` +
-                `${dustValueUsdt.toFixed(2)} ${quoteAsset} ниже минимального ордера биржи. ` +
-                'Монеты остаются на балансе MEXC.',
-            } as Record<string, unknown>,
-          });
-        return {
-          ok: true,
-          executionMode,
-          orderCreated: dustCreated,
-          order: dustCreated ? dustRecord : null,
-          isTestnet,
-        };
-      } else {
-        await this.audit.log('info', 'tick_skip', {
-          reason: 'sell_qty_unavailable',
-          skipReason,
-          isPartial: isPartial ? 1 : 0,
+        return this.closeDustPosition({
           symbol,
+          spotBaseUrl,
+          baseAsset,
+          quoteAsset,
+          dustQty: tracked,
+          markPrice,
+          realizedPnl: 0,
+          isTestnet,
+          executionMode,
         });
       }
+      // Не-пыль (напр. доля TP1 недоступна временно) — управляемый сбой
+      // сопровождения, watchdog должен это увидеть (P3-1).
+      await this.audit.log('warn', 'tick_skip', {
+        reason: 'sell_qty_unavailable',
+        skipReason,
+        isPartial: isPartial ? 1 : 0,
+        symbol,
+      });
       return {
         ok: true,
         executionMode,
         orderCreated: false,
         order: null,
         isTestnet,
+        managementFailed: true,
       };
     }
 
@@ -1055,32 +1273,43 @@ export class SimulationService {
       soldBtc: executedQty,
     });
 
-    const partialKept = isPartial && after.trackedBtc > 0;
+    // §5.1 п.1-2: если после продажи остаток непродаваем (< minQty / < minNotional),
+    // это НЕ открытая позиция — закрываем целиком, иначе бот залипнет на пыли.
+    const remainderIsDust = isDustPosition({
+      trackedBase: after.trackedBtc,
+      markPriceQuote: markPrice,
+      lot,
+      minNotionalQuote,
+    });
+    const positionClosed = after.trackedBtc <= 1e-12 || remainderIsDust;
+    const keepOpen = !positionClosed;
+    // Ротация/time-stop освобождают слот ради нового входа — длинный buy-кулдаун
+    // после продажи для них не нужен (реэнтри самого символа всё равно закрыт
+    // symbolCooldowns в onPositionClosed на 15 мин).
+    const skipBuyCooldown = exitKind === 'rotation' || exitKind === 'time_stop';
+
+    const partialKept = isPartial && keepOpen;
     // После TP1: SL переезжает в безубыток + покрытие комиссий круга.
     const newSlPrice = partialKept
       ? avgEntry * (1 + (2 * feePct) / 100)
-      : after.trackedBtc > 0
+      : keepOpen
         ? slPrice
         : 0;
     const newPeak = partialKept
       ? Math.max(peakMark, markPrice)
-      : after.trackedBtc > 0
+      : keepOpen
         ? peakMark
         : 0;
-    const newTp1Price = after.trackedBtc > 0 ? tp1Price : 0;
-    const newTp2Price = after.trackedBtc > 0 ? tp2Price : 0;
-    const newTpPrice = after.trackedBtc > 0 ? tpPrice : 0;
-    const newTp1Done = partialKept
-      ? true
-      : after.trackedBtc > 0
-        ? tp1Done
-        : false;
-    const newInitialStopDist = after.trackedBtc > 0 ? initialStopDist : 0;
-    const newTrail = after.trackedBtc > 0 ? trailStop : 0;
+    const newTp1Price = keepOpen ? tp1Price : 0;
+    const newTp2Price = keepOpen ? tp2Price : 0;
+    const newTpPrice = keepOpen ? tpPrice : 0;
+    const newTp1Done = partialKept ? true : keepOpen ? tp1Done : false;
+    const newInitialStopDist = keepOpen ? initialStopDist : 0;
+    const newTrail = keepOpen ? trailStop : 0;
 
     await this.persistState({
-      tracked: after.trackedBtc,
-      avgEntry: after.avgEntryUsdt,
+      tracked: positionClosed ? 0 : after.trackedBtc,
+      avgEntry: positionClosed ? 0 : after.avgEntryUsdt,
       peakMark: newPeak,
       trailStop: newTrail,
       tpPrice: newTpPrice,
@@ -1089,12 +1318,36 @@ export class SimulationService {
       tp2Price: newTp2Price,
       tp1Done: newTp1Done,
       initialStopDist: newInitialStopDist,
-      recordSellCooldown: after.trackedBtc <= 1e-12,
+      recordSellCooldown: positionClosed && !skipBuyCooldown,
+      positionOpenedAt: positionClosed ? null : undefined,
     });
 
     // Позиция полностью закрыта — снять активный символ (и забанить при убытке, если включён сканер).
-    if (after.trackedBtc <= 1e-12) {
+    if (positionClosed) {
       await this.onPositionClosed(symbol, realizedEst);
+      // Остаток-пыль после исполнения: уведомить владельца — монеты на балансе.
+      if (remainderIsDust) {
+        const dustValueUsdt = after.trackedBtc * markPrice;
+        await this.audit.log('warn', 'roundtrip_dust_written_off', {
+          symbol,
+          dustQty: after.trackedBtc,
+          dustValueUsdt,
+          realizedPnl: realizedEst,
+        });
+        await this.orders.createIdempotent({
+          idempotencyKey: `spot-dust-${symbol}-${Date.now()}`,
+          provider: 'binance_spot',
+          side: 'SPOT_SELL_MARKET',
+          status: 'FAILED',
+          payload: {
+            spot: { baseUrl: spotBaseUrl, symbol, side: 'SELL', baseAsset },
+            error:
+              `Остаток ${after.trackedBtc} ${baseAsset} ≈ ` +
+              `${dustValueUsdt.toFixed(2)} ${quoteAsset} ниже минимального ` +
+              'ордера биржи и списан в пыль. Монеты остаются на балансе MEXC.',
+          } as Record<string, unknown>,
+        });
+      }
     }
 
     const payload: SpotLivePayload = {
@@ -1108,8 +1361,10 @@ export class SimulationService {
       },
       exchangeResponse: placed.data,
       roundtrip: {
-        trackedBtcAfter: after.trackedBtc,
-        avgEntryUsdtAfter: after.avgEntryUsdt,
+        // При закрытии (в т.ч. остаток-пыль) фиксируем 0 — иначе loss-streak (P3-2)
+        // не распознает полное закрытие по trackedBtcAfter.
+        trackedBtcAfter: positionClosed ? 0 : after.trackedBtc,
+        avgEntryUsdtAfter: positionClosed ? 0 : after.avgEntryUsdt,
         takeProfitPercent: isPartial ? effectiveTp1Pct : effectiveTp2Pct,
         markPrice,
         tpPriceUsdt: tp2Price > 0 ? tp2Price : tpPrice,
@@ -1251,10 +1506,16 @@ export class SimulationService {
       .then((r) => r[0] ?? null);
     const riskPercent = this.risk.getCurrentRiskPercent(st);
 
+    const sizingFeePct =
+      this.config.get<number>('strategy.spotTakerFeePercent') ?? 0;
+    const sizingSlippagePct =
+      this.config.get<number>('strategy.slippageBufferPercent') ?? 0;
     const riskNotional = this.risk.riskBasedNotional({
       equityUsdt: equity,
       slPercent: regime.slPercent,
       riskPercent,
+      roundtripFeePercent: 2 * sizingFeePct,
+      slippageBufferPercent: sizingSlippagePct,
     });
     // Потолок в долях эквити — растёт вместе с банком. Абсолютные лимиты
     // (MEXC_SPOT_MAX_QUOTE_USDT, MAX_NOTIONAL_USDT) применяются, только если заданы.
@@ -1356,10 +1617,16 @@ export class SimulationService {
         : await this.binanceSpot.getTicker24hr('BTCUSDT');
     const btcChange24hPct = btcTick.ok ? btcTick.priceChangePercent : undefined;
 
+    // P2-1: история сделок как контекст осторожности для ИИ (НЕ входит в ключ кэша).
+    const aiHistory = await this.getRecentClosedTradesForAi(5);
+
     const aiDecision = await this.ai.confirmEntry({
       symbol,
       baseAsset,
       markPrice: regime.markPrice,
+      recentTrades: aiHistory.trades,
+      lossStreak: aiHistory.lossStreak,
+      currentRiskPercent: riskPercent,
       ema20: regime.ema20,
       ema50: regime.ema50,
       ema200: regime.ema200,
@@ -1612,10 +1879,25 @@ export class SimulationService {
       Number.isFinite(buyFeeRaw) && buyFeeRaw > 0
         ? buyFeeRaw
         : (executedQty * buyFeePct) / 100;
+    const netBase = Math.max(0, executedQty - buyFeeBase);
+    // P1-4/§5.1 п.3: как позицию учитываем только floor к stepSize. Остаток
+    // (netBase − floored) непродаваем и сразу списывается в пыль — его стоимость
+    // уже в costBasis (cumQuote), поэтому PnL честный, а полный SELL всегда
+    // кратен шагу и не оставляет залипающего хвоста. Fallback на netBase, если
+    // объём меньше одного шага (не должно происходить при min notional).
+    const trackedBase = floorToLotSize(netBase, lot.stepSize);
+    const buyDustBase = trackedBase > 0 ? netBase - trackedBase : 0;
+    if (buyDustBase > 0) {
+      await this.audit.log('info', 'buy_dust_written_off', {
+        symbol,
+        buyDustBase,
+        stepSize: lot.stepSize,
+      });
+    }
     const fill = applyBuyFill({
       trackedBtc: 0,
       avgEntryUsdt: 0,
-      executedBtc: Math.max(0, executedQty - buyFeeBase),
+      executedBtc: trackedBase > 0 ? trackedBase : netBase,
       quoteUsdtSpent: cumQuote,
     });
 
@@ -1657,9 +1939,61 @@ export class SimulationService {
         maxSlippagePct,
       });
     }
-    const slPrice = entry * (1 - regime.slPercent / 100);
-    const tp1Price = entry * (1 + regime.tp1Percent / 100);
-    const tp2Price = entry * (1 + regime.tp2Percent / 100);
+    // P2-3: ИИ мог предложить поправку геометрии выхода (множители ATR). ИИ
+    // только предлагает — clampAiExitParams зажимает в безопасные рамки и
+    // проверяет инварианты R:R; при нарушении откат к дефолтам конфига.
+    let slPercent = regime.slPercent;
+    let tp1Percent = regime.tp1Percent;
+    let tp2Percent = regime.tp2Percent;
+    const clampedMults = clampAiExitParams({
+      proposed: {
+        slAtrMult: aiDecision.slAtrMult ?? null,
+        tp1AtrMult: aiDecision.tp1AtrMult ?? null,
+        tp2AtrMult: aiDecision.tp2AtrMult ?? null,
+      },
+      defaults: {
+        slAtrMult: this.config.get<number>('strategy.atrSlMult') ?? 1.0,
+        tp1AtrMult: this.config.get<number>('strategy.atrTp1Mult') ?? 1.5,
+        tp2AtrMult: this.config.get<number>('strategy.atrTp2Mult') ?? 3.5,
+      },
+    });
+    if (clampedMults.applied && regime.atr > 0 && regime.markPrice > 0) {
+      const atrPctOfMark = (regime.atr / regime.markPrice) * 100;
+      const proposedSlPct = clampedMults.slAtrMult * atrPctOfMark;
+      const maxSlPct = this.config.get<number>('strategy.maxSlPercent') ?? 0;
+      if (maxSlPct > 0 && proposedSlPct > maxSlPct) {
+        // Итоговый SL шире потолка — не двигаем геометрию, оставляем дефолт стратегии.
+        await this.audit.log('warn', 'ai_exit_params_rejected', {
+          symbol,
+          reason: 'sl_over_max',
+          proposedSlPercent: proposedSlPct,
+          maxSlPct,
+        });
+      } else {
+        slPercent = proposedSlPct;
+        tp1Percent = clampedMults.tp1AtrMult * atrPctOfMark;
+        tp2Percent = clampedMults.tp2AtrMult * atrPctOfMark;
+        await this.audit.log('info', 'ai_exit_params', {
+          symbol,
+          proposed: {
+            sl: aiDecision.slAtrMult,
+            tp1: aiDecision.tp1AtrMult,
+            tp2: aiDecision.tp2AtrMult,
+          },
+          applied: {
+            sl: clampedMults.slAtrMult,
+            tp1: clampedMults.tp1AtrMult,
+            tp2: clampedMults.tp2AtrMult,
+          },
+          slPercent,
+          tp1Percent,
+          tp2Percent,
+        });
+      }
+    }
+    const slPrice = entry * (1 - slPercent / 100);
+    const tp1Price = entry * (1 + tp1Percent / 100);
+    const tp2Price = entry * (1 + tp2Percent / 100);
     const initialStopDist = Math.max(0, entry - slPrice);
 
     await this.persistState({
@@ -1675,6 +2009,8 @@ export class SimulationService {
       tp1Done: false,
       initialStopDist,
       recordSellCooldown: false,
+      // Отметка открытия позиции — для time-stop (§6.2) и ротации (P2-4).
+      positionOpenedAt: new Date(),
     });
     // Символ управляемой позиции всегда фиксируется здесь — вне зависимости
     // от SCANNER_ENABLED, чтобы смена конфигурации не подменила монету (§2.1).
@@ -1693,7 +2029,7 @@ export class SimulationService {
       roundtrip: {
         trackedBtcAfter: fill.trackedBtc,
         avgEntryUsdtAfter: entry,
-        takeProfitPercent: regime.tp2Percent,
+        takeProfitPercent: tp2Percent,
         markPrice: regime.markPrice,
         tpPriceUsdt: tp2Price,
         tp1PriceUsdt: tp1Price,
@@ -2293,6 +2629,8 @@ export class SimulationService {
     tp1Done: boolean;
     initialStopDist: number;
     recordSellCooldown: boolean;
+    /** undefined — не трогаем поле; Date/null — выставляем (открытие/закрытие позиции). */
+    positionOpenedAt?: Date | null;
   }) {
     const now = new Date();
     const sellAt = s.recordSellCooldown ? now : null;
@@ -2309,6 +2647,9 @@ export class SimulationService {
       spotInitialStopDistUsdt: s.initialStopDist.toFixed(8),
       updatedAt: now,
       ...(s.recordSellCooldown ? { spotRoundtripLastSellAt: sellAt } : {}),
+      ...(s.positionOpenedAt !== undefined
+        ? { positionOpenedAt: s.positionOpenedAt }
+        : {}),
     };
     await this.drizzle.db
       .insert(botState)
@@ -2562,10 +2903,38 @@ export class SimulationService {
         ? ` · ${status.tokensUsedSinceStart.toLocaleString('en-US')} токенов с запуска`
         : '';
 
-    return [
+    const lines = [
       `🤖 ИИ: ${head} · ${status.model} (${search})${ping}`,
       `   Режим: ${guard}${tokens}`,
     ];
+
+    // P2-2: сводка по журналу решений за 30 дней — потребитель таблицы AiDecision.
+    try {
+      const monthAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+      const stats = await this.aiDecisions.statsSince(monthAgo);
+      if (stats.total > 0) {
+        const avg =
+          stats.avgConfidence != null
+            ? `, ср. conf ${stats.avgConfidence.toFixed(0)}`
+            : '';
+        lines.push(
+          `   30д: ${stats.total} решений (BUY ${stats.buy}/SKIP ${stats.skip}, ` +
+            `отказов ${stats.failures})${avg}; до ордера дошло ${stats.buyWithOrder} BUY`,
+        );
+        const topFlag = Object.entries(stats.flagCounts).sort(
+          (a, b) => b[1] - a[1],
+        )[0];
+        if (topFlag) {
+          lines.push(
+            `   Чаще всего срабатывал риск-флаг №${topFlag[0]} (${topFlag[1]}×)`,
+          );
+        }
+      }
+    } catch {
+      // Отчёт по журналу — необязательная витрина: сбой БД не должен ронять /stats.
+    }
+
+    return lines;
   }
 
   async buildTelegramTradingHistoryReport(): Promise<string> {
@@ -2758,6 +3127,66 @@ export class SimulationService {
       });
     }
     return rows;
+  }
+
+  /**
+   * P2-1: последние ПОЛНОСТЬЮ закрытые сделки для контекста ИИ. pnlPct считается
+   * из realizedPnlUsdtEstimate и объёма, holdMinutes — по предшествующему BUY.
+   * lossStreak — ведущая серия убыточных закрытий (в окне limit). Данные уже в
+   * БД: один SELECT, история в ключ кэша решений НЕ входит.
+   */
+  private async getRecentClosedTradesForAi(limit: number): Promise<{
+    trades: Array<{
+      symbol: string;
+      exitKind: string;
+      pnlPct: number;
+      holdMinutes: number;
+    }>;
+    lossStreak: number;
+  }> {
+    const asc = await this.loadSpotExecutedAsc();
+    const closes: Array<{
+      symbol: string;
+      exitKind: string;
+      pnlPct: number;
+      holdMinutes: number;
+      realizedPnl: number;
+    }> = [];
+    for (let i = asc.length - 1; i >= 0 && closes.length < limit; i--) {
+      const p = asc[i].payload as SpotLivePayload | null;
+      if (p?.spot?.side !== 'SELL' || !p.exchangeResponse) continue;
+      const rt = p.roundtrip;
+      const after = rt?.trackedBtcAfter;
+      // Только полные закрытия (legacy без поля — считаем полным закрытием).
+      if (after != null && after > 1e-12) continue;
+      const realized = rt?.realizedPnlUsdtEstimate;
+      if (realized == null || !Number.isFinite(realized)) continue;
+      const { quoteQty } = parseSpotExchangeFill(p.exchangeResponse);
+      const costBasis = Number.isFinite(quoteQty) ? quoteQty - realized : 0;
+      const pnlPct = costBasis > 0 ? (realized / costBasis) * 100 : 0;
+      const holdMs = this.sellHoldMs(asc, i);
+      closes.push({
+        symbol: p.spot.symbol ?? '?',
+        exitKind: rt?.exitKind ?? 'unknown',
+        pnlPct,
+        holdMinutes: holdMs != null ? holdMs / 60_000 : 0,
+        realizedPnl: realized,
+      });
+    }
+    let lossStreak = 0;
+    for (const c of closes) {
+      if (c.realizedPnl < 0) lossStreak++;
+      else break;
+    }
+    return {
+      trades: closes.map((c) => ({
+        symbol: c.symbol,
+        exitKind: c.exitKind,
+        pnlPct: c.pnlPct,
+        holdMinutes: c.holdMinutes,
+      })),
+      lossStreak,
+    };
   }
 
   private sellHoldMs(

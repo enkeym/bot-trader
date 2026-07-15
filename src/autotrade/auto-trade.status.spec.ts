@@ -67,3 +67,53 @@ describe('mainKeyboardLayout — состояние BLOCKED', () => {
     expect(rows.flat()).toEqual(['📊 Статистика', '📜 История']);
   });
 });
+
+describe('mainKeyboardLayout — «Отмена ввода банка» только при диалоге', () => {
+  const CANCEL = '❌ Отмена ввода банка';
+
+  it('OFF без активного диалога — кнопки отмены нет', () => {
+    const rows = mainKeyboardLayout({
+      state: 'OFF',
+      resumable: false,
+      isAdmin: true,
+    });
+    expect(rows.flat()).not.toContain(CANCEL);
+    expect(rows.flat()).toContain('▶️ Включить автоторговлю');
+  });
+
+  it('OFF во время ввода банка — кнопка отмены появляется', () => {
+    const rows = mainKeyboardLayout({
+      state: 'OFF',
+      resumable: false,
+      isAdmin: true,
+      awaitingBankInput: true,
+    });
+    expect(rows.flat()).toContain(CANCEL);
+  });
+
+  it('BLOCKED без диалога — отмены нет; с диалогом — есть', () => {
+    const off = mainKeyboardLayout({
+      state: 'BLOCKED',
+      resumable: false,
+      isAdmin: true,
+    });
+    expect(off.flat()).not.toContain(CANCEL);
+    const on = mainKeyboardLayout({
+      state: 'BLOCKED',
+      resumable: false,
+      isAdmin: true,
+      awaitingBankInput: true,
+    });
+    expect(on.flat()).toContain(CANCEL);
+  });
+
+  it('ON: кнопки отмены нет даже при флаге (диалог банка невозможен)', () => {
+    const rows = mainKeyboardLayout({
+      state: 'ON',
+      resumable: false,
+      isAdmin: true,
+      awaitingBankInput: true,
+    });
+    expect(rows.flat()).not.toContain(CANCEL);
+  });
+});

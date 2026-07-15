@@ -340,10 +340,16 @@ export class TelegramService
     const status = isAdmin
       ? await this.autoTrade.getRuntimeStatus()
       : { state: 'OFF' as const, resumable: false };
+    // Кнопка «Отмена ввода банка» — только пока для админа висит pending-диалог
+    // банка (после «▶️» и до ввода суммы/отмены).
+    const uid = ctx.from?.id;
+    const awaitingBankInput =
+      isAdmin && uid != null ? (await this.readBankPrompt(uid)) != null : false;
     const layout = mainKeyboardLayout({
       state: status.state,
       resumable: status.resumable,
       isAdmin,
+      awaitingBankInput,
     });
 
     const kb = new Keyboard();
@@ -378,7 +384,11 @@ export class TelegramService
     }
     lines.push('', 'Пришлите число сообщением. Отмена — /cancel');
 
-    await ctx.reply(lines.join('\n'));
+    // Клавиатуру шлём после writeBankPrompt — тогда mainKeyboardForUser увидит
+    // pending-диалог и покажет «❌ Отмена ввода банка».
+    await ctx.reply(lines.join('\n'), {
+      reply_markup: await this.mainKeyboardForUser(ctx),
+    });
   }
 
   /** Сумма получена: сверяем с ожидаемой и решаем, деньги это или результат торговли. */

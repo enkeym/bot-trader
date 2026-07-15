@@ -84,6 +84,14 @@ export default () => ({
       process.env.SPOT_TAKER_FEE_PERCENT ?? '0.1',
     ),
     /**
+     * Буфер проскальзывания (%), добавляемый к знаменателю риск-сайзинга (P1-2):
+     * фактический убыток на стопе = slPercent + 2×комиссии + слиппедж, поэтому
+     * объём считаем от полного знаменателя, иначе риск на сделку занижен.
+     */
+    slippageBufferPercent: parseFloat(
+      process.env.RISK_SLIPPAGE_BUFFER_PCT ?? '0.1',
+    ),
+    /**
      * Anti-martingale: риск на сделку растёт после прибыли и откатывается после
      * убытка. Стартовое значение; при пустом RISK_BASE_PERCENT берём legacy
      * RISK_PER_TRADE_PERCENT, чтобы не ломать существующие .env.
@@ -204,6 +212,38 @@ export default () => ({
      */
     positionWatchdogMaxFailures: parseInt(
       process.env.POSITION_WATCHDOG_MAX_FAILURES ?? '3',
+      10,
+    ),
+    /**
+     * Time-stop (§6.2): позиция, не дошедшая ни до TP1, ни до трейлинга за N часов,
+     * закрывается по рынку (exitKind time_stop) — капитал не заперт в боковике.
+     * 0 = выкл.
+     */
+    timeStopHours: parseFloat(process.env.TIME_STOP_HOURS ?? '8'),
+    /**
+     * P2-4 «мягкая ротация»: зависшую в ±R позицию можно закрыть ради явно более
+     * сильного кандидата сканера. Рискованная механика — по умолчанию ВЫКЛ,
+     * включать после наблюдения за поведением бота.
+     */
+    rotationEnabled: (process.env.ROTATION_ENABLED ?? 'false') === 'true',
+    /** Мин. удержание позиции перед ротацией (мс). По умолчанию 4 ч. */
+    rotationMinHoldMs: parseInt(
+      process.env.ROTATION_MIN_HOLD_MS ?? '14400000',
+      10,
+    ),
+    /** Ротация только в «нулевой зоне»: |mark−avg| ≤ этот × initialStopDist (доли R). */
+    rotationNeutralZoneR: parseFloat(
+      process.env.ROTATION_NEUTRAL_ZONE_R ?? '0.3',
+    ),
+    /** Мин. скор кандидата сканера, оправдывающий ротацию. */
+    rotationMinCandidateScore: parseFloat(
+      process.env.ROTATION_MIN_CANDIDATE_SCORE ?? '70',
+    ),
+    /** Не более N ротаций за UTC-сутки (анти-зацикливание). */
+    rotationMaxPerDay: parseInt(process.env.ROTATION_MAX_PER_DAY ?? '2', 10),
+    /** Троттлинг скан-прохода ротации (мс): не чаще раза в час. */
+    rotationScanMinIntervalMs: parseInt(
+      process.env.ROTATION_SCAN_MIN_INTERVAL_MS ?? '3600000',
       10,
     ),
   },

@@ -58,7 +58,9 @@ export type ExitKind =
   | 'take_profit_partial'
   | 'stop_loss'
   | 'emergency_drawdown'
-  | 'trailing_stop';
+  | 'trailing_stop'
+  | 'time_stop'
+  | 'rotation';
 
 export function exitKindShort(k: string | null | undefined): string {
   switch (k) {
@@ -72,6 +74,10 @@ export function exitKindShort(k: string | null | undefined): string {
       return '⚠️';
     case 'trailing_stop':
       return '📉';
+    case 'time_stop':
+      return '⏱';
+    case 'rotation':
+      return '🔁';
     case 'slippage_exit':
       return '⚡';
     default:

@@ -13,7 +13,11 @@ import { MexcSpotService } from '../mexc/mexc-spot.service';
 import { CapitalService } from '../capital/capital.service';
 import { DrizzleService } from '../drizzle/drizzle.service';
 import { BotStateRow, orderIntent } from '../drizzle/schema';
-import { clampRiskPercent, RiskLadder } from './risk-sizing.util';
+import {
+  clampRiskPercent,
+  RiskLadder,
+  riskSizingDenominatorPercent,
+} from './risk-sizing.util';
 
 export type AutotradeCircuitReason =
   | 'equity_drawdown_vs_baseline'
@@ -35,8 +39,23 @@ export interface AutotradeCircuitBlocked {
 const EQUITY_CHECK_MAX_FAILURES = 3;
 
 type SpotPayloadForLoss = {
-  roundtrip?: { realizedPnlUsdtEstimate?: number | null };
+  roundtrip?: {
+    realizedPnlUsdtEstimate?: number | null;
+    /** Остаток базы после SELL: <= 1e-12 (или отсутствует у legacy) = полное закрытие. */
+    trackedBtcAfter?: number | null;
+  };
 };
+
+/**
+ * P3-2: серию/последнюю сделку считаем только по продажам, ПОЛНОСТЬЮ закрывшим
+ * позицию. Прибыльный частичный TP1 (trackedBtcAfter > 0) не должен рвать
+ * loss-streak и не считается «последней сделкой». Legacy-строки без поля
+ * трактуем как полное закрытие (они предшествуют частичным TP).
+ */
+function isFullClosePayload(payload: SpotPayloadForLoss | null): boolean {
+  const after = payload?.roundtrip?.trackedBtcAfter;
+  return after == null || after <= 1e-12;
+}
 
 function utcDayBounds(d: Date): { start: Date; end: Date } {
   const y = d.getUTCFullYear();
@@ -148,6 +167,10 @@ export class RiskService {
     equityUsdt: number;
     slPercent: number;
     riskPercent: number;
+    /** Комиссии круга (%), т.е. 2×taker. По умолчанию 0 (обратная совместимость). */
+    roundtripFeePercent?: number;
+    /** Буфер проскальзывания (%). По умолчанию 0. */
+    slippageBufferPercent?: number;
   }): number {
     const { equityUsdt, slPercent, riskPercent } = params;
     if (
@@ -160,7 +183,14 @@ export class RiskService {
       return 0;
     }
     const riskUsdt = (equityUsdt * riskPercent) / 100;
-    const raw = riskUsdt / (slPercent / 100);
+    // P1-2: делим на полный знаменатель издержек, иначе объём завышен, а
+    // реальный убыток на стопе превышает запланированный риск.
+    const denomPct = riskSizingDenominatorPercent({
+      slPercent,
+      roundtripFeePercent: params.roundtripFeePercent ?? 0,
+      slippageBufferPercent: params.slippageBufferPercent ?? 0,
+    });
+    const raw = riskUsdt / (denomPct / 100);
     return Math.min(raw, this.notionalCapForEquity(equityUsdt));
   }
 
@@ -283,6 +313,8 @@ export class RiskService {
     const n = this.config.get<number>('strategy.maxConsecutiveLossSells') ?? 0;
     if (!(n > 0)) return { active: false, fingerprint: '' };
 
+    // Берём окно с запасом: частичные TP1 отфильтруем, полных закрытий может
+    // быть меньше, чем всего SELL-строк.
     const rows = await this.drizzle.db
       .select({ id: orderIntent.id, payload: orderIntent.payload })
       .from(orderIntent)
@@ -294,23 +326,29 @@ export class RiskService {
         ),
       )
       .orderBy(desc(orderIntent.createdAt))
-      .limit(n);
+      .limit(Math.max(n * 4, 20));
 
-    if (rows.length < n) return { active: false, fingerprint: '' };
+    const fullCloses = rows.filter((r) =>
+      isFullClosePayload(r.payload as SpotPayloadForLoss | null),
+    );
+    if (fullCloses.length < n) return { active: false, fingerprint: '' };
 
-    for (const row of rows) {
+    const recent = fullCloses.slice(0, n);
+    for (const row of recent) {
       const est = (row.payload as SpotPayloadForLoss | null)?.roundtrip
         ?.realizedPnlUsdtEstimate;
       if (est == null || typeof est !== 'number' || est >= 0) {
         return { active: false, fingerprint: '' };
       }
     }
-    return { active: true, fingerprint: rows.map((r) => r.id).join(':') };
+    return { active: true, fingerprint: recent.map((r) => r.id).join(':') };
   }
 
   /** Была ли последняя закрытая (EXECUTED SELL) сделка убыточной — независимо от символа. */
   async wasLastClosedTradeLoss(): Promise<boolean> {
-    const [row] = await this.drizzle.db
+    // P3-2: смотрим на последнюю продажу, ПОЛНОСТЬЮ закрывшую позицию —
+    // частичный TP1 (прибыльный, позиция ещё открыта) не «последняя сделка».
+    const rows = await this.drizzle.db
       .select({ payload: orderIntent.payload })
       .from(orderIntent)
       .where(
@@ -321,9 +359,12 @@ export class RiskService {
         ),
       )
       .orderBy(desc(orderIntent.createdAt))
-      .limit(1);
+      .limit(10);
 
-    const est = (row?.payload as SpotPayloadForLoss | null)?.roundtrip
+    const lastFull = rows.find((r) =>
+      isFullClosePayload(r.payload as SpotPayloadForLoss | null),
+    );
+    const est = (lastFull?.payload as SpotPayloadForLoss | null)?.roundtrip
       ?.realizedPnlUsdtEstimate;
     return est != null && typeof est === 'number' && est < 0;
   }
