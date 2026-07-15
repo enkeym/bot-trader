@@ -350,6 +350,17 @@ export default () => ({
     maxEquityDrawdownPercent: parseFloat(
       process.env.AUTO_TRADE_MAX_EQUITY_DRAWDOWN_PERCENT ?? '15',
     ),
+    /**
+     * K1 watchdog: если тик-цикл не завершался дольше N интервалов при ОТКРЫТОЙ
+     * позиции — Telegram-алерт «позиция без контроля». Ловит зависший/сломанный
+     * цикл внутри живого процесса (полное падение процесса — забота docker restart).
+     */
+    watchdogEnabled:
+      (process.env.AUTOTRADE_WATCHDOG_ENABLED ?? 'true') === 'true',
+    /** Сколько тик-интервалов без завершённого тика считать «залипанием». */
+    watchdogStaleIntervals: parseFloat(
+      process.env.AUTOTRADE_WATCHDOG_STALE_INTERVALS ?? '2',
+    ),
   },
   capital: {
     /**
