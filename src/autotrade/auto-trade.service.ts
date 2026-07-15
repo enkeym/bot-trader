@@ -36,7 +36,8 @@ export type PauseReason =
   | 'equity_drawdown'
   | 'equity_check_failed'
   | 'bank_not_initialized'
-  | 'outside_trading_window';
+  | 'outside_trading_window'
+  | 'btc_regime';
 
 /**
  * Kill-switch: причина жёсткой блокировки (BotState.blockedReason). Не снимается
@@ -289,6 +290,13 @@ export class AutoTradeService implements OnModuleInit, OnModuleDestroy {
       };
     }
 
+    // K4: механический BTC-режим-гейт. Слабый BTC → альты валятся все; закрываем
+    // только НОВЫЕ входы (сопровождение позиции продолжается). Fail-open внутри.
+    const btc = await this.simulation.isBtcRiskOff();
+    if (btc.riskOff) {
+      return { allowEntries: false, reason: 'btc_regime', until: null };
+    }
+
     return { allowEntries: true, reason: null, until: null };
   }
 
@@ -465,6 +473,7 @@ export class AutoTradeService implements OnModuleInit, OnModuleDestroy {
         ? 'lastScheduleSkipAuditAt'
         : gate.reason === 'equity_drawdown' ||
             gate.reason === 'equity_check_failed' ||
+            gate.reason === 'btc_regime' ||
             gate.reason == null
           ? 'lastCircuitAuditAt'
           : 'lastDailyLimitAuditAt';
@@ -669,6 +678,8 @@ export function statusMessage(status: AutoTradeRuntimeStatus): string {
       return '⏸ Входы запрещены: банк не введён — защита от просадки не работает. Нажмите «▶️ Включить автоторговлю» и укажите банк';
     case 'outside_trading_window':
       return `🌙 Вне торгового окна · новых входов нет${until}. Открытая позиция сопровождается`;
+    case 'btc_regime':
+      return '🐻 Пауза · слабый рынок BTC (ниже EMA50 4h с наклоном вниз или резкое падение за сутки). Новых входов нет, позиция сопровождается';
     default:
       return '⏸ Пауза';
   }

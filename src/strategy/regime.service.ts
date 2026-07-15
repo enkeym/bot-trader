@@ -339,6 +339,53 @@ export class RegimeService {
     };
   }
 
+  /**
+   * K4: механический BTC-режим-гейт входов. Risk-off, если BTC ниже EMA50(4h) И
+   * наклон EMA50(4h) вниз, ЛИБО суточное изменение BTC ниже порога. Fail-open:
+   * при сбое котировок / недостатке истории гейт НЕ блокирует (решает стратегия).
+   */
+  async evaluateBtcRegime(): Promise<{
+    riskOff: boolean;
+    reason: string | null;
+    details: Record<string, number>;
+  }> {
+    if (!this.cfgBool('strategy.btcRegimeGateEnabled', true)) {
+      return { riskOff: false, reason: null, details: {} };
+    }
+    const symbol =
+      this.config.get<string>('strategy.btcRegimeSymbol') ?? 'BTCUSDT';
+    const slopeLookback = Math.max(
+      1,
+      Math.round(this.cfgNum('strategy.ema50Slope4hLookback', 6)),
+    );
+    const change24hMinPct = this.cfgNum('strategy.btcRegimeChange24hMinPct', -3);
+    // EMA50(4h) требует ≥50 баров + запас на наклон и на 24h-изменение (≈6 баров).
+    const limit = Math.max(60, 50 + slopeLookback + 6);
+    const res = await this.fetchCandles(symbol, '4h', limit);
+    if (!res.ok || res.candles.length < 50 + slopeLookback) {
+      return { riskOff: false, reason: null, details: {} };
+    }
+    const closes = res.candles.map((c) => c.close);
+    const emaSeries = ema(closes, 50);
+    const ema50Now = emaSeries[emaSeries.length - 1];
+    const ema50Prev = emaSeries[emaSeries.length - 1 - slopeLookback];
+    const price = closes[closes.length - 1];
+    // 24h ≈ 6 свечей 4h назад.
+    const idx24 = closes.length - 1 - 6;
+    const price24hAgo = idx24 >= 0 ? closes[idx24] : price;
+    const change24hPct =
+      price24hAgo > 0 ? ((price - price24hAgo) / price24hAgo) * 100 : 0;
+    const details = { price, ema50: ema50Now, ema50Prev, change24hPct };
+    if (price < ema50Now && ema50Now < ema50Prev) {
+      return { riskOff: true, reason: 'btc_below_ema50_4h_down', details };
+    }
+    if (change24hPct < change24hMinPct) {
+      return { riskOff: true, reason: 'btc_change24h', details };
+    }
+    return { riskOff: false, reason: null, details };
+  }
+
+
   private async fetchCandles(
     symbol: string,
     interval: '1h' | '4h',

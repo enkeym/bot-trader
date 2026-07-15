@@ -126,12 +126,25 @@ export interface SimulationTickResult {
 
 const BOT_STATE_ID = 'default';
 
+/** K6: backoff между попытками SELL после серии неудач (5 → 15 → 60 мин). */
+const SELL_FAILURE_BACKOFF_MS = [300_000, 900_000, 3_600_000] as const;
+
 /**
  * Ключевая логика roundtrip Spot: ATR-SL/TP, трейлинг, учёт комиссий, сайзинг по риску.
  */
 @Injectable()
 export class SimulationService {
   private readonly log = new Logger(SimulationService.name);
+
+  /**
+   * K6: подряд идущие неудачи SELL по символу (in-memory, живёт в singleton-сервисе).
+   * count — сколько неудач подряд; nextAttemptAt — до этого времени SELL не пробуем
+   * (backoff); alerted — Telegram-алерт по этой серии уже отправлен. Сброс при успехе.
+   */
+  private readonly sellFailureState = new Map<
+    string,
+    { count: number; nextAttemptAt: number; alerted: boolean }
+  >();
 
   constructor(
     private readonly risk: RiskService,
@@ -147,6 +160,93 @@ export class SimulationService {
     private readonly scanner: SymbolScannerService,
     private readonly capital: CapitalService,
   ) {}
+
+  /**
+   * K4: механический BTC-режим-гейт входов. Делегирует в RegimeService, который
+   * уже инжектирован (модули не трогаем). Возвращает risk-off при слабом BTC.
+   */
+  async isBtcRiskOff(): Promise<{ riskOff: boolean; reason: string | null }> {
+    const r = await this.regime.evaluateBtcRegime();
+    return { riskOff: r.riskOff, reason: r.reason };
+  }
+
+  /** K6: сколько ещё мс действует backoff SELL по символу (0 = можно пробовать). */
+  private sellBackoffRemainingMs(symbol: string): number {
+    const s = this.sellFailureState.get(symbol);
+    if (s == null) return 0;
+    return Math.max(0, s.nextAttemptAt - Date.now());
+  }
+
+  /** K6: SELL исполнился — серия неудач по символу сброшена. */
+  private resetSellFailures(symbol: string): void {
+    this.sellFailureState.delete(symbol);
+  }
+
+  /**
+   * K6: очередная неудача SELL по символу. Инкремент счётчика; при достижении
+   * порога — Telegram-алерт (один раз на серию) и backoff попыток (5→15→60 мин),
+   * чтобы не жечь API/журнал при приостановке торгов парой на бирже.
+   */
+  private async registerSellFailure(p: {
+    symbol: string;
+    spotBaseUrl: string;
+    baseAsset: string;
+    quoteAsset: string;
+    exitKind: SpotExitKind | null;
+    markPrice: number;
+    avgEntry: number;
+    tracked: number;
+  }): Promise<void> {
+    const {
+      symbol,
+      spotBaseUrl,
+      baseAsset,
+      quoteAsset,
+      exitKind,
+      markPrice,
+      avgEntry,
+      tracked,
+    } = p;
+    const threshold =
+      this.config.get<number>('strategy.sellFailureAlertThreshold') ?? 0;
+    const prev = this.sellFailureState.get(symbol) ?? {
+      count: 0,
+      nextAttemptAt: 0,
+      alerted: false,
+    };
+    const count = prev.count + 1;
+    let nextAttemptAt = prev.nextAttemptAt;
+    let alerted = prev.alerted;
+
+    if (threshold > 0 && count >= threshold) {
+      const over = count - threshold;
+      const backoffMs =
+        SELL_FAILURE_BACKOFF_MS[
+          Math.min(over, SELL_FAILURE_BACKOFF_MS.length - 1)
+        ];
+      nextAttemptAt = Date.now() + backoffMs;
+      if (!alerted) {
+        alerted = true;
+        const unrealizedPnl = (markPrice - avgEntry) * tracked;
+        await this.orders.createIdempotent({
+          idempotencyKey: `spot-SELL-failstreak-${symbol}-${Math.floor(Date.now() / 900_000)}`,
+          provider: 'binance_spot',
+          side: 'SPOT_SELL_MARKET',
+          status: 'FAILED',
+          payload: {
+            spot: { baseUrl: spotBaseUrl, symbol, side: 'SELL', baseAsset },
+            error:
+              `Не удаётся продать ${symbol}: ${count} неудачных SELL подряд ` +
+              `(${exitKind ?? 'exit'}). Вероятна приостановка торгов парой на MEXC. ` +
+              `Незафиксированный P&L ≈ ${unrealizedPnl.toFixed(2)} ${quoteAsset}. ` +
+              'Повторы с backoff (5→15→60 мин) — проверьте пару вручную.',
+          } as Record<string, unknown>,
+        });
+      }
+    }
+
+    this.sellFailureState.set(symbol, { count, nextAttemptAt, alerted });
+  }
 
   /**
    * Тик торговли. `allowEntries=false` (ночь, дневной лимит, пауза) запрещает только
@@ -847,8 +947,23 @@ export class SimulationService {
       positionOpenedAt,
     } = p;
 
-    const emergencyPct =
+    // K2: emergency — «защита от катастрофы», а не второй трейлинг. Порог адаптивен:
+    // max(floor из конфига, 1.3 × дистанция трейла после TP1 в %). Фиксированные 3%
+    // на ATR>1.7% строго уже трейла (1.2×1.5×ATR) и обрезали прибыльные хвосты (K2).
+    const emergencyFloorPct =
       this.config.get<number>('mexc.roundtripEmergencyDrawdownPercent') ?? 0;
+    const emergencyTrailMultAfterTp1 =
+      this.config.get<number>('strategy.trailDistMultAfterTp1') ?? 1.2;
+    const emergencyBaseRiskDist =
+      initialStopDist > 0 ? initialStopDist : Math.max(0, avgEntry - slPrice);
+    const trailDistAfterTp1Pct =
+      avgEntry > 0
+        ? ((emergencyBaseRiskDist * emergencyTrailMultAfterTp1) / avgEntry) * 100
+        : 0;
+    const emergencyPct =
+      emergencyFloorPct > 0
+        ? Math.max(emergencyFloorPct, 1.3 * trailDistAfterTp1Pct)
+        : 0;
 
     const feePct = this.config.get<number>('strategy.spotTakerFeePercent') ?? 0;
     const minNetTpPct =
@@ -1003,6 +1118,25 @@ export class SimulationService {
       };
     }
 
+    // K6: серия неудачных SELL по символу → backoff. Пока backoff активен, не жжём
+    // API/журнал повторами. managementFailed=true — watchdog видит потерю контроля.
+    const sellBackoffMs = this.sellBackoffRemainingMs(symbol);
+    if (sellBackoffMs > 0) {
+      await this.audit.log('warn', 'sell_backoff_active', {
+        symbol,
+        exitKind,
+        remainingMs: sellBackoffMs,
+      });
+      return {
+        ok: true,
+        executionMode,
+        orderCreated: false,
+        order: null,
+        isTestnet,
+        managementFailed: true,
+      };
+    }
+
     const bal = await this.binanceSpot.getAccountBalances();
     if (!bal.ok) {
       await this.audit.log('warn', 'tick_skip', {
@@ -1042,8 +1176,10 @@ export class SimulationService {
           symbol,
           exitKind,
         });
-        // TG-алерт не чаще раза в час: идемпотентный ключ по часовому бакету.
-        const alertKey = `spot-SELL-divblock-${symbol}-${Math.floor(Date.now() / 3_600_000)}`;
+        // K5: алерт не реже раза в 15 мин (был час) — при обвале молчание до 57 мин
+        // после первого алерта недопустимо. Идемпотентный ключ по 15-мин бакету.
+        const unrealizedPnl = (markPrice - avgEntry) * tracked;
+        const alertKey = `spot-SELL-divblock-${symbol}-${Math.floor(Date.now() / 900_000)}`;
         const { record, created } = await this.orders.createIdempotent({
           idempotencyKey: alertKey,
           provider: 'binance_spot',
@@ -1054,6 +1190,7 @@ export class SimulationService {
             error:
               `SELL заблокирован: расхождение баланса ${baseAsset} ` +
               `(свободно ${freeBase}, учтено ${tracked}, отклонение ${deviationPct.toFixed(2)}%). ` +
+              `Незафиксированный P&L ≈ ${unrealizedPnl.toFixed(2)} ${quoteAsset}. ` +
               'Сверьте счёт на MEXC вручную.',
           } as Record<string, unknown>,
         });
@@ -1117,7 +1254,9 @@ export class SimulationService {
           quoteAsset,
           dustQty: tracked,
           markPrice,
-          realizedPnl: 0,
+          // M6: пыль-остаток бросается на балансе биржи → для учёта это
+          // реализованный убыток ≈ её текущей стоимости, а не ровно 0.
+          realizedPnl: -(tracked * markPrice),
           isTestnet,
           executionMode,
         });
@@ -1182,6 +1321,17 @@ export class SimulationService {
     });
 
     if (!placed.ok) {
+      // K6: биржа отклонила SELL — учитываем в серии неудач (backoff/алерт).
+      await this.registerSellFailure({
+        symbol,
+        spotBaseUrl,
+        baseAsset,
+        quoteAsset,
+        exitKind,
+        markPrice,
+        avgEntry,
+        tracked,
+      });
       return this.recordFailedOrder({
         side: 'SELL',
         symbol,
@@ -1225,6 +1375,17 @@ export class SimulationService {
         side: 'SELL',
         orderId: sellOrderId,
       });
+      // K6: не исполнилось — тоже неудача SELL (backoff/алерт при серии).
+      await this.registerSellFailure({
+        symbol,
+        spotBaseUrl,
+        baseAsset,
+        quoteAsset,
+        exitKind,
+        markPrice,
+        avgEntry,
+        tracked,
+      });
       return {
         ok: true,
         executionMode,
@@ -1254,6 +1415,9 @@ export class SimulationService {
         },
       });
     }
+
+    // K6: SELL исполнился — серия неудач по символу сброшена.
+    this.resetSellFailures(symbol);
 
     const { executedQty, cumQuote } = parseFill(placed.data);
     // Комиссия SELL удерживается из выручки в quote — вычитаем из полученного,
