@@ -296,6 +296,10 @@ redis-cli FLUSHALL     # если используется Redis
 | `DEEPSEEK_CACHE_MS` | `300000` | TTL кэша решений (5 мин) |
 | `AI_DECISION_RETENTION_DAYS` | `30` | Сколько дней хранится журнал решений ИИ (`AiDecision`), затем cron-очистка. `0` = не чистить |
 | `AI_CONSECUTIVE_FAILURE_ALERT` | `3` | Отказов ИИ подряд до Telegram-алерта (входы блокируются fail-closed на каждом) |
+| `DEEPSEEK_BALANCE_CHECK_ENABLED` | `true` | Опрашивать `/user/balance` DeepSeek: в `/stats` — процент израсходованного депозита ИИ; при исчерпании — kill-switch (`ai_deposit_exhausted`) |
+| `DEEPSEEK_DEPOSIT_MAX_USDT` | `0` | База для процента использования. `0` = авто (пиковый наблюдённый баланс), иначе фиксированный максимум депозита (валюта аккаунта DeepSeek, USD) |
+| `DEEPSEEK_BALANCE_MIN_USDT` | `0.05` | Порог «токены кончились»: остаток ≤ этого (или `is_available=false`) → блокировка новых входов + Telegram-алерт |
+| `DEEPSEEK_BALANCE_CACHE_MS` | `900000` | TTL кэша опроса баланса (15 мин) — баланс меняется медленно |
 | `MAX_CONSECUTIVE_LOSS_SELLS` | `5` | N убытков подряд → пауза |
 | `LOSS_STREAK_COOLDOWN_MS` | `1800000` | Пауза 30 мин по умолчанию |
 | `SCANNER_SYMBOL_LOSS_COOLDOWN_MS` | `3600000` | Бан символа на 1 час после убыточного закрытия по нему |

@@ -44,10 +44,17 @@ export type PauseReason =
  * Kill-switch: причина жёсткой блокировки (BotState.blockedReason). Не снимается
  * сама — только ручное включение (с повторным вводом банка).
  */
-export type BlockReason = 'equity_drawdown' | 'unreconciled_fill';
+export type BlockReason =
+  | 'equity_drawdown'
+  | 'unreconciled_fill'
+  | 'ai_deposit_exhausted';
 
 function parseBlockReason(raw: string | null | undefined): BlockReason | null {
-  return raw === 'equity_drawdown' || raw === 'unreconciled_fill' ? raw : null;
+  return raw === 'equity_drawdown' ||
+    raw === 'unreconciled_fill' ||
+    raw === 'ai_deposit_exhausted'
+    ? raw
+    : null;
 }
 
 export interface AutoTradeRuntimeStatus {
@@ -355,7 +362,8 @@ export class AutoTradeService implements OnModuleInit, OnModuleDestroy {
    */
   private async persistHeartbeat(): Promise<void> {
     try {
-      const intervalMs = this.config.get<number>('autoTrade.intervalMs') ?? 180_000;
+      const intervalMs =
+        this.config.get<number>('autoTrade.intervalMs') ?? 180_000;
       await this.redis.setJson(
         'autotrade:heartbeat',
         { at: this.lastTickCompletedAt },
@@ -373,7 +381,8 @@ export class AutoTradeService implements OnModuleInit, OnModuleDestroy {
    */
   private async runWatchdog(): Promise<void> {
     try {
-      const intervalMs = this.config.get<number>('autoTrade.intervalMs') ?? 180_000;
+      const intervalMs =
+        this.config.get<number>('autoTrade.intervalMs') ?? 180_000;
       const staleIntervals =
         this.config.get<number>('autoTrade.watchdogStaleIntervals') ?? 2;
       const staleMs = intervalMs * Math.max(1, staleIntervals);
@@ -478,6 +487,9 @@ export class AutoTradeService implements OnModuleInit, OnModuleDestroy {
     const killSwitch = await this.applyKillSwitchGuard(st);
     st = killSwitch.st;
 
+    // Депозит ИИ исчерпан → жёсткая блокировка входов (позиция сопровождается).
+    st = await this.applyAiDepositGuard(st);
+
     const gate = await this.evaluateEntryGate(
       st,
       now,
@@ -560,6 +572,49 @@ export class AutoTradeService implements OnModuleInit, OnModuleDestroy {
     }
 
     return { st: await this.getState(), circuit };
+  }
+
+  /**
+   * Депозит ИИ (DeepSeek) исчерпан → kill-switch: жёсткая блокировка НОВЫХ входов
+   * (открытая позиция продолжает сопровождаться) + Telegram-алерт. Снимается только
+   * ручным включением автоторговли. Fail-open: недоступный/ошибочный баланс НЕ блокирует.
+   */
+  private async applyAiDepositGuard(st: BotStateRow): Promise<BotStateRow> {
+    if (st.blockedReason != null) return st;
+
+    const bal = await this.ai.getBalance();
+    if (!bal || !bal.ok || !bal.exhausted) return st;
+
+    const now = new Date();
+    await this.drizzle.db
+      .update(botState)
+      .set({
+        blockedReason: 'ai_deposit_exhausted',
+        blockedAt: now,
+        updatedAt: now,
+      })
+      .where(eq(botState.id, BOT_STATE_ID));
+
+    await this.audit.log('warn', 'autotrade_blocked_kill_switch', {
+      reason: 'ai_deposit_exhausted',
+      totalBalance: bal.totalBalance,
+      currency: bal.currency,
+      isAvailable: bal.isAvailable,
+    });
+
+    const chatId = await this.resolveNotifyChatId();
+    if (chatId) {
+      await this.sendTelegram(
+        chatId,
+        '🛑 БОТ ЗАБЛОКИРОВАН: депозит ИИ (DeepSeek) исчерпан.' +
+          `\nОстаток: ${bal.totalBalance.toFixed(2)} ${bal.currency}.` +
+          '\nНовые входы запрещены. Открытая позиция сопровождается до выхода по SL/TP.' +
+          '\nРазблокировка — пополните баланс DeepSeek и нажмите «▶️ Включить автоторговлю».',
+        await this.currentReplyMarkup(),
+      );
+    }
+
+    return await this.getState();
   }
 
   /**
@@ -809,7 +864,9 @@ export function statusMessage(status: AutoTradeRuntimeStatus): string {
     const why =
       status.blockReason === 'unreconciled_fill'
         ? 'ордер отправлен, но исполнение не подтверждено — сверьте баланс на бирже'
-        : 'просадка банка превысила лимит';
+        : status.blockReason === 'ai_deposit_exhausted'
+          ? 'депозит ИИ (DeepSeek) исчерпан — пополните баланс и включите заново'
+          : 'просадка банка превысила лимит';
     return `🛑 Бот заблокирован: ${why}. Открытая позиция сопровождается. Разблокировка — «▶️ Включить автоторговлю»`;
   }
 

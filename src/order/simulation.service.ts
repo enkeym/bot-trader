@@ -969,7 +969,8 @@ export class SimulationService {
       initialStopDist > 0 ? initialStopDist : Math.max(0, avgEntry - slPrice);
     const trailDistAfterTp1Pct =
       avgEntry > 0
-        ? ((emergencyBaseRiskDist * emergencyTrailMultAfterTp1) / avgEntry) * 100
+        ? ((emergencyBaseRiskDist * emergencyTrailMultAfterTp1) / avgEntry) *
+          100
         : 0;
     const emergencyPct =
       emergencyFloorPct > 0
@@ -3074,15 +3075,35 @@ export class SimulationService {
         : 'веб-поиск ✗';
     const guard = status.required ? 'без ИИ входы запрещены' : 'fail-open';
     const ping = status.pingMs != null ? ` · ${status.pingMs} мс` : '';
-    const tokens =
-      status.tokensUsedSinceStart > 0
-        ? ` · ${status.tokensUsedSinceStart.toLocaleString('en-US')} токенов с запуска`
-        : '';
 
-    return [
-      `🤖 ИИ: ${head} · ${status.model} (${search})${ping}`,
-      `   Режим: ${guard}${tokens}`,
-    ];
+    const lines = [`🤖 ИИ: ${head} · ${status.model} (${search})${ping}`];
+
+    const balance = await this.ai.getBalance();
+    if (balance && balance.ok) {
+      // Процент израсходованного депозита ИИ вместо «токенов с запуска»:
+      // 100% = депозит кончился, автоторговля останавливается.
+      const filled = Math.max(
+        0,
+        Math.min(10, Math.round(balance.usedPercent / 10)),
+      );
+      const bar = '█'.repeat(filled) + '░'.repeat(10 - filled);
+      const suffix = balance.exhausted
+        ? ' ⛔ исчерпан — входы остановлены'
+        : '';
+      lines.push(`   Режим: ${guard}`);
+      lines.push(
+        `   💳 Депозит ИИ: [${bar}] ${balance.usedPercent.toFixed(0)}% · осталось ${balance.totalBalance.toFixed(2)} ${balance.currency}${suffix}`,
+      );
+    } else {
+      // Баланс недоступен (проверка выключена/нет связи) — прежний индикатор токенов.
+      const tokens =
+        status.tokensUsedSinceStart > 0
+          ? ` · ${status.tokensUsedSinceStart.toLocaleString('en-US')} токенов с запуска`
+          : '';
+      lines.push(`   Режим: ${guard}${tokens}`);
+    }
+
+    return lines;
   }
 
   async buildTelegramTradingHistoryReport(): Promise<string> {
