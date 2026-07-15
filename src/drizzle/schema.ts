@@ -52,6 +52,21 @@ export const botState = pgTable('BotState', {
   spotAvgEntryUsdt: numeric('spotAvgEntryUsdt', { precision: 18, scale: 8 })
     .notNull()
     .default('0'),
+  /**
+   * P0 (SELL_FIX_PLAN §2): фактическая средняя цена ИСПОЛНЕНИЯ входа
+   * (cumQuote / executedQty), без «размазанной» по цене пыли и комиссии base.
+   * ВСЯ геометрия выхода (SL/TP/активация трейла/initialStopDist) строится ОТ
+   * неё, а не от spotAvgEntryUsdt — тот завышен на списанную пыль и сдвигал
+   * уровни вверх по шкале реальной цены. spotAvgEntryUsdt остаётся cost basis
+   * для расчёта realized PnL. Legacy-позиции: 0 → сопровождение падает обратно
+   * на spotAvgEntryUsdt (поведение не хуже прежнего).
+   */
+  spotAvgFillPriceUsdt: numeric('spotAvgFillPriceUsdt', {
+    precision: 18,
+    scale: 8,
+  })
+    .notNull()
+    .default('0'),
   spotRoundtripPeakMarkUsdt: numeric('spotRoundtripPeakMarkUsdt', {
     precision: 18,
     scale: 8,

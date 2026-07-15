@@ -50,6 +50,7 @@ export type SpotExitKind =
   | 'trailing_stop'
   | 'time_stop'
   | 'rotation'
+  | 'giveback'
   | 'slippage_exit';
 
 /**
@@ -455,6 +456,7 @@ export class SimulationService {
       peakMark,
       tracked,
       avgEntry: Number(st?.spotAvgEntryUsdt ?? 0),
+      avgFillPrice: Number(st?.spotAvgFillPriceUsdt ?? 0),
       tpPrice: Number(st?.spotTpPriceUsdt ?? 0),
       slPrice: Number(st?.spotSlPriceUsdt ?? 0),
       tp1Price: Number(st?.spotTp1PriceUsdt ?? 0),
@@ -880,6 +882,7 @@ export class SimulationService {
       tp2Price: 0,
       tp1Done: false,
       initialStopDist: 0,
+      avgFillPrice: 0,
       recordSellCooldown: true,
       positionOpenedAt: null,
     });
@@ -922,6 +925,8 @@ export class SimulationService {
     peakMark: number;
     tracked: number;
     avgEntry: number;
+    /** P0: цена исполнения входа для геометрии (0 у legacy → fallback на avgEntry). */
+    avgFillPrice: number;
     tpPrice: number;
     slPrice: number;
     tp1Price: number;
@@ -944,6 +949,7 @@ export class SimulationService {
       peakMark,
       tracked,
       avgEntry,
+      avgFillPrice,
       tpPrice,
       slPrice,
       tp1Price,
@@ -958,6 +964,13 @@ export class SimulationService {
       positionOpenedAt,
     } = p;
 
+    // P0 (SELL_FIX_PLAN §2): вся геометрия выхода (SL/TP/трейл/emergency-дистанции)
+    // считается от РЕАЛЬНОЙ цены исполнения входа, а не от avgEntry (тот завышен
+    // на списанную при покупке пыль/комиссию и сдвигал уровни вверх). avgEntry
+    // остаётся ТОЛЬКО cost basis для realized PnL. Legacy-позиция без fill-цены
+    // (avgFillPrice=0) — fallback на avgEntry: поведение не хуже прежнего.
+    const geoEntry = avgFillPrice > 0 ? avgFillPrice : avgEntry;
+
     // K2: emergency — «защита от катастрофы», а не второй трейлинг. Порог адаптивен:
     // max(floor из конфига, 1.3 × дистанция трейла после TP1 в %). Фиксированные 3%
     // на ATR>1.7% строго уже трейла (1.2×1.5×ATR) и обрезали прибыльные хвосты (K2).
@@ -966,10 +979,10 @@ export class SimulationService {
     const emergencyTrailMultAfterTp1 =
       this.config.get<number>('strategy.trailDistMultAfterTp1') ?? 1.2;
     const emergencyBaseRiskDist =
-      initialStopDist > 0 ? initialStopDist : Math.max(0, avgEntry - slPrice);
+      initialStopDist > 0 ? initialStopDist : Math.max(0, geoEntry - slPrice);
     const trailDistAfterTp1Pct =
-      avgEntry > 0
-        ? ((emergencyBaseRiskDist * emergencyTrailMultAfterTp1) / avgEntry) *
+      geoEntry > 0
+        ? ((emergencyBaseRiskDist * emergencyTrailMultAfterTp1) / geoEntry) *
           100
         : 0;
     const emergencyPct =
@@ -981,19 +994,19 @@ export class SimulationService {
     const minNetTpPct =
       this.config.get<number>('strategy.minNetTpPercent') ?? 0;
     const slPctCfg =
-      slPrice > 0 && avgEntry > 0 ? ((avgEntry - slPrice) / avgEntry) * 100 : 0;
+      slPrice > 0 && geoEntry > 0 ? ((geoEntry - slPrice) / geoEntry) * 100 : 0;
     const tp1PctCfg =
-      tp1Price > 0 && avgEntry > 0
-        ? ((tp1Price - avgEntry) / avgEntry) * 100
+      tp1Price > 0 && geoEntry > 0
+        ? ((tp1Price - geoEntry) / geoEntry) * 100
         : 0;
     const tp2PctCfg =
-      tp2Price > 0 && avgEntry > 0
-        ? ((tp2Price - avgEntry) / avgEntry) * 100
+      tp2Price > 0 && geoEntry > 0
+        ? ((tp2Price - geoEntry) / geoEntry) * 100
         : 0;
     // Legacy: позиция, открытая до миграции (нет tp1/tp2) — полагаемся на единый tpPrice.
     const legacyTpPctCfg =
-      tp1PctCfg === 0 && tp2PctCfg === 0 && tpPrice > 0 && avgEntry > 0
-        ? ((tpPrice - avgEntry) / avgEntry) * 100
+      tp1PctCfg === 0 && tp2PctCfg === 0 && tpPrice > 0 && geoEntry > 0
+        ? ((tpPrice - geoEntry) / geoEntry) * 100
         : 0;
     const effectiveTp1Pct =
       tp1PctCfg > 0
@@ -1022,7 +1035,7 @@ export class SimulationService {
       slPrice > 0 &&
       priceHitsStopLoss({
         markPrice,
-        avgEntryUsdt: avgEntry,
+        avgEntryUsdt: geoEntry,
         stopLossPercent: slPctCfg,
       });
     const emergencyHit =
@@ -1037,7 +1050,7 @@ export class SimulationService {
       effectiveTp2Pct > 0 &&
       priceHitsTakeProfit({
         markPrice,
-        avgEntryUsdt: avgEntry,
+        avgEntryUsdt: geoEntry,
         takeProfitPercent: effectiveTp2Pct,
       });
     const tp1Hit =
@@ -1045,7 +1058,7 @@ export class SimulationService {
       effectiveTp1Pct > 0 &&
       priceHitsTakeProfit({
         markPrice,
-        avgEntryUsdt: avgEntry,
+        avgEntryUsdt: geoEntry,
         takeProfitPercent: effectiveTp1Pct,
       });
 
@@ -1067,12 +1080,45 @@ export class SimulationService {
         (await this.evaluateTimeAndRotationExit({
           symbol,
           markPrice,
-          avgEntry,
+          // R-геометрия ротации (нулевая зона) — от той же fill-цены, что и
+          // initialStopDist, иначе |mark−entry| и R считались бы в разных базах.
+          avgEntry: geoEntry,
           initialStopDist,
           tp1Done,
           trailStop,
           positionOpenedAt,
         })) ?? null;
+    }
+
+    // P2 giveback-guard (SELL_FIX_PLAN §4): «неразогнанная» позиция (TP1 не взят,
+    // трейл не активирован) успела достичь ≥ activationR прибыли и сползла к ≤ 0 —
+    // выходим, не дожидаясь time-stop на локальном дне. Тот же тир приоритета, что
+    // time_stop/rotation (слабее всех механических хард-выходов). Default-off.
+    if (
+      exitKind == null &&
+      !tp1Done &&
+      trailStop === 0 &&
+      initialStopDist > 0 &&
+      (this.config.get<boolean>('strategy.givebackEnabled') ?? false)
+    ) {
+      const activationR =
+        this.config.get<number>('strategy.givebackActivationR') ?? 0.5;
+      const peakProfitR = (peakMark - geoEntry) / initialStopDist;
+      if (
+        activationR > 0 &&
+        peakProfitR >= activationR &&
+        markPrice <= geoEntry
+      ) {
+        await this.audit.log('info', 'giveback_triggered', {
+          symbol,
+          peakProfitR,
+          activationR,
+          markPrice,
+          geoEntry,
+          peakMark,
+        });
+        exitKind = 'giveback';
+      }
     }
 
     if (exitKind == null) {
@@ -1084,12 +1130,14 @@ export class SimulationService {
         this.config.get<number>('strategy.trailDistMultAfterTp1') ?? 1.2;
       // Базовая дистанция риска — зафиксирована при входе; иначе fallback на текущую SL-разницу.
       const baseRiskDist =
-        initialStopDist > 0 ? initialStopDist : Math.max(0, avgEntry - slPrice);
+        initialStopDist > 0 ? initialStopDist : Math.max(0, geoEntry - slPrice);
       // После TP1 трейл даёт остатку дышать (шире базового риска), давая прибыли расти.
       const trailDist =
         baseRiskDist * (tp1Done ? trailMultAfterTp1 : trailMultBeforeTp1);
       const activationAbs = baseRiskDist * activationMult;
-      const profitAbs = markPrice - avgEntry;
+      // P0: прибыль для активации трейла — от реальной цены входа, иначе бот
+      // «не видит» ~R прибыли, съеденной завышенным avgEntry (кейс ZEC).
+      const profitAbs = markPrice - geoEntry;
       let newTrail = trailStop;
       if (profitAbs >= activationAbs && trailDist > 0) {
         const candidate = markPrice - trailDist;
@@ -1099,6 +1147,7 @@ export class SimulationService {
       await this.persistState({
         tracked,
         avgEntry,
+        avgFillPrice,
         peakMark,
         trailStop: newTrail,
         tpPrice,
@@ -1465,9 +1514,10 @@ export class SimulationService {
     const skipBuyCooldown = exitKind === 'rotation' || exitKind === 'time_stop';
 
     const partialKept = isPartial && keepOpen;
-    // После TP1: SL переезжает в безубыток + покрытие комиссий круга.
+    // После TP1: SL переезжает в безубыток + покрытие комиссий круга. P0: база —
+    // geoEntry (реальная fill-цена), чтобы безубыток остатка был от той же шкалы, что SL/TP.
     const newSlPrice = partialKept
-      ? avgEntry * (1 + (2 * feePct) / 100)
+      ? geoEntry * (1 + (2 * feePct) / 100)
       : keepOpen
         ? slPrice
         : 0;
@@ -1486,6 +1536,8 @@ export class SimulationService {
     await this.persistState({
       tracked: positionClosed ? 0 : after.trackedBtc,
       avgEntry: positionClosed ? 0 : after.avgEntryUsdt,
+      // Частичная продажа не меняет fill-цену остатка; при закрытии — 0.
+      avgFillPrice: positionClosed ? 0 : avgFillPrice,
       peakMark: newPeak,
       trailStop: newTrail,
       tpPrice: newTpPrice,
@@ -2168,15 +2220,24 @@ export class SimulationService {
         });
       }
     }
-    const slPrice = entry * (1 - slPercent / 100);
-    const tp1Price = entry * (1 + tp1Percent / 100);
-    const tp2Price = entry * (1 + tp2Percent / 100);
-    const initialStopDist = Math.max(0, entry - slPrice);
+    // P0 (SELL_FIX_PLAN §2): геометрия выхода строится от РЕАЛЬНОЙ цены исполнения
+    // (avgFillPrice = cumQuote/executedQty), а не от entry (= cost basis на
+    // УМЕНЬШЕННОЕ пылью/комиссией количество). entry остаётся avgEntry только для
+    // realized PnL. Fallback на entry, если avgFillPrice почему-то невалиден.
+    const geoEntry =
+      Number.isFinite(avgFillPrice) && avgFillPrice > 0 ? avgFillPrice : entry;
+    const slPrice = geoEntry * (1 - slPercent / 100);
+    const tp1Price = geoEntry * (1 + tp1Percent / 100);
+    const tp2Price = geoEntry * (1 + tp2Percent / 100);
+    const initialStopDist = Math.max(0, geoEntry - slPrice);
 
     await this.persistState({
       tracked: fill.trackedBtc,
       avgEntry: entry,
-      peakMark: entry,
+      avgFillPrice: geoEntry,
+      // Пик сеем реальной ценой входа, а не завышенным entry — иначе emergency-
+      // просадка «от пика» ложно ближе сразу после открытия.
+      peakMark: geoEntry,
       trailStop: 0,
       // legacy tpPrice заполняем дальней целью — для отображения и AuditLog.
       tpPrice: tp2Price,
@@ -2549,23 +2610,27 @@ export class SimulationService {
         quoteUsdtSpent: cumQuote,
       });
       const entry = bought.avgEntryUsdt;
+      // P0: геометрия — от реальной цены исполнения (cumQuote/executedQty),
+      // entry остаётся cost basis для PnL. Fallback на entry при невалиде.
+      const geoEntry = executedQty > 0 ? cumQuote / executedQty : entry;
       const slPct = u.plan?.slPercent ?? 0;
       const tp1Pct = u.plan?.tp1Percent ?? 0;
       const tp2Pct = u.plan?.tp2Percent ?? 0;
-      const slPrice = slPct > 0 ? entry * (1 - slPct / 100) : 0;
-      const tp1Price = tp1Pct > 0 ? entry * (1 + tp1Pct / 100) : 0;
-      const tp2Price = tp2Pct > 0 ? entry * (1 + tp2Pct / 100) : 0;
+      const slPrice = slPct > 0 ? geoEntry * (1 - slPct / 100) : 0;
+      const tp1Price = tp1Pct > 0 ? geoEntry * (1 + tp1Pct / 100) : 0;
+      const tp2Price = tp2Pct > 0 ? geoEntry * (1 + tp2Pct / 100) : 0;
       await this.persistState({
         tracked: bought.trackedBtc,
         avgEntry: entry,
-        peakMark: entry,
+        avgFillPrice: geoEntry,
+        peakMark: geoEntry,
         trailStop: 0,
         tpPrice: tp2Price,
         slPrice,
         tp1Price,
         tp2Price,
         tp1Done: false,
-        initialStopDist: Math.max(0, entry - slPrice),
+        initialStopDist: Math.max(0, geoEntry - slPrice),
         recordSellCooldown: false,
       });
       await this.setActiveSymbol(u.symbol);
@@ -2612,6 +2677,8 @@ export class SimulationService {
     // SELL: завершаем выход по данным филла и текущему состоянию позиции.
     const tracked = Number(st.spotTrackedBtc ?? 0);
     const avgEntry = Number(st.spotAvgEntryUsdt ?? 0);
+    const avgFillPrice = Number(st.spotAvgFillPriceUsdt ?? 0);
+    const geoEntry = avgFillPrice > 0 ? avgFillPrice : avgEntry;
     const feeQuote =
       Number.isFinite(feeRaw) && feeRaw > 0
         ? feeRaw
@@ -2627,12 +2694,14 @@ export class SimulationService {
     await this.persistState({
       tracked: stillOpen ? after.trackedBtc : 0,
       avgEntry: stillOpen ? after.avgEntryUsdt : 0,
+      avgFillPrice: stillOpen ? avgFillPrice : 0,
       peakMark: stillOpen ? Number(st.spotRoundtripPeakMarkUsdt ?? 0) : 0,
       trailStop: stillOpen ? Number(st.spotTrailingStopUsdt ?? 0) : 0,
       tpPrice: stillOpen ? Number(st.spotTpPriceUsdt ?? 0) : 0,
-      // После частичного TP1 стоп переезжает в безубыток + комиссии круга.
+      // После частичного TP1 стоп переезжает в безубыток + комиссии круга
+      // (база — реальная fill-цена, как и вся геометрия после P0).
       slPrice: wasPartial
-        ? avgEntry * (1 + (2 * feePct) / 100)
+        ? geoEntry * (1 + (2 * feePct) / 100)
         : stillOpen
           ? Number(st.spotSlPriceUsdt ?? 0)
           : 0,
@@ -2758,6 +2827,7 @@ export class SimulationService {
       tp2Price: 0,
       tp1Done: false,
       initialStopDist: 0,
+      avgFillPrice: 0,
       recordSellCooldown: true,
     });
     await this.onPositionClosed(p.symbol, realized);
@@ -2797,6 +2867,12 @@ export class SimulationService {
   private async persistState(s: {
     tracked: number;
     avgEntry: number;
+    /**
+     * P0: цена исполнения входа для геометрии выхода. undefined — не трогаем
+     * колонку (legacy-вызовы, которым нечего сказать про fill-цену); число —
+     * выставляем (открытие/сопровождение/закрытие позиции).
+     */
+    avgFillPrice?: number;
     peakMark: number;
     trailStop: number;
     tpPrice: number;
@@ -2814,6 +2890,9 @@ export class SimulationService {
     const values = {
       spotTrackedBtc: s.tracked.toFixed(8),
       spotAvgEntryUsdt: s.avgEntry.toFixed(8),
+      ...(s.avgFillPrice !== undefined
+        ? { spotAvgFillPriceUsdt: s.avgFillPrice.toFixed(8) }
+        : {}),
       spotRoundtripPeakMarkUsdt: s.peakMark.toFixed(8),
       spotTrailingStopUsdt: s.trailStop.toFixed(8),
       spotTpPriceUsdt: s.tpPrice.toFixed(8),

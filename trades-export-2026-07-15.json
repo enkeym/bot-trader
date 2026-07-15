@@ -1,0 +1,5593 @@
+{
+  "meta": {
+    "generatedAt": "2026-07-15T22:05:48.759Z",
+    "spotSymbol": "SOLUSDT",
+    "spotBaseUrl": "https://api.mexc.com",
+    "rowCount": 2,
+    "truncated": false,
+    "aiDecisionCount": 10,
+    "aiDecisionTruncated": false,
+    "auditLogCount": 295,
+    "auditLogTruncated": false,
+    "capitalLedgerCount": 2,
+    "capitalLedgerTruncated": false
+  },
+  "trades": [
+    {
+      "ts": "2026-07-15T11:31:18.997Z",
+      "id": "fc81fb63-7454-4035-9a12-29995c55fbdc",
+      "idempotencyKey": "spot-BUY-67492fc69d48c1f168bd7f7657a9d0a2",
+      "provider": "binance_spot",
+      "side": "SPOT_BUY_MARKET",
+      "status": "EXECUTED",
+      "symbol": "ZECUSDT",
+      "spotSide": "BUY",
+      "quoteQty": 28.29950067,
+      "baseQty": 0.049623,
+      "roundtrip": {
+        "markPrice": 570.4,
+        "slPriceUsdt": 565.6425669808573,
+        "tpPriceUsdt": 605.3034437113331,
+        "tp1PriceUsdt": 593.4051806921902,
+        "tp2PriceUsdt": 605.3034437113331,
+        "trackedBtcAfter": 0.049,
+        "trailingStopUsdt": 0,
+        "avgEntryUsdtAfter": 577.54083,
+        "takeProfitPercent": 4.8070391337237774
+      },
+      "exchangeOrderId": "C02__706039573376827392031",
+      "ai": {
+        "action": "BUY",
+        "reason": "флагов нет — чистый momentum-пробой в 4h-аптренде, ADX 47.2, объём подтверждён, RSI 72 без экстремума, новостной фон нейтрально-позитивный",
+        "consulted": true,
+        "confidence": 78
+      }
+    },
+    {
+      "ts": "2026-07-15T19:32:03.098Z",
+      "id": "c52d1431-1c96-4c90-95be-6dffbabcb585",
+      "idempotencyKey": "spot-SELL-3aecfa0a5ccb78b787e6054abb97eb95",
+      "provider": "binance_spot",
+      "side": "SPOT_SELL_MARKET",
+      "status": "EXECUTED",
+      "symbol": "ZECUSDT",
+      "spotSide": "SELL",
+      "quoteQty": 27.75017,
+      "baseQty": 0.049,
+      "roundtrip": {
+        "exitKind": "time_stop",
+        "markPrice": 566.29,
+        "slPriceUsdt": 565.64256698,
+        "tpPriceUsdt": 605.30344371,
+        "tp1PriceUsdt": 593.40518069,
+        "tp2PriceUsdt": 605.30344371,
+        "trackedBtcAfter": 0,
+        "trailingStopUsdt": 0,
+        "avgEntryUsdtAfter": 0,
+        "takeProfitPercent": 4.807039133492949,
+        "realizedPnlUsdtEstimate": -0.563205755000002
+      },
+      "exitKind": "time_stop",
+      "exchangeOrderId": "C02__706160555085180928031"
+    }
+  ],
+  "aiDecisions": [
+    {
+      "ts": "2026-07-15T06:02:51.266Z",
+      "id": "441434a9-c8a3-4d65-a95a-f37ff0bc87dd",
+      "symbol": "ZECUSDT",
+      "consulted": true,
+      "action": "SKIP",
+      "confidence": 72,
+      "reason": "флаг 5: объём 1h критически низкий (42 vs ср.642), слабая структура, TP под риском",
+      "flags": [
+        5
+      ],
+      "news": "Фон позитивный: Ironwood-апгрейд Zcash в конце июля, CPI США ниже прогноза, BTC у $62K",
+      "sources": [
+        "https://www.bitmart.com/zh-CN/news/detail/zcash-zec-12-92642?slug=flash",
+        "https://coinmarketcap.com/academy/article/zec-jumps-12-percent-zcash-ironwood-counterfeit-proof",
+        "https://coinmarketcap.com/community/articles/6a4dfb55a360755a90ed4ce9/",
+        "https://www.kucoin.com/news/flash/zec-rises-16-amid-zcash-security-upgrade-progress",
+        "https://coinmarketcap.com/community/articles/6a4a2eac0cdc7927c6d04bc9/"
+      ],
+      "latencyMs": 55162,
+      "model": "deepseek-v4-pro",
+      "promptTokens": 23292,
+      "completionTokens": 3296,
+      "totalTokens": 26588,
+      "orderIntentId": null
+    },
+    {
+      "ts": "2026-07-15T06:03:45.206Z",
+      "id": "d8f6c719-e399-403d-b25a-d3f7b67155d2",
+      "symbol": "ETHUSDT",
+      "consulted": true,
+      "action": "SKIP",
+      "confidence": 70,
+      "reason": "флаг 5: объём 1h (520.73) всего 6.3% от среднего (8232), структура слабая, движение может заглохнуть до TP",
+      "flags": [
+        5
+      ],
+      "news": "Новостной фон умеренно-позитивный: CPI США показал снижение инфляции (-0.4%), ETH вырос на 6%, Morgan Stanley и T.Rowe Price подали заявки на ETH-ETF, Bitmine нарастил резервы до 5.77M ETH; геополитич",
+      "sources": [
+        "https://finance.yahoo.com/markets/crypto/articles/crypto-market-today-july-14-211633983.html",
+        "https://www.theblock.co/post/408029/tom-lee-says-users-starting-see-ethereum-money-bitmine-adds-27801-eth",
+        "https://www.edgen.tech/zh/news/post/ethereum-l1-fees-hit-009-as-lubin-defends-low-cost-strategy",
+        "https://www.investing.com/analysis/ethereum-is-showing-resilience-but-a-key-test-at-1850-lies-ahead-200683880",
+        "https://www.ainvest.com/news/ethereum-sees-whale-trades-etf-filings-privacy-upgrades-2607/"
+      ],
+      "latencyMs": 52259,
+      "model": "deepseek-v4-pro",
+      "promptTokens": 22471,
+      "completionTokens": 3184,
+      "totalTokens": 25655,
+      "orderIntentId": null
+    },
+    {
+      "ts": "2026-07-15T06:14:45.788Z",
+      "id": "2ce952cb-bb16-4a46-97f4-767a67e9bd5d",
+      "symbol": "ZECUSDT",
+      "consulted": true,
+      "action": "SKIP",
+      "confidence": 65,
+      "reason": "флаг 5: объём свечи входа (138.84) в 4.6 раза ниже среднего (641.87), движение может заглохнуть до TP",
+      "flags": [
+        5
+      ],
+      "news": "Ironwood upgrade подтверждён на 28 июля, макро-фон позитивный после мягкого CPI",
+      "sources": [
+        "https://coinmarketcap.com/community/articles/6a4dfb55a360755a90ed4ce9/",
+        "https://coinmarketcap.com/academy/article/zec-jumps-12-percent-zcash-ironwood-counterfeit-proof",
+        "https://www.mexc.io/news/1200726",
+        "https://www.ainvest.com/news/zcash-surges-12-ironwood-upgrade-promising-counterfeit-protection-2607/",
+        "https://www.bitmart.com/zh-CN/news/detail/zcash-zec-12-92642?slug=flash"
+      ],
+      "latencyMs": 50271,
+      "model": "deepseek-v4-pro",
+      "promptTokens": 20196,
+      "completionTokens": 2968,
+      "totalTokens": 23164,
+      "orderIntentId": null
+    },
+    {
+      "ts": "2026-07-15T06:15:32.116Z",
+      "id": "03f8b928-fb7e-463b-9a76-534dc52dea03",
+      "symbol": "ETHUSDT",
+      "consulted": true,
+      "action": "SKIP",
+      "confidence": 75,
+      "reason": "флаг 5: объём 1h (2516) в 3.3 раза ниже среднего (8232), слабая структура подтверждения отката",
+      "flags": [
+        5
+      ],
+      "news": "Фон позитивный: CPI ниже прогноза, ставки на снижение ставки ФРС, институциональные покупки Bitmine (5.77M ETH), заявки на ETF от Morgan Stanley; без негатива",
+      "sources": [
+        "https://finance.yahoo.com/markets/crypto/articles/crypto-market-today-july-14-211633983.html",
+        "https://www.theblock.co/post/408029/tom-lee-says-users-starting-see-ethereum-money-bitmine-adds-27801-eth",
+        "https://www.edgen.tech/zh/news/post/ethereum-l1-fees-hit-009-as-lubin-defends-low-cost-strategy",
+        "https://www.edgen.tech/zh/news/post/xrp-and-eth-sentiment-hits-5-week-high-as-prices-fall-santiment-warns",
+        "https://www.investing.com/analysis/ethereum-is-showing-resilience-but-a-key-test-at-1850-lies-ahead-200683880"
+      ],
+      "latencyMs": 44895,
+      "model": "deepseek-v4-pro",
+      "promptTokens": 10477,
+      "completionTokens": 2884,
+      "totalTokens": 13361,
+      "orderIntentId": null
+    },
+    {
+      "ts": "2026-07-15T06:26:50.183Z",
+      "id": "fe00f7a5-701c-4377-be01-556629e99811",
+      "symbol": "ZECUSDT",
+      "consulted": true,
+      "action": "SKIP",
+      "confidence": 78,
+      "reason": "флаги 2,4,5: RSI>65 при затяжной серии зелёных свечей и мелком откате, вход вблизи локального хая значительно выше EMA20, объём в 3.5 раза ниже среднего",
+      "flags": [
+        2,
+        4,
+        5
+      ],
+      "news": "Макро: CPI США охладился, BTC стабилен у $62-64K; ZEC: Ironwood-апгрейд 28 июля, свежего негатива нет",
+      "sources": [
+        "https://coinmarketcap.com/academy/article/zec-jumps-12-percent-zcash-ironwood-counterfeit-proof",
+        "https://www.bitmart.com/zh-CN/news/detail/zcash-zec-12-92642?slug=flash",
+        "https://coinmarketcap.com/community/articles/6a4dfb55a360755a90ed4ce9/",
+        "https://www.kucoin.com/news/flash/zec-rises-16-amid-zcash-security-upgrade-progress",
+        "https://coinmarketcap.com/community/articles/6a4a2eac0cdc7927c6d04bc9/"
+      ],
+      "latencyMs": 52822,
+      "model": "deepseek-v4-pro",
+      "promptTokens": 25211,
+      "completionTokens": 3420,
+      "totalTokens": 28631,
+      "orderIntentId": null
+    },
+    {
+      "ts": "2026-07-15T06:27:43.291Z",
+      "id": "36e839a2-fdc1-4934-bc73-1ca849fd139a",
+      "symbol": "ETHUSDT",
+      "consulted": true,
+      "action": "SKIP",
+      "confidence": 75,
+      "reason": "флаги 2,4,5",
+      "flags": [
+        2,
+        4,
+        5
+      ],
+      "news": "CPI США снизился до 3.5%, ETH ETF рекордный приток $726M 14 июля, геополитическая напряжённость с Ираном сохраняется",
+      "sources": [
+        "https://www.nasdaq.com/articles/ethereum-trouble-or-not-major-changes-ethereum-foundation-are-bullish-eth",
+        "https://www.edgen.tech/zh/news/post/ethereum-l1-fees-hit-009-as-lubin-defends-low-cost-strategy",
+        "https://bingx.com/en/flash-news/post/bitmine-says-it-holds-m-eth-or-of-supply-and-targets-accumulation",
+        "https://www.edgen.tech/zh/news/post/ethereum-gains-5-on-robinhood-push-as-ethbtc-rotation-builds",
+        "https://www.edgen.tech/zh/news/post/ethereum-builds-bullish-case-as-whales-accumulate-128m-in-etf-inflows"
+      ],
+      "latencyMs": 51957,
+      "model": "deepseek-v4-pro",
+      "promptTokens": 23996,
+      "completionTokens": 3018,
+      "totalTokens": 27014,
+      "orderIntentId": null
+    },
+    {
+      "ts": "2026-07-15T06:28:37.345Z",
+      "id": "0475b2f2-f5af-43f2-bfb3-96da5483b77a",
+      "symbol": "XMRUSDT",
+      "consulted": true,
+      "action": "BUY",
+      "confidence": 78,
+      "reason": "флагов нет: 4h-аптренд подтверждён, RSI 66.5 не перекуплен для momentum, ADX 35.6 сильный, объём подтверждён (1.67x), цена у EMA20 (-0.15 ATR), BTC +3.64%, новостных стоп-событий нет",
+      "flags": null,
+      "news": "Сетевое обновление XMR 15 июля 06:30 UTC (торги не затронуты, KuCoin/Poloniex подтвердили); регуляторное давление на privacy-коины сохраняется, но без свежих делистингов",
+      "sources": [
+        "https://www.ainvest.com/news/monero-xmr-faces-delistings-privacy-demand-shifts-custodial-swaps-2607/",
+        "https://www.bitget.fit/news/detail/12560605504955",
+        "https://www.poloniex.com/zh-CN/announcement/35038344425796",
+        "https://www.egltours.com/promotion/fit_banner/actualLive.html?live-blog-17171819-2026-07-15-analisis-de-mercado-criptomonedas-monero-privacidad-monero-xmr-rebota-un-6-5-en-",
+        "https://www.coincarp.com/ru/exchange/announcement/kucoin-kucoin-will-support-the-monero-xmr-network-upgrade/"
+      ],
+      "latencyMs": 52582,
+      "model": "deepseek-v4-pro",
+      "promptTokens": 20072,
+      "completionTokens": 3068,
+      "totalTokens": 23140,
+      "orderIntentId": null
+    },
+    {
+      "ts": "2026-07-15T11:00:43.765Z",
+      "id": "ecef0f11-159f-44b5-a967-a40000eca8e3",
+      "symbol": "ZECUSDT",
+      "consulted": true,
+      "action": "BUY",
+      "confidence": 67,
+      "reason": "флагов нет",
+      "flags": null,
+      "news": "CPI США ниже прогноза (3.5%), BTC +2.5%, Ironwood апгрейд ZEC подтверждён на 28 июля — фон нейтрально-позитивный",
+      "sources": [
+        "https://www.bitmart.com/zh-CN/news/detail/zcash-zec-12-92642?slug=flash",
+        "https://coinmarketcap.com/academy/article/zcash-ironwood-upgrade-july-28-orchard-bug",
+        "https://coinmarketcap.com/academy/article/zec-jumps-12-percent-zcash-ironwood-counterfeit-proof",
+        "https://coinmarketcap.com/community/articles/6a4dfb55a360755a90ed4ce9/",
+        "https://www.kucoin.com/news/flash/zec-rises-16-amid-zcash-security-upgrade-progress"
+      ],
+      "latencyMs": 42160,
+      "model": "deepseek-v4-pro",
+      "promptTokens": 20771,
+      "completionTokens": 4187,
+      "totalTokens": 24958,
+      "orderIntentId": null
+    },
+    {
+      "ts": "2026-07-15T11:19:08.900Z",
+      "id": "a9c09fa0-1906-42de-8ec7-c569e8fd6a99",
+      "symbol": "ZECUSDT",
+      "consulted": true,
+      "action": "BUY",
+      "confidence": 72,
+      "reason": "флагов нет",
+      "flags": null,
+      "news": "ZEC на позитивном фоне: Ironwood-апгрейд 28 июля, AI-аудит без критичных багов, shielded-балансы на ATH, Multicoin Capital накапливает позицию, макро поддержка от CPI ниже прогнозов",
+      "sources": [
+        "https://www.ainvest.com/news/zcash-supply-milestone-ironwood-upgrade-drive-privacy-narrative-2607/",
+        "https://www.ainvest.com/news/zec-price-action-tether-market-dynamics-drive-2026-crypto-outlook-2607/",
+        "https://www.bitget.fit/news/detail/12560605505055",
+        "https://www.itbitget.com/news/detail/12560605505752",
+        "https://bingx.com/ar/news/post/why-is-zec-up-today-july-ironwood-upgrade-hype-meets-privacy-rotation"
+      ],
+      "latencyMs": 30006,
+      "model": "deepseek-v4-pro",
+      "promptTokens": 19025,
+      "completionTokens": 2581,
+      "totalTokens": 21606,
+      "orderIntentId": null
+    },
+    {
+      "ts": "2026-07-15T11:31:18.617Z",
+      "id": "5581a857-763c-4977-869b-823881f24ed4",
+      "symbol": "ZECUSDT",
+      "consulted": true,
+      "action": "BUY",
+      "confidence": 78,
+      "reason": "флагов нет — чистый momentum-пробой в 4h-аптренде, ADX 47.2, объём подтверждён, RSI 72 без экстремума, новостной фон нейтрально-позитивный",
+      "flags": null,
+      "news": "CPI США охладился до 3.5%, крипторынок в плюсе; Ironwood-апгрейд Zcash 28 июля — без негатива по ZEC",
+      "sources": [
+        "https://coinmarketcap.com/academy/article/zcash-ironwood-upgrade-july-28-orchard-bug",
+        "https://www.bitmart.com/zh-CN/news/detail/zcash-zec-12-92642?slug=flash",
+        "https://coinmarketcap.com/academy/article/zec-jumps-12-percent-zcash-ironwood-counterfeit-proof",
+        "https://coinmarketcap.com/community/articles/6a4dfb55a360755a90ed4ce9/",
+        "https://www.kucoin.com/news/flash/zcash-locks-ironwood-upgrade-for-july-28-at-block-height-3-428-143"
+      ],
+      "latencyMs": 40423,
+      "model": "deepseek-v4-pro",
+      "promptTokens": 28174,
+      "completionTokens": 3153,
+      "totalTokens": 31327,
+      "orderIntentId": "fc81fb63-7454-4035-9a12-29995c55fbdc"
+    }
+  ],
+  "auditLog": [
+    {
+      "ts": "2026-07-15T11:15:40.302Z",
+      "id": "0c09149d-8580-4318-b5f8-6b0cb4a44ded",
+      "level": "info",
+      "action": "capital_entry_recorded",
+      "meta": {
+        "kind": "initial",
+        "amountUsdt": 133.93,
+        "declaredUsdt": 133.93,
+        "exchangeEquityUsdt": 133.93078981,
+        "netContributedUsdt": 133.93
+      }
+    },
+    {
+      "ts": "2026-07-15T11:19:08.912Z",
+      "id": "98cecf02-6e5f-474b-b9b9-98064533cc75",
+      "level": "info",
+      "action": "ai_decision",
+      "meta": {
+        "news": "ZEC на позитивном фоне: Ironwood-апгрейд 28 июля, AI-аудит без критичных багов, shielded-балансы на ATH, Multicoin Capital накапливает позицию, макро поддержка от CPI ниже прогнозов",
+        "flags": null,
+        "action": "BUY",
+        "reason": "флагов нет",
+        "symbol": "ZECUSDT",
+        "sources": [
+          "https://www.ainvest.com/news/zcash-supply-milestone-ironwood-upgrade-drive-privacy-narrative-2607/",
+          "https://www.ainvest.com/news/zec-price-action-tether-market-dynamics-drive-2026-crypto-outlook-2607/",
+          "https://www.bitget.fit/news/detail/12560605505055",
+          "https://www.itbitget.com/news/detail/12560605505752",
+          "https://bingx.com/ar/news/post/why-is-zec-up-today-july-ironwood-upgrade-hype-meets-privacy-rotation"
+        ],
+        "consulted": true,
+        "confidence": 72,
+        "minConfidence": 75,
+        "strictAfterLoss": false
+      }
+    },
+    {
+      "ts": "2026-07-15T11:19:10.014Z",
+      "id": "4c77e3e2-9b2a-4e38-a2a4-7206cc90e5f6",
+      "level": "info",
+      "action": "tick_skip_regime",
+      "meta": {
+        "reason": "downtrend_4h",
+        "symbol": "ETHFIUSDT",
+        "diagnostics": {
+          "atr": 0.005987357060301358,
+          "mark": 0.413,
+          "adx14": 24.328343107782985,
+          "ema20": 0.39926851522247386,
+          "ema50": 0.39922698597125655,
+          "rsi14": 69.751311484985,
+          "ema200": 0.4020641447964362,
+          "ema20_4h": 0.4015537137332881,
+          "ema50_4h": 0.40201177035715535,
+          "rsi14Prev": 68.88580812038063,
+          "trend4hUp": 0,
+          "atrPercent": 1.4497232591528713,
+          "swingLow4h": 0.3764,
+          "ema50Slope4h": -0.0007529491897997898,
+          "candleAgeMinutes": 19.1669,
+          "lastCandleOpenTime": 1784113200000
+        }
+      }
+    },
+    {
+      "ts": "2026-07-15T11:21:30.960Z",
+      "id": "170f41e9-8947-49b6-99bc-1676c5166f5e",
+      "level": "info",
+      "action": "scanner_search_cooldown",
+      "meta": {
+        "resumeAt": "2026-07-15T11:28:30.998Z"
+      }
+    },
+    {
+      "ts": "2026-07-15T11:24:30.941Z",
+      "id": "840447aa-7e34-421e-9d62-a024f2abaa95",
+      "level": "info",
+      "action": "scanner_search_cooldown",
+      "meta": {
+        "resumeAt": "2026-07-15T11:28:30.998Z"
+      }
+    },
+    {
+      "ts": "2026-07-15T11:27:30.969Z",
+      "id": "de083f1f-7342-4b8a-bef1-a9e1cdc82e4b",
+      "level": "info",
+      "action": "scanner_search_cooldown",
+      "meta": {
+        "resumeAt": "2026-07-15T11:28:30.998Z"
+      }
+    },
+    {
+      "ts": "2026-07-15T11:31:18.623Z",
+      "id": "f464f81c-b887-4a87-bb44-83f2b856f403",
+      "level": "info",
+      "action": "ai_decision",
+      "meta": {
+        "news": "CPI США охладился до 3.5%, крипторынок в плюсе; Ironwood-апгрейд Zcash 28 июля — без негатива по ZEC",
+        "flags": null,
+        "action": "BUY",
+        "reason": "флагов нет — чистый momentum-пробой в 4h-аптренде, ADX 47.2, объём подтверждён, RSI 72 без экстремума, новостной фон нейтрально-позитивный",
+        "symbol": "ZECUSDT",
+        "sources": [
+          "https://coinmarketcap.com/academy/article/zcash-ironwood-upgrade-july-28-orchard-bug",
+          "https://www.bitmart.com/zh-CN/news/detail/zcash-zec-12-92642?slug=flash",
+          "https://coinmarketcap.com/academy/article/zec-jumps-12-percent-zcash-ironwood-counterfeit-proof",
+          "https://coinmarketcap.com/community/articles/6a4dfb55a360755a90ed4ce9/",
+          "https://www.kucoin.com/news/flash/zcash-locks-ironwood-upgrade-for-july-28-at-block-height-3-428-143"
+        ],
+        "consulted": true,
+        "confidence": 78,
+        "minConfidence": 75,
+        "strictAfterLoss": false
+      }
+    },
+    {
+      "ts": "2026-07-15T11:31:19.610Z",
+      "id": "71ff184f-5fae-4069-bb72-ec2a15f85049",
+      "level": "info",
+      "action": "buy_dust_written_off",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "stepSize": 0.001,
+        "buyDustBase": 0.0005981884999999992
+      }
+    },
+    {
+      "ts": "2026-07-15T11:31:19.633Z",
+      "id": "a000edec-5247-455e-a1f1-e0216422ae88",
+      "level": "info",
+      "action": "spot_order_recorded",
+      "meta": {
+        "ai": "BUY",
+        "side": "BUY",
+        "symbol": "ZECUSDT",
+        "orderId": "C02__706039573376827392031",
+        "confidence": 78,
+        "slippagePct": -0.019284712482470837,
+        "orderIntentId": "fc81fb63-7454-4035-9a12-29995c55fbdc",
+        "idempotencyKey": "spot-BUY-67492fc69d48c1f168bd7f7657a9d0a2"
+      }
+    },
+    {
+      "ts": "2026-07-15T11:31:19.639Z",
+      "id": "ca9f2fce-ac2b-4917-91a1-3e4429f7a5d0",
+      "level": "info",
+      "action": "scanner_entered",
+      "meta": {
+        "adx": 47.13983445753539,
+        "score": 86,
+        "symbol": "ZECUSDT",
+        "returnPct": 12.018853102906512
+      }
+    },
+    {
+      "ts": "2026-07-15T11:33:31.020Z",
+      "id": "57dd1d7b-3ced-4501-962a-ad958c66bb30",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 577.54083,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 571.82,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T11:36:31.242Z",
+      "id": "9d69b74b-0923-4f75-a62c-835d2badee6e",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 577.54083,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 572.56,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T11:39:31.278Z",
+      "id": "47979d78-7db2-46af-8b77-870d0157f947",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 577.54083,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 571.62,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T11:42:31.263Z",
+      "id": "1200fdcf-302b-4618-8fd8-48f22042bc83",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 577.54083,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 573.63,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T11:45:31.300Z",
+      "id": "909b09be-7511-42db-8dd0-88ab8a1b75d3",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 577.54083,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 572.6,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T11:48:31.240Z",
+      "id": "bd5c5e81-8c4b-4b3b-a7e6-f3e1c66fd075",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 577.54083,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 572.4,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T11:51:31.250Z",
+      "id": "4e0c8a2e-4fdf-4494-b987-d5d036f44808",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 577.54083,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 571.56,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T11:54:31.228Z",
+      "id": "eb0b4cbf-a4c0-406b-9437-31b3adbaff83",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 577.54083,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 572.18,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T11:57:31.295Z",
+      "id": "8433f1f1-5907-4452-bd00-e930e4153555",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 577.54083,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 576.61,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T12:00:31.264Z",
+      "id": "8e5c04da-5319-4aa5-bd1e-eb37510a75d4",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 577.54083,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 574.46,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T12:03:31.243Z",
+      "id": "7d71dd37-2e22-49c8-a11c-a160ea7418d5",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 577.54083,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 574,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T12:06:31.227Z",
+      "id": "4aa3ad92-77f0-4ae9-97b9-547e2180f067",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 577.54083,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 573,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T12:09:31.307Z",
+      "id": "0071945d-c3c3-4cab-b070-939d0dfe6ace",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 577.54083,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 571.75,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T12:12:31.290Z",
+      "id": "d78dd866-9d35-45f8-9ac1-3946a3b9b5c9",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 577.54083,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 572.18,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T12:15:31.308Z",
+      "id": "ec5a29de-d7de-4d57-9e51-fe722ce05a5b",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 577.54083,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 575,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T12:18:31.091Z",
+      "id": "0d237806-a448-488e-8e6b-ba0cc901f68e",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 577.54083,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 574.79,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T12:21:31.451Z",
+      "id": "cc37be7f-f8ba-47b3-af78-74247c32368b",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 577.54083,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 572.6,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T12:24:31.089Z",
+      "id": "0dbcce11-43bc-47d2-8130-d9ac7104979e",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 577.54083,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 571.75,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T12:27:31.365Z",
+      "id": "ebe39ce6-552e-46e2-8884-f25acbe6f32f",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 577.54083,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 572.49,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T12:30:31.373Z",
+      "id": "bd2e1d3e-19a9-44c3-8241-8558a5341946",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 577.54083,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 577.05,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T12:33:31.138Z",
+      "id": "405fed0d-ed50-4f44-be33-f380d717acb2",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 577.54083,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 574.82,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T12:36:31.222Z",
+      "id": "6ad2d0d5-e6cd-4e0b-b455-78ac2b919572",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 577.54083,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 575.91,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T12:39:31.408Z",
+      "id": "9620e2f6-e7ce-439f-9872-a7e924e93370",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 577.54083,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 574.88,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T12:42:31.182Z",
+      "id": "76912339-6b15-4152-8ce4-4277934fd24a",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 577.54083,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 575.56,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T12:45:31.391Z",
+      "id": "6beb0197-6d11-4b25-820a-03a92ffecff0",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 577.54083,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 574.9,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T12:48:31.394Z",
+      "id": "603154c0-2a46-42e6-ba71-f908e7755edb",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 577.54083,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 575.6,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T12:51:31.185Z",
+      "id": "f4d3dddc-3a27-4953-8b0b-02496c82cdbe",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 580.4,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 580.4,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T12:54:31.468Z",
+      "id": "3bd547aa-bf1d-453e-8ed4-5ac03c634676",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 584.52,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 584.52,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T12:57:31.193Z",
+      "id": "4aacb522-00b3-4cfa-b73a-f364d6c17a4a",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 584.83,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 584.83,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T13:00:31.158Z",
+      "id": "9f78565e-8bb7-4823-8c23-3a792bdb509b",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 584.83,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 584.25,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T13:03:31.417Z",
+      "id": "0eb573fd-6400-44ca-8f91-a3e35a3b1197",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 584.83,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 582.94,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T13:06:31.198Z",
+      "id": "8942eced-668b-4149-8c37-3b9d7090151e",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 584.83,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 581.66,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T13:09:31.431Z",
+      "id": "5aea8134-c69f-47d4-8cb9-f530ff34a910",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 584.83,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 581.17,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T13:12:31.412Z",
+      "id": "996b3841-f850-4a38-b4a3-512fe4344d25",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 584.83,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 579.59,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T13:15:31.330Z",
+      "id": "afa90783-8cf7-43b2-861d-0227a7048268",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 584.83,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 580.96,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T13:18:31.473Z",
+      "id": "12993c5f-1296-4fcd-bfba-b189bcb21979",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 584.83,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 582.91,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T13:21:31.498Z",
+      "id": "2092598a-8769-40ba-931b-4f2014570367",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 584.83,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 583.19,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T13:24:31.588Z",
+      "id": "07f56f33-dfc5-4826-8709-6324dd0c77af",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 584.83,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 582.96,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T13:27:31.509Z",
+      "id": "b2932de0-3a42-4bf4-bacd-85b975804267",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 585.49,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T13:30:31.286Z",
+      "id": "d2c01603-7f38-44f3-9969-06d0e14328a8",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 584.73,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T13:33:31.484Z",
+      "id": "fa07d144-7877-45b3-9f75-0eb5732fbfca",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 583.61,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T13:36:31.265Z",
+      "id": "fa46e5d6-a887-4613-a474-a60ff9fc89df",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 581.87,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T13:39:31.493Z",
+      "id": "59b49fd2-f04c-400e-a4c1-71c144249b0d",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 579.74,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T13:42:31.510Z",
+      "id": "f6c395ad-e327-4c16-afba-256094307f52",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 579.62,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T13:45:31.330Z",
+      "id": "efef854e-0663-4f3c-8194-ea3715dfd37d",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 577.34,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T13:48:31.273Z",
+      "id": "9c2220b8-b49c-4c9b-baca-851ef3c816cc",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 574.67,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T13:51:31.287Z",
+      "id": "59aefd85-dd1b-4079-85db-ade4b2b2de78",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 576.83,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T13:54:31.537Z",
+      "id": "1553479e-7704-47cf-a62c-f74876e07ca5",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 577.32,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T13:57:31.350Z",
+      "id": "40c61222-bfd0-48c7-8d74-648c07fda131",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 579.62,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T14:00:31.315Z",
+      "id": "99d6e14d-41c0-462b-9d0c-a84ae652ca50",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 580.96,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T14:03:31.351Z",
+      "id": "ed86905b-54f5-4bdb-bd04-10bff3a500da",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 580.63,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T14:06:31.568Z",
+      "id": "07a63f97-a237-4489-85c5-aa34fce8ba54",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 582.3,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T14:09:31.326Z",
+      "id": "46b471f9-fe5c-4adc-b853-70de7e37dbc7",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 581.83,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T14:12:31.546Z",
+      "id": "96dccf12-31af-4dc4-9bc6-0b82ff32b2c7",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 580.8,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T14:15:31.345Z",
+      "id": "764e6913-47dc-414f-9d1c-012cc2066b95",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 580.23,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T14:18:31.537Z",
+      "id": "f98ff4af-3b97-4288-8907-89cd3c2f2c4c",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 581.21,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T14:21:31.543Z",
+      "id": "a3aac02e-ba01-44b4-b44d-359d77a45c1f",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 580.6,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T14:24:31.599Z",
+      "id": "1a2c9e07-9b5d-4687-996a-3702b9043d09",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 578.92,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T14:27:31.685Z",
+      "id": "73ebbb48-e93d-4c23-89b7-b078da72f6ab",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 580.84,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T14:30:31.949Z",
+      "id": "b844f4f8-38f9-4cdb-8194-69cea7c2ac36",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 580.06,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T14:33:31.396Z",
+      "id": "8b05aa43-cbf2-4390-ad47-f2c183b2369f",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 580.78,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T14:36:31.596Z",
+      "id": "eaa743f0-d043-448e-90ba-03a5b883085f",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 578.64,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T14:39:31.597Z",
+      "id": "a32ed9aa-ff38-4d4f-bdeb-f0164de88452",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 577.87,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T14:42:31.557Z",
+      "id": "a5e04aca-d85c-4a66-b8a4-5bfcb716148c",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 577.48,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T14:45:31.571Z",
+      "id": "ce13a090-ba0d-4d70-963c-b9dfdb4520a2",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 575.9,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T14:48:31.619Z",
+      "id": "abbd15b4-95ac-4904-8f69-7b0610163327",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 575,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T14:51:31.478Z",
+      "id": "2c6f0ce1-9eb3-47a2-9f59-6bed8e3fbffa",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 575.85,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T14:54:31.617Z",
+      "id": "4104f5c2-c4da-4d81-93a2-0323a6f80d6d",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 577.81,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T14:57:31.560Z",
+      "id": "8199bdc9-500a-4b74-b124-d94183523cb2",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 577.61,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T15:00:31.592Z",
+      "id": "844d8707-4f5d-4d81-8dd8-e3a3a14aff25",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 576.63,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T15:03:31.590Z",
+      "id": "e6374f91-8435-431f-bb3a-cd083459fbb7",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 574.81,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T15:06:31.397Z",
+      "id": "7395b076-70fc-4109-ae97-a71258814d21",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 575.54,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T15:09:31.620Z",
+      "id": "cf0be9a2-f16f-4587-808c-eb96bb4d46aa",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 575.99,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T15:12:31.684Z",
+      "id": "99e32be0-5332-402f-aee0-08114a216aa9",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 575.12,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T15:15:31.670Z",
+      "id": "db6b61ed-0815-471f-8bcc-062a6e6953c6",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 573.15,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T15:18:31.901Z",
+      "id": "b6228926-3176-4756-98fa-0b49dc42ddf7",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 572.51,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T15:21:31.524Z",
+      "id": "62afebc5-ac81-4bbb-ac34-1c48c4f620c7",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 572.04,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T15:24:31.704Z",
+      "id": "58b3c578-0fc1-414c-9add-35cdbc5a98bc",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 572.88,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T15:27:31.700Z",
+      "id": "6cccf202-aa89-4a0b-a805-ec1bbc963f5e",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 573.18,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T15:30:31.872Z",
+      "id": "f7174494-ee7f-4b6e-abbf-a0e24936aa92",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 572.1,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T15:33:31.731Z",
+      "id": "28cbf74c-ca19-4c8f-8036-f7a1923b9561",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 572.8,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T15:36:31.570Z",
+      "id": "776b7c9c-116e-438b-a763-bb6fce5338f8",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 573.16,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T15:39:31.548Z",
+      "id": "7888c2fc-f086-410b-bd87-1af4ad41a103",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 572.59,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T15:42:31.540Z",
+      "id": "3c50c1db-e81c-463c-8347-a1ec14414dbc",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 573,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T15:45:31.790Z",
+      "id": "f82d9565-df9f-4713-acb0-a7373c7742a0",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 574.59,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T15:48:31.746Z",
+      "id": "b339ae0b-9645-4a12-9fae-ebbc5ef28176",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 575.09,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T15:51:31.835Z",
+      "id": "42a9c163-357d-4420-8f95-41b377c066cb",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 574.91,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T15:54:31.529Z",
+      "id": "4e202a93-a60a-4eaa-90ba-df7b8d4ccc61",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 574.94,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T15:57:31.536Z",
+      "id": "e8254ced-c0b4-45bb-ab56-39f466b35481",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 574.97,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T16:00:31.609Z",
+      "id": "46dfef7b-7fb7-4442-85b3-93819ea18483",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 574.12,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T16:03:31.549Z",
+      "id": "73e91c30-d68e-46aa-9fd0-b3c2e584304c",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 573.67,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T16:06:32.286Z",
+      "id": "5467eced-8a83-4231-926d-e6022b359b6e",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 572.46,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T16:09:32.286Z",
+      "id": "5147e15f-5610-43e3-8f37-5a85a698afdf",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 573.5,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T16:12:31.822Z",
+      "id": "d34664f8-edc7-461f-8d44-16b9ae24ea47",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 572.49,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T16:15:31.620Z",
+      "id": "87b80711-f579-4c61-92ed-50ca4c0d5bed",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 574.73,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T16:18:31.868Z",
+      "id": "3df6dd49-af22-4f6d-8363-449375b84b84",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 574.38,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T16:21:31.865Z",
+      "id": "5869dbca-a944-4af1-8e0a-228a8985478d",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 574.12,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T16:24:31.672Z",
+      "id": "73d80ff8-36e3-4125-b987-974668bf90ff",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 574.55,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T16:27:31.664Z",
+      "id": "a8a1b669-9d8e-4a5e-98e7-cf6f4c8166ca",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 577.51,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T16:30:31.692Z",
+      "id": "a56b3540-17c9-492c-957a-347346146bbe",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 576.13,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T16:33:32.009Z",
+      "id": "7692ecea-77d3-460a-8a3e-830ac740aca7",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 573.5,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T16:36:31.955Z",
+      "id": "981d5430-9a78-45b7-90cc-c7b169bf90c1",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 568.32,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T16:42:26.435Z",
+      "id": "26e60250-0969-4eb4-b552-ccbb2cc02d84",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 572.64,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T16:45:25.906Z",
+      "id": "c5da04ef-42ce-4f67-8d1c-6108262d9394",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 574.24,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T16:48:25.949Z",
+      "id": "f9622d69-1f12-46fa-9d88-4eca76d0a064",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 573.13,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T16:51:26.112Z",
+      "id": "d4c8c09f-264d-4841-bfde-9ed178983c70",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 572.46,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T16:54:26.154Z",
+      "id": "c23c4e95-c2be-411e-80fe-c65f5dbae9a5",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 572.53,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T16:57:26.141Z",
+      "id": "db366bf4-4d48-4ee9-bf88-ffbe48cba944",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 571.92,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T17:00:26.179Z",
+      "id": "bf26309a-ee47-44ed-88fd-e40306190b72",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 572.26,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T17:03:26.134Z",
+      "id": "d9abcbde-11d6-42e3-90ba-9d4dc1472018",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 572.59,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T17:06:25.955Z",
+      "id": "14ababcb-b113-4cea-8e37-3de37ddf1e2c",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 574.47,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T17:09:26.195Z",
+      "id": "27fe317f-42eb-4782-a61b-699361e9cf77",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 574.78,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T17:12:26.222Z",
+      "id": "134f5406-6804-4398-83b2-e773df299b95",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 575.34,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T17:15:26.254Z",
+      "id": "01a382be-0933-4875-bdc8-32ea453535ae",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 574.15,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T17:18:26.171Z",
+      "id": "5f84574e-cb9c-4a0a-a0d4-d40de4983d7b",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 572.84,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T17:21:26.167Z",
+      "id": "5a18ab4e-0ebd-4dab-9660-9f9804f5139f",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 574.83,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T17:24:25.988Z",
+      "id": "3a9b532e-d137-460b-8c6b-add9651e0fa5",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 575.22,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T17:27:26.212Z",
+      "id": "42afafae-4612-4200-b4d7-516462e8f540",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 573.84,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T17:30:26.175Z",
+      "id": "1b09dee0-5153-4696-8d23-30b604704bd2",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 574,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T17:33:26.215Z",
+      "id": "46ddd0a9-9405-43c5-af76-042bebedf619",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 572.08,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T17:36:26.201Z",
+      "id": "db74b31c-11ef-49f1-a664-dd11ecc0d639",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 571.62,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T17:39:26.203Z",
+      "id": "3a972b8b-d8bc-4bad-a56d-f2d05e08a9cb",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 573.09,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T17:42:27.094Z",
+      "id": "9f015797-3a90-47da-9976-eab24d2c8177",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 572.66,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T17:45:26.190Z",
+      "id": "76ae490e-c1d9-4e1a-aa68-b1905beb3813",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 575.71,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T17:48:25.957Z",
+      "id": "1334d5bc-7bef-48cb-a03d-29913a7ebfd4",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 572.34,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T17:51:02.339Z",
+      "id": "48591c08-5538-42fc-9cf6-4bf8ca0c3fcb",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 573.78,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T17:51:47.312Z",
+      "id": "f0fda2a3-74b9-49a9-b476-b981b8441507",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 573.2,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T17:52:32.310Z",
+      "id": "cfd46db4-a702-4158-add3-6b24672ceb31",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 573.2,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T17:53:18.710Z",
+      "id": "8584cc8a-4b83-4231-bf8a-49a41c8f3b00",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 574.34,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T17:54:02.546Z",
+      "id": "c51a2f83-001a-47df-acda-6879f385f287",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 574.35,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T17:54:47.327Z",
+      "id": "caec85fa-fcaf-4a79-82f9-faeec32f258a",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 573.59,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T17:55:32.351Z",
+      "id": "fe025c10-41a6-411a-b76a-14bb311d6108",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 573.59,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T17:56:18.241Z",
+      "id": "fbd17275-37f8-4b34-bf23-3cf661a84963",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 575.13,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T17:57:02.577Z",
+      "id": "7c5ecbc0-c433-47fa-aa1f-ef36952bd124",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 574.9,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T17:57:47.372Z",
+      "id": "fb201691-995c-4c14-b72a-639eddb46c2b",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 574.89,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T17:58:32.365Z",
+      "id": "0817982e-fcea-43d4-bf7f-1202f8112f9d",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 574.66,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T17:59:18.561Z",
+      "id": "d5ff85de-1074-435f-b45a-abd4be21cc40",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 574.5,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T18:00:02.628Z",
+      "id": "46a149a9-4e4f-4d9b-9756-9e7e346f559d",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 574.5,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T18:00:47.634Z",
+      "id": "e27ad8da-4de9-49d6-9e87-e7882fc91b4d",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 573.94,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T18:01:32.633Z",
+      "id": "30c10958-71f5-4617-9d4c-1511bcc7a9f9",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 573.94,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T18:02:18.284Z",
+      "id": "eb406bb1-9a72-4498-8d69-27917ce07776",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 574.17,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T18:03:02.386Z",
+      "id": "51bf08a9-5c3e-4f0e-bffa-3b223084dca9",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 573.79,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T18:03:47.622Z",
+      "id": "136cdf90-0ed8-4ecb-ba7a-40b5d0866497",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 573.79,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T18:04:32.391Z",
+      "id": "59282b2f-df28-4dbf-9c77-2f42cea19e26",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 574,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T18:05:18.247Z",
+      "id": "8de4dc8d-68e6-4736-81a0-85efd30a6831",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 574.44,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T18:06:02.398Z",
+      "id": "26e2065c-6a12-49e6-bb31-ab43f7547533",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 574.41,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T18:06:47.415Z",
+      "id": "70803dc8-7291-4ebc-910d-0659fac55475",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 573.63,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T18:07:32.430Z",
+      "id": "a7b1fbd7-8576-4e2a-9748-b1a6aac9cff2",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 573.29,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T18:08:18.535Z",
+      "id": "60c4795c-e0a9-4b36-9db2-8c90b99faf35",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 574.02,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T18:09:02.431Z",
+      "id": "a0ce032f-860f-4103-bb32-b444bd2de019",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 574.02,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T18:09:47.670Z",
+      "id": "e7876726-8767-41df-b78e-d05f805f7451",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 574.74,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T18:10:32.434Z",
+      "id": "b78a302f-b5ba-434e-8b40-4e6425a9d118",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 575.06,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T18:11:18.532Z",
+      "id": "78dfa078-fe12-441d-b781-c6901af30f61",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 575.62,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T18:12:02.723Z",
+      "id": "5eeacac0-2667-4c30-bbe0-9de246314f91",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 574.81,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T18:12:47.460Z",
+      "id": "c44445f1-089f-46aa-96bc-05c19694949d",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 574.81,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T18:15:19.859Z",
+      "id": "9e9deb0d-4f6f-4bdc-9cc1-29420f90dc7a",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 572.63,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T18:16:04.857Z",
+      "id": "ef5496a7-ffba-4d76-b5b4-d9570267e0cc",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 573.54,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T18:16:49.863Z",
+      "id": "b90f234a-3c87-4f5e-943a-1298aa40878b",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 573.77,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T18:17:35.189Z",
+      "id": "61116d5c-fe6c-435d-9e58-1428fc577c71",
+      "level": "warn",
+      "action": "autotrade_blocked_kill_switch",
+      "meta": {
+        "reason": "ai_deposit_exhausted",
+        "currency": "USD",
+        "isAvailable": true,
+        "totalBalance": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T18:17:35.382Z",
+      "id": "8938bcd0-5c80-4960-b66d-8267fdc5cb89",
+      "level": "info",
+      "action": "autotrade_entries_blocked",
+      "meta": {
+        "utc": "2026-07-15T18:17:34.481Z",
+        "until": null,
+        "reason": null
+      }
+    },
+    {
+      "ts": "2026-07-15T18:17:35.752Z",
+      "id": "71402423-ced2-4a32-8ab3-d0d8998a03fa",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 573.74,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T18:18:19.875Z",
+      "id": "dee05e7a-0e18-4960-ba6f-2a4b84b84d60",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 573,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T18:19:04.917Z",
+      "id": "2b75a936-9872-4e85-a2cc-d5eb916212d2",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 573.49,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T18:19:49.910Z",
+      "id": "3f6e3b5b-2db2-4457-a205-77b4fcbe2543",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 573.49,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T18:21:59.821Z",
+      "id": "761dbfca-ed60-465e-840f-9ac34188b774",
+      "level": "info",
+      "action": "capital_entry_recorded",
+      "meta": {
+        "kind": "sync",
+        "amountUsdt": 0,
+        "declaredUsdt": 133.71,
+        "exchangeEquityUsdt": 134.06428854,
+        "netContributedUsdt": 133.93
+      }
+    },
+    {
+      "ts": "2026-07-15T18:22:17.129Z",
+      "id": "264d10b5-fb02-40f1-b281-5f9490d376d7",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 571.76,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T18:23:01.900Z",
+      "id": "c464936d-462d-4af9-a283-b2b69e3eff43",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 572,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T18:23:47.154Z",
+      "id": "2eb87c34-8fca-42f4-9e69-5c26c51c5b2c",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 572,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T18:24:33.036Z",
+      "id": "9e9e1cc5-911f-4401-a4ed-0c2ece3d8949",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 571.22,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T18:25:17.154Z",
+      "id": "fc087d67-8b8a-4ff3-8f91-d428cb3f694e",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 571.38,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T18:26:02.174Z",
+      "id": "5e08e916-78a3-4b2f-90f1-dc1f6ca5f51e",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 571.38,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T18:26:47.167Z",
+      "id": "524fcf98-23b0-434a-bc4b-38c782ee5726",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 571.97,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T18:27:32.812Z",
+      "id": "b7d917d8-aa4e-4ce1-82c9-789cbcecccd2",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 572.37,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T18:28:17.171Z",
+      "id": "156edfcd-32c2-45be-8315-87dc194b12b3",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 572.66,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T18:29:01.952Z",
+      "id": "f92fb2f3-31ec-4a48-a72e-571983240b0a",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 573.18,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T18:29:47.183Z",
+      "id": "d307edf6-5fe2-4c9f-9d4b-485b899205b4",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 573.49,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T18:30:32.817Z",
+      "id": "646781f6-fdd6-49c5-b412-c004ddfd22ae",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 573.38,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T18:31:17.188Z",
+      "id": "8df9a0f5-4544-4872-8d9b-47a2ef53428d",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 573,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T18:32:01.967Z",
+      "id": "9a6c3b59-1ba1-4c3a-b200-46a76ac63e7a",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 572.2,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T18:32:47.206Z",
+      "id": "72badc66-a2fc-42be-a22a-b2a9dc2ef6ee",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 572.2,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T18:33:33.053Z",
+      "id": "ef9f35ed-7ca8-4b2d-8e6e-9509ef0603b0",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 571.57,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T18:34:17.196Z",
+      "id": "fae830fb-5499-4c39-ade8-2ab36b94e175",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 571.57,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T18:35:01.984Z",
+      "id": "14f56de9-030a-4a92-ba9b-ae630430ba66",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 572.41,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T18:35:47.209Z",
+      "id": "70889576-151a-4dcd-bd5b-1565819e01b6",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 572.57,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T18:36:33.117Z",
+      "id": "4368d0b3-b363-406b-931e-67f25e1e8bfd",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 572.57,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T18:37:17.304Z",
+      "id": "82ebc7da-3113-4ea9-9a26-8d75796b4d0b",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 572.62,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T18:38:02.016Z",
+      "id": "a6b70742-557f-4f06-911f-dd24b71199f0",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 572.85,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T18:38:47.239Z",
+      "id": "e999c0b3-cc9f-4796-a3e1-cb3585425511",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 572.85,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T18:39:33.611Z",
+      "id": "1fd4696a-1e7a-4448-92f3-1d72c8087c0f",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 572.61,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T18:40:17.286Z",
+      "id": "af07217a-14c6-48da-8f72-652281de4f0c",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 572.61,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T18:41:02.276Z",
+      "id": "741832dd-886e-4ed5-935d-c4115a2eca7a",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 572.78,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T18:41:47.281Z",
+      "id": "5a15daec-498f-4d67-bb31-f7f5d3de3856",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 573.03,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T18:42:32.860Z",
+      "id": "44cdf4e3-8771-4e9c-91f4-3615b757ea04",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 573.01,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T18:43:17.049Z",
+      "id": "8270242f-e5b3-4d7b-8a2b-534c281b763d",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 573.01,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T18:44:02.047Z",
+      "id": "6247602d-c5dc-401b-9af7-793a23bd13db",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 573.45,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T18:44:47.292Z",
+      "id": "2fe3ff1f-4a1e-4da4-b3eb-78697bce1cbf",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 573.37,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T18:45:32.859Z",
+      "id": "e193200e-e2db-4253-b2eb-0e4a5ae6cdf1",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 573.04,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T18:46:17.286Z",
+      "id": "5e24ba9d-eba1-43b3-af03-159b1a1d0fe9",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 573.04,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T18:47:02.056Z",
+      "id": "75c521a9-a67b-4ef6-b6d7-20bd9b865516",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 573.86,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T18:47:47.293Z",
+      "id": "460e77d3-0d5d-4c11-b531-90a6abe6e308",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 573.27,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T18:48:32.891Z",
+      "id": "ca43c296-7af2-4076-a2bc-6865b58b6a25",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 573.27,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T18:49:17.302Z",
+      "id": "44a2e18e-6282-4b30-a533-c329841d2455",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 572.36,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T18:50:02.091Z",
+      "id": "beed2695-e642-4ccb-9064-0a72b2f733bf",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 572.51,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T18:50:47.346Z",
+      "id": "d03eadda-55ee-40d9-9aaa-221a204b2145",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 570.51,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T18:51:33.193Z",
+      "id": "03a57373-f56a-4e15-b55c-a8c2abd4095e",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 570.51,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T18:52:17.331Z",
+      "id": "41967473-8ecf-4a19-9758-1233288b6d8d",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 569.38,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T18:53:02.280Z",
+      "id": "f78b5ca3-2856-421f-9601-e4eb99f170a4",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 569.66,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T18:53:48.649Z",
+      "id": "844804b6-6cb2-45b6-aca2-786db0d5ae53",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 570.18,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T18:54:32.914Z",
+      "id": "625bbdcd-1a1f-415c-b2d9-084d64ee84d6",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 570.36,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T18:55:17.351Z",
+      "id": "82e5ee08-3b0a-4ec2-bf73-5cfbadb97b05",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 570.36,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T18:56:02.347Z",
+      "id": "2c1db023-5be3-4944-9cda-ace0fee967c5",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 570.68,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T18:56:47.654Z",
+      "id": "e71fecb6-9de1-491e-93eb-489f75f7ea3e",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 570.58,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T18:57:34.166Z",
+      "id": "9f8a9c4a-2b17-4b63-acae-ab759bda79a1",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 570.58,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T18:58:17.359Z",
+      "id": "53dec7bd-9d61-4757-a227-4ff5df602924",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 570.63,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T18:59:02.409Z",
+      "id": "0438d4e8-a126-40db-8799-7e6d197a68f3",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 570.63,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T18:59:47.378Z",
+      "id": "f3c57dba-8231-45e5-9715-124476024c80",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 570.63,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T19:00:33.147Z",
+      "id": "645050c3-9945-4b24-9b1f-6443e124c80a",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 571.13,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T19:01:17.381Z",
+      "id": "546b836c-3693-45b9-9b89-0871f2b2422a",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 571.88,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T19:02:02.391Z",
+      "id": "155eed70-ba8c-489e-9528-340097284d00",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 571.88,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T19:02:47.163Z",
+      "id": "341ae9be-840b-484a-b60f-1413adfa8ff5",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 572.4,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T19:03:32.978Z",
+      "id": "2f05803c-383e-4ca2-8806-846b3ddd9573",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 572.42,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T19:04:17.425Z",
+      "id": "c7154c34-a4a9-43fa-bc2c-c0844bd05128",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 571.36,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T19:05:02.398Z",
+      "id": "4b35fe5c-9342-4b27-abe7-6a58d414a2cd",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 572.1,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T19:05:47.396Z",
+      "id": "feab1d83-ede2-435b-a69d-a36c3dd5a44e",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 572.1,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T19:06:32.939Z",
+      "id": "d9ca093e-f88d-4058-92a1-c50645c6d5a2",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 571.83,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T19:07:17.421Z",
+      "id": "03d0bfdd-1694-4e33-9bc1-b06ad0734488",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 571.32,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T19:08:02.437Z",
+      "id": "5ff35e79-9b9e-4722-89ba-314218300131",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 571.2,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T19:08:47.183Z",
+      "id": "4dc93f2e-2151-4a0b-a9d5-9e43c4ffe0d7",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 571.2,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T19:09:33.117Z",
+      "id": "39d98c0c-0144-46cf-8927-be6bbf6a4145",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 570.46,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T19:10:17.183Z",
+      "id": "65b22065-2a75-498b-bade-8f4cd017dc4a",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 569.64,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T19:11:02.452Z",
+      "id": "7c00692d-f7e0-4505-a8dd-796ab01ef1c9",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 569.64,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T19:11:47.440Z",
+      "id": "62c9b90d-c3f2-433a-b014-1a71cd069b07",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 569.81,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T19:12:33.015Z",
+      "id": "62719c6d-d884-499b-a335-bef6ac528c7a",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 570.17,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T19:13:17.188Z",
+      "id": "fdc8c15f-284c-4913-802e-433fc75017fa",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 570.4,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T19:14:02.211Z",
+      "id": "5c44dc5b-676e-456e-abc3-83923acc88dc",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 570.4,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T19:14:47.462Z",
+      "id": "1c458419-583f-4a61-b76a-5f701fa7d9d8",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 569.69,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T19:15:33.295Z",
+      "id": "dff54ec2-132a-4c46-a2bd-38f0e6e9fff5",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 567,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T19:16:17.269Z",
+      "id": "0cdfa9cf-3961-4821-b643-86a7bb03083e",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 566.54,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T19:17:02.433Z",
+      "id": "3b07fe30-3914-4e57-a356-ee09fc7a809d",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 565.66,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T19:17:47.441Z",
+      "id": "aa8edd5f-6580-4ec6-a7b4-8a3256d98ef4",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 566.14,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T19:18:33.235Z",
+      "id": "46a320a2-1c4f-4a5a-afc1-305fb0019655",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 566.32,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T19:19:17.527Z",
+      "id": "1b5787f6-589c-4930-8b1a-49d79fe4a3fc",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 565.65,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T19:20:02.452Z",
+      "id": "a5109750-90c0-4044-b5e3-ec0891828edd",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 566,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T19:20:47.494Z",
+      "id": "40199a2f-95d5-4fc4-aeed-571f82e7e77a",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 566.42,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T19:21:33.251Z",
+      "id": "38f39ef2-1bfe-4630-a236-d1fa3fb23f49",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 566.29,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T19:22:17.516Z",
+      "id": "770baf05-9591-43e6-af6f-a9543c121fe1",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 565.82,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T19:23:02.495Z",
+      "id": "686cf926-6ad0-4dfd-9112-47829f19a8f6",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 567,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T19:23:47.484Z",
+      "id": "5e70446f-9d0a-42ff-8388-a17598616c23",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 567,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T19:24:33.294Z",
+      "id": "9e1ebe28-021e-4cc5-84b6-832ea6b2b40f",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 566.28,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T19:25:17.491Z",
+      "id": "ddd22a06-fadb-48d5-9cd5-3e849b09746a",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 566.24,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T19:26:02.515Z",
+      "id": "aee8a375-90d2-4eef-8d7d-b2d91a0efea3",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 566.73,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T19:26:47.496Z",
+      "id": "e10fa58b-7a4a-4313-9fbb-05642ab49a82",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 565.86,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T19:27:33.321Z",
+      "id": "166c738c-47c3-411d-a3d0-ff92a7dcf7b5",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 566.33,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T19:28:17.516Z",
+      "id": "abc685b6-a584-4ad9-bbf6-320748035b8c",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 566.33,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T19:29:02.527Z",
+      "id": "d2e1286f-8257-4682-ad33-efe90392c5cb",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 566.28,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T19:29:47.533Z",
+      "id": "7190296b-3034-4494-845c-f6c63d8c5368",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 566.1,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T19:30:33.280Z",
+      "id": "40441054-ba3a-48c4-8614-ecd5baca7bf4",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 566.5,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T19:31:17.545Z",
+      "id": "00ee8307-685c-492c-9a4a-9ef972c73fe6",
+      "level": "info",
+      "action": "tick_hold_position",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "slPrice": 565.64256698,
+        "tp1Done": 0,
+        "tpPrice": 605.30344371,
+        "avgEntry": 577.54083,
+        "peakMark": 585.49,
+        "tp1Price": 593.40518069,
+        "tp2Price": 605.30344371,
+        "markPrice": 565.94,
+        "trailStop": 0
+      }
+    },
+    {
+      "ts": "2026-07-15T19:32:02.539Z",
+      "id": "5261c8fd-4887-4de0-8ea6-bcde3ce6f716",
+      "level": "info",
+      "action": "time_stop_triggered",
+      "meta": {
+        "symbol": "ZECUSDT",
+        "ageHours": 8.011923333333334,
+        "timeStopHours": 8
+      }
+    },
+    {
+      "ts": "2026-07-15T19:32:03.711Z",
+      "id": "6bed5e1c-70f2-40ad-a820-86b5bc416248",
+      "level": "info",
+      "action": "risk_percent_updated",
+      "meta": {
+        "max": 2,
+        "min": 0.5,
+        "symbol": "ZECUSDT",
+        "realizedPnl": -0.563205755000002,
+        "riskPercent": 0.5
+      }
+    },
+    {
+      "ts": "2026-07-15T19:32:03.718Z",
+      "id": "e0357670-d575-4e1e-8cb3-21e2507ea0ae",
+      "level": "info",
+      "action": "spot_order_recorded",
+      "meta": {
+        "side": "SELL",
+        "symbol": "ZECUSDT",
+        "orderId": "C02__706160555085180928031",
+        "exitKind": "time_stop",
+        "isPartial": 0,
+        "orderIntentId": "c52d1431-1c96-4c90-95be-6dffbabcb585",
+        "idempotencyKey": "spot-SELL-3aecfa0a5ccb78b787e6054abb97eb95"
+      }
+    },
+    {
+      "ts": "2026-07-15T19:33:40.491Z",
+      "id": "22302042-864f-4628-8ee8-8ff0659abea3",
+      "level": "info",
+      "action": "tick_skip_regime",
+      "meta": {
+        "reason": "wide_stop",
+        "symbol": "AKEUSDT",
+        "diagnostics": {
+          "atr": 0.00009961609826128987,
+          "mark": 0.0006495,
+          "adx14": 59.10898352491629,
+          "ema20": 0.0005466283972656035,
+          "ema50": 0.0003915086432507418,
+          "rsi14": 62.52427569267521,
+          "ema200": 0.00027621619981175663,
+          "ema20_4h": 0.0003382485116338479,
+          "ema50_4h": 0.00027787991474952507,
+          "rsi14Prev": 60.764998100660385,
+          "slPercent": 23.00602731207618,
+          "trend4hUp": 1,
+          "atrPercent": 15.33735154138412,
+          "swingLow4h": 0.0001832,
+          "ema50Slope4h": 0.00005860881106306174,
+          "maxSlPercent": 3,
+          "candleAgeMinutes": 33.67485,
+          "lastCandleOpenTime": 1784142000000
+        }
+      }
+    },
+    {
+      "ts": "2026-07-15T19:33:41.161Z",
+      "id": "186b6093-a255-4edc-96c8-ad152df2a6bf",
+      "level": "info",
+      "action": "tick_skip_regime",
+      "meta": {
+        "reason": "low_score",
+        "symbol": "ETHFIUSDT",
+        "diagnostics": {
+          "atr": 0.007762039242869576,
+          "mark": 0.4406,
+          "adx14": 39.36168824994089,
+          "ema20": 0.41913306114373927,
+          "ema50": 0.4089432477556544,
+          "rsi14": 74.44528156344111,
+          "score": 47,
+          "ema200": 0.40492698295101376,
+          "lastVol": 323895.71,
+          "avgVol20": 491168.01399999997,
+          "ema20_4h": 0.4085015337418178,
+          "ema50_4h": 0.40492673403244606,
+          "minScore": 55,
+          "rsi14Prev": 77.44894401538637,
+          "score_adx": 15,
+          "score_rsi": -12,
+          "trend4hUp": 1,
+          "atrPercent": 1.7616975131342658,
+          "priorHighN": 0.4474,
+          "swingLow4h": 0.3764,
+          "ema50Slope4h": 0.0026197623023171968,
+          "score_ema200": 8,
+          "score_volume": 0,
+          "score_slope4h": 6,
+          "score_trend4h": 15,
+          "score_breakout": 0,
+          "score_emaStack": 10,
+          "score_pullback": 0,
+          "candleAgeMinutes": 33.68598333333333,
+          "pullbackDepthAtr": -1.4386604482216452,
+          "score_swingBuffer": 5,
+          "lastCandleOpenTime": 1784142000000
+        }
+      }
+    },
+    {
+      "ts": "2026-07-15T19:36:33.364Z",
+      "id": "3924fe60-1a95-4fde-9acb-11cf4e4e5af0",
+      "level": "info",
+      "action": "scanner_search_cooldown",
+      "meta": {
+        "resumeAt": "2026-07-15T19:43:33.390Z"
+      }
+    },
+    {
+      "ts": "2026-07-15T19:39:33.397Z",
+      "id": "10501c60-3aa2-4262-bafa-e374da122f9b",
+      "level": "info",
+      "action": "scanner_search_cooldown",
+      "meta": {
+        "resumeAt": "2026-07-15T19:43:33.390Z"
+      }
+    },
+    {
+      "ts": "2026-07-15T19:42:33.429Z",
+      "id": "668fd91a-2e40-4367-a65b-e05bda7d0c6b",
+      "level": "info",
+      "action": "scanner_search_cooldown",
+      "meta": {
+        "resumeAt": "2026-07-15T19:43:33.390Z"
+      }
+    },
+    {
+      "ts": "2026-07-15T19:45:40.505Z",
+      "id": "95b58ee5-645e-4dbd-9518-f92aa2614896",
+      "level": "info",
+      "action": "tick_skip_regime",
+      "meta": {
+        "reason": "wide_stop",
+        "symbol": "AKEUSDT",
+        "diagnostics": {
+          "atr": 0.00009961609826128987,
+          "mark": 0.0006586,
+          "adx14": 59.10898352491629,
+          "ema20": 0.0005474950639322701,
+          "ema50": 0.0003918655059958398,
+          "rsi14": 63.02881415337808,
+          "ema200": 0.0002763067470754382,
+          "ema20_4h": 0.00033911517830051457,
+          "ema50_4h": 0.0002782367774946231,
+          "rsi14Prev": 60.764998100660385,
+          "slPercent": 22.688148708158945,
+          "trend4hUp": 1,
+          "atrPercent": 15.125432472105963,
+          "swingLow4h": 0.0001832,
+          "ema50Slope4h": 0.00005896567380815978,
+          "maxSlPercent": 3,
+          "candleAgeMinutes": 45.67508333333333,
+          "lastCandleOpenTime": 1784142000000
+        }
+      }
+    },
+    {
+      "ts": "2026-07-15T19:45:41.143Z",
+      "id": "f2c575fc-033a-4f46-8325-3ca8b73592d6",
+      "level": "info",
+      "action": "tick_skip_regime",
+      "meta": {
+        "reason": "low_score",
+        "symbol": "ETHFIUSDT",
+        "diagnostics": {
+          "atr": 0.007897753528583863,
+          "mark": 0.4398,
+          "adx14": 39.36168824994089,
+          "ema20": 0.4190568706675488,
+          "ema50": 0.40891187520663475,
+          "rsi14": 73.41000076384833,
+          "score": 47,
+          "ema200": 0.4049190227520088,
+          "lastVol": 431968.01,
+          "avgVol20": 491168.01399999997,
+          "ema20_4h": 0.40842534326562735,
+          "ema50_4h": 0.4048953614834264,
+          "minScore": 55,
+          "rsi14Prev": 77.44894401538637,
+          "score_adx": 15,
+          "score_rsi": -12,
+          "trend4hUp": 1,
+          "atrPercent": 1.7957602384228881,
+          "priorHighN": 0.4474,
+          "swingLow4h": 0.3764,
+          "ema50Slope4h": 0.0025883897532975597,
+          "score_ema200": 8,
+          "score_volume": 0,
+          "score_slope4h": 6,
+          "score_trend4h": 15,
+          "score_breakout": 0,
+          "score_emaStack": 10,
+          "score_pullback": 0,
+          "candleAgeMinutes": 45.6857,
+          "pullbackDepthAtr": -1.423585743940934,
+          "score_swingBuffer": 5,
+          "lastCandleOpenTime": 1784142000000
+        }
+      }
+    },
+    {
+      "ts": "2026-07-15T19:48:33.802Z",
+      "id": "f414ebe8-5fba-4ea3-8eec-f10ae8f2cdb5",
+      "level": "info",
+      "action": "scanner_search_cooldown",
+      "meta": {
+        "resumeAt": "2026-07-15T19:55:33.383Z"
+      }
+    },
+    {
+      "ts": "2026-07-15T19:51:33.362Z",
+      "id": "dbff55e3-4d61-4fb5-a331-e1dcc0e55f0c",
+      "level": "info",
+      "action": "scanner_search_cooldown",
+      "meta": {
+        "resumeAt": "2026-07-15T19:55:33.383Z"
+      }
+    },
+    {
+      "ts": "2026-07-15T19:54:33.372Z",
+      "id": "417bf4c7-3de2-4b72-8267-72236c268b1b",
+      "level": "info",
+      "action": "scanner_search_cooldown",
+      "meta": {
+        "resumeAt": "2026-07-15T19:55:33.383Z"
+      }
+    },
+    {
+      "ts": "2026-07-15T19:57:43.215Z",
+      "id": "bf88a12d-5738-42ee-a999-4b518b64b5f6",
+      "level": "info",
+      "action": "tick_skip_regime",
+      "meta": {
+        "reason": "wide_stop",
+        "symbol": "AKEUSDT",
+        "diagnostics": {
+          "atr": 0.00010071609826128985,
+          "mark": 0.000671,
+          "adx14": 59.10898352491629,
+          "ema20": 0.0005486760163132226,
+          "ema50": 0.0003923517805056437,
+          "rsi14": 63.694842721489515,
+          "ema200": 0.00027643013016001534,
+          "ema20_4h": 0.00034011517830051454,
+          "ema50_4h": 0.00027864854220050546,
+          "rsi14Prev": 60.764998100660385,
+          "slPercent": 22.514776064371798,
+          "trend4hUp": 1,
+          "atrPercent": 15.0098507095812,
+          "swingLow4h": 0.0001832,
+          "ema50Slope4h": 0.00005937743851404213,
+          "maxSlPercent": 3,
+          "candleAgeMinutes": 57.72023333333333,
+          "lastCandleOpenTime": 1784142000000
+        }
+      }
+    },
+    {
+      "ts": "2026-07-15T19:57:43.902Z",
+      "id": "da4fd7ca-a3e3-4326-9c9d-f953b3e620ca",
+      "level": "info",
+      "action": "tick_skip_regime",
+      "meta": {
+        "reason": "low_score",
+        "symbol": "ETHFIUSDT",
+        "diagnostics": {
+          "atr": 0.007983467814298147,
+          "mark": 0.4396,
+          "adx14": 39.36168824994089,
+          "ema20": 0.4190378230485012,
+          "ema50": 0.40890403206937986,
+          "rsi14": 73.15566411266389,
+          "score": 54,
+          "ema200": 0.40491703270225754,
+          "lastVol": 506685.22,
+          "avgVol20": 491168.01399999997,
+          "ema20_4h": 0.4084062956465797,
+          "ema50_4h": 0.40488751834617154,
+          "minScore": 55,
+          "rsi14Prev": 77.44894401538637,
+          "score_adx": 15,
+          "score_rsi": -12,
+          "trend4hUp": 1,
+          "atrPercent": 1.8160754809595423,
+          "priorHighN": 0.4474,
+          "swingLow4h": 0.3764,
+          "ema50Slope4h": 0.002580546616042678,
+          "score_ema200": 8,
+          "score_volume": 7,
+          "score_slope4h": 6,
+          "score_trend4h": 15,
+          "score_breakout": 0,
+          "score_emaStack": 10,
+          "score_pullback": 0,
+          "candleAgeMinutes": 57.731683333333336,
+          "pullbackDepthAtr": -1.4106873370653066,
+          "score_swingBuffer": 5,
+          "lastCandleOpenTime": 1784142000000
+        }
+      }
+    },
+    {
+      "ts": "2026-07-15T20:00:33.395Z",
+      "id": "779b964e-5bf5-49a0-be96-cec3a2e0584f",
+      "level": "info",
+      "action": "scanner_search_cooldown",
+      "meta": {
+        "resumeAt": "2026-07-15T20:07:35.894Z"
+      }
+    },
+    {
+      "ts": "2026-07-15T20:03:32.721Z",
+      "id": "ae82a6f0-6535-4b7c-b9f5-36daa4a01b1b",
+      "level": "info",
+      "action": "autotrade_entries_blocked",
+      "meta": {
+        "utc": "2026-07-15T20:03:31.996Z",
+        "until": "2026-07-16T06:00:00.000Z",
+        "reason": "outside_trading_window"
+      }
+    },
+    {
+      "ts": "2026-07-15T20:15:32.754Z",
+      "id": "0f637733-d20d-4235-a3d0-cd5057d77f3e",
+      "level": "info",
+      "action": "autotrade_entries_blocked",
+      "meta": {
+        "utc": "2026-07-15T20:15:32.003Z",
+        "until": "2026-07-16T06:00:00.000Z",
+        "reason": "outside_trading_window"
+      }
+    },
+    {
+      "ts": "2026-07-15T20:27:32.761Z",
+      "id": "940037f3-a25b-4b75-a3aa-154b99b22fa0",
+      "level": "info",
+      "action": "autotrade_entries_blocked",
+      "meta": {
+        "utc": "2026-07-15T20:27:32.029Z",
+        "until": "2026-07-16T06:00:00.000Z",
+        "reason": "outside_trading_window"
+      }
+    },
+    {
+      "ts": "2026-07-15T20:39:32.802Z",
+      "id": "909cb010-a500-4d02-91a0-832fa270e37c",
+      "level": "info",
+      "action": "autotrade_entries_blocked",
+      "meta": {
+        "utc": "2026-07-15T20:39:32.046Z",
+        "until": "2026-07-16T06:00:00.000Z",
+        "reason": "outside_trading_window"
+      }
+    },
+    {
+      "ts": "2026-07-15T20:51:32.825Z",
+      "id": "524d79b0-4b6d-4274-8652-06ecef55d78c",
+      "level": "info",
+      "action": "autotrade_entries_blocked",
+      "meta": {
+        "utc": "2026-07-15T20:51:32.060Z",
+        "until": "2026-07-16T06:00:00.000Z",
+        "reason": "outside_trading_window"
+      }
+    },
+    {
+      "ts": "2026-07-15T21:03:32.827Z",
+      "id": "3e3c7c53-68d7-4a7f-b905-43edfb51ceef",
+      "level": "info",
+      "action": "autotrade_entries_blocked",
+      "meta": {
+        "utc": "2026-07-15T21:03:32.068Z",
+        "until": "2026-07-16T06:00:00.000Z",
+        "reason": "outside_trading_window"
+      }
+    },
+    {
+      "ts": "2026-07-15T21:15:32.825Z",
+      "id": "8e8feeb2-6abe-403a-9393-d5d2aa97e9ed",
+      "level": "info",
+      "action": "autotrade_entries_blocked",
+      "meta": {
+        "utc": "2026-07-15T21:15:32.097Z",
+        "until": "2026-07-16T06:00:00.000Z",
+        "reason": "outside_trading_window"
+      }
+    },
+    {
+      "ts": "2026-07-15T21:27:32.884Z",
+      "id": "38338dc1-8eb7-4d33-9d6d-bb6e8fccf30b",
+      "level": "info",
+      "action": "autotrade_entries_blocked",
+      "meta": {
+        "utc": "2026-07-15T21:27:32.176Z",
+        "until": "2026-07-16T06:00:00.000Z",
+        "reason": "outside_trading_window"
+      }
+    },
+    {
+      "ts": "2026-07-15T21:39:32.973Z",
+      "id": "b076fdbb-e451-4405-886c-6b82c373bbe0",
+      "level": "info",
+      "action": "autotrade_entries_blocked",
+      "meta": {
+        "utc": "2026-07-15T21:39:32.214Z",
+        "until": "2026-07-16T06:00:00.000Z",
+        "reason": "outside_trading_window"
+      }
+    },
+    {
+      "ts": "2026-07-15T21:51:32.948Z",
+      "id": "e5c05d58-445f-474d-960c-777eccca62e7",
+      "level": "info",
+      "action": "autotrade_entries_blocked",
+      "meta": {
+        "utc": "2026-07-15T21:51:32.238Z",
+        "until": "2026-07-16T06:00:00.000Z",
+        "reason": "outside_trading_window"
+      }
+    },
+    {
+      "ts": "2026-07-15T22:03:32.968Z",
+      "id": "806f99d2-3fcc-466d-9ba0-d54d3efdbec6",
+      "level": "info",
+      "action": "autotrade_entries_blocked",
+      "meta": {
+        "utc": "2026-07-15T22:03:32.253Z",
+        "until": "2026-07-16T06:00:00.000Z",
+        "reason": "outside_trading_window"
+      }
+    }
+  ],
+  "capitalLedger": [
+    {
+      "ts": "2026-07-15T11:15:40.292Z",
+      "id": "e2b3f4ef-c8c0-4eb0-8b92-47998d239360",
+      "kind": "initial",
+      "amountUsdt": 133.93,
+      "declaredEquityUsdt": 133.93,
+      "exchangeEquityUsdt": 133.93078981,
+      "note": null
+    },
+    {
+      "ts": "2026-07-15T18:21:59.812Z",
+      "id": "e30c610c-296c-48f5-acde-8ae3ec26b6c0",
+      "kind": "sync",
+      "amountUsdt": 0,
+      "declaredEquityUsdt": 133.71,
+      "exchangeEquityUsdt": 134.06428854,
+      "note": null
+    }
+  ],
+  "botState": {
+    "autoTradeEnabled": true,
+    "activeSymbol": null,
+    "currentRiskPercent": 0.5,
+    "lossStreakPauseUntilAt": null,
+    "searchCooldownUntilAt": "2026-07-15T20:07:35.894Z",
+    "symbolCooldowns": {
+      "ZECUSDT": 1784147523707
+    },
+    "blockedReason": null,
+    "blockedAt": null,
+    "positionOpenedAt": null
+  }
+}
