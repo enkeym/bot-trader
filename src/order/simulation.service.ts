@@ -2175,6 +2175,114 @@ export class SimulationService {
   }
 
   /**
+   * Ручное восстановление BUY-позиции, когда автосверка с биржей не может
+   * подтвердить филл (см. reconcileUnconfirmedFill), а монеты по факту куплены —
+   * подтверждено балансом на бирже. Количество/цену оператор берёт из истории
+   * сделок MEXC. SL/TP считаются по тому же плану сделки, что был сохранён
+   * при первичном обнаружении неподтверждённого филла.
+   */
+  async manualReconcileBuy(params: {
+    quantity: number;
+    avgPrice: number;
+  }): Promise<{ ok: boolean; message: string }> {
+    if (!(params.quantity > 0) || !(params.avgPrice > 0)) {
+      return { ok: false, message: 'Количество и цена должны быть больше 0.' };
+    }
+    const intent = await this.drizzle.db
+      .select()
+      .from(orderIntent)
+      .where(eq(orderIntent.status, 'UNRECONCILED'))
+      .orderBy(desc(orderIntent.createdAt))
+      .limit(1)
+      .then((r) => r[0] ?? null);
+    if (!intent) {
+      return {
+        ok: false,
+        message: 'Нет ордера в статусе UNRECONCILED — сверять нечего.',
+      };
+    }
+
+    const pl = intent.payload as SpotLivePayload | null;
+    const u = pl?.unreconciled;
+    if (!u?.symbol || u.side !== 'BUY') {
+      return {
+        ok: false,
+        message:
+          'Неподтверждённый ордер не BUY или повреждён — ручное восстановление недоступно.',
+      };
+    }
+
+    const entry = params.avgPrice;
+    const slPct = u.plan?.slPercent ?? 0;
+    const tp1Pct = u.plan?.tp1Percent ?? 0;
+    const tp2Pct = u.plan?.tp2Percent ?? 0;
+    const slPrice = slPct > 0 ? entry * (1 - slPct / 100) : 0;
+    const tp1Price = tp1Pct > 0 ? entry * (1 + tp1Pct / 100) : 0;
+    const tp2Price = tp2Pct > 0 ? entry * (1 + tp2Pct / 100) : 0;
+
+    await this.persistState({
+      tracked: params.quantity,
+      avgEntry: entry,
+      peakMark: entry,
+      trailStop: 0,
+      tpPrice: tp2Price,
+      slPrice,
+      tp1Price,
+      tp2Price,
+      tp1Done: false,
+      initialStopDist: Math.max(0, entry - slPrice),
+      recordSellCooldown: false,
+    });
+    await this.setActiveSymbol(u.symbol);
+
+    const spotBaseUrl =
+      this.config.get<string>('mexc.spotBaseUrl') ?? 'https://api.mexc.com';
+    const payload: SpotLivePayload = {
+      spot: pl?.spot ?? {
+        baseUrl: spotBaseUrl,
+        symbol: u.symbol,
+        side: 'BUY',
+      },
+      exchangeResponse: {
+        orderId: u.orderId,
+        manualReconcile: true,
+        quantity: params.quantity,
+        avgPrice: entry,
+      },
+      roundtrip: {
+        trackedBtcAfter: params.quantity,
+        avgEntryUsdtAfter: entry,
+        takeProfitPercent: tp2Pct,
+        markPrice: u.plan?.markPrice ?? entry,
+        tpPriceUsdt: tp2Price,
+        tp1PriceUsdt: tp1Price,
+        tp2PriceUsdt: tp2Price,
+        slPriceUsdt: slPrice,
+        trailingStopUsdt: 0,
+      },
+    };
+    const record = await this.orders.updateById(intent.id, {
+      status: 'EXECUTED',
+      payload: payload as Record<string, unknown>,
+    });
+    await this.clearUnreconciledBlock('manual_buy_recovered');
+    await this.audit.log('info', 'unreconciled_buy_recovered_manual', {
+      orderIntentId: record.id,
+      symbol: u.symbol,
+      entry,
+      tracked: params.quantity,
+    });
+    return {
+      ok: true,
+      message:
+        `Позиция восстановлена вручную: ${params.quantity} ${u.symbol} @ ${entry}` +
+        (slPrice > 0
+          ? ` (SL ${slPrice.toFixed(4)}, TP1 ${tp1Price.toFixed(4)}, TP2 ${tp2Price.toFixed(4)})`
+          : ''),
+    };
+  }
+
+  /**
    * Аварийный выход при экстремальном проскальзывании BUY (>3× лимита):
    * позиция куплена совсем не по той цене, что оценивали стратегия и ИИ.
    * Возвращает результат тика при успешной продаже, null — если продать
