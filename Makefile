@@ -142,9 +142,11 @@ clean-all: clean
 	@rm -rf node_modules
 
 
+# SpotPosition обязана быть в списке: позиция живёт в ней, а не в колонках BotState
+# (миграция 0009). Без неё вайп оставлял бы бота с нулевым банком и призрачной позицией.
 clean-data:
-	@echo "Очистка PostgreSQL (таблицы OrderIntent, CapitalLedger, AuditLog, TelegramUser, BotState)..."
-	@$(COMPOSE) exec -T postgres psql -U $(POSTGRES_USER) -d $(POSTGRES_DB) -v ON_ERROR_STOP=1 -c 'TRUNCATE TABLE "OrderIntent", "CapitalLedger", "AuditLog", "TelegramUser", "BotState" RESTART IDENTITY CASCADE;'
+	@echo "Очистка PostgreSQL (таблицы OrderIntent, CapitalLedger, AuditLog, TelegramUser, BotState, SpotPosition)..."
+	@$(COMPOSE) exec -T postgres psql -U $(POSTGRES_USER) -d $(POSTGRES_DB) -v ON_ERROR_STOP=1 -c 'TRUNCATE TABLE "OrderIntent", "CapitalLedger", "AuditLog", "TelegramUser", "BotState", "SpotPosition" RESTART IDENTITY CASCADE;'
 	@echo "Очистка Redis (docker compose service redis)..."
 	@$(COMPOSE) exec -T redis redis-cli FLUSHALL
 
@@ -156,6 +158,11 @@ prepare-live:
 	@echo "⚠️  НЕОБРАТИМО: удалит историю сделок, банк (CapitalLedger), состояние позиции,"
 	@echo "    пользователей Telegram и аудит-лог. Postgres/Redis продолжат работать,"
 	@echo "    другие контейнеры на VPS не затрагиваются."
+	@echo ""
+	@echo "⚠️  ТОЛЬКО ВНЕ РЫНКА. Монеты на MEXC вайп не трогает, но бот забудет о позиции:"
+	@echo "    стопы синтетические (живут в процессе), поэтому купленное останется на бирже"
+	@echo "    без SL/TP/трейла и не будет продано. Обновить код с сохранением банка и"
+	@echo "    открытой позиции — это 'make rebuild' (миграции применятся, данные уцелеют)."
 	@printf 'Продолжить? [y/N] ' && read ans && [ "$$ans" = "y" ] || { echo "Отменено."; exit 1; }
 	@echo "1/4 Останавливаю bot-trader..."
 	@$(COMPOSE) stop bot-trader

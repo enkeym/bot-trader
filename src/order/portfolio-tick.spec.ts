@@ -29,6 +29,8 @@ type Stubs = {
   sim: SimulationService;
   managed: string[];
   scanned: number;
+  reconciled: number;
+  jitters: number;
   openedDirect: string[];
   audits: string[];
 };
@@ -65,6 +67,8 @@ function makeSim(p: {
   open: SpotPositionState[];
   maxConcurrentPositions?: number;
   scannerEnabled?: boolean;
+  /** Kill-switch «unreconciled_fill» взведён — тик идёт через сверку (§5.4.1). */
+  blocked?: boolean;
   /** Результат сопровождения по каждому символу (по умолчанию — просто hold). */
   manageResult?: (symbol: string) => SimulationTickResult;
 }): Stubs {
@@ -72,6 +76,8 @@ function makeSim(p: {
   const openedDirect: string[] = [];
   const audits: string[] = [];
   let scanned = 0;
+  let reconciled = 0;
+  let jitters = 0;
 
   const config = {
     get: (key: string) => {
@@ -128,8 +134,19 @@ function makeSim(p: {
 
   const anySim = sim as unknown as Record<string, unknown>;
   // Швы, введённые рефакторингом: состояние и «протухшие» интенты читаются из БД.
-  anySim.loadState = () => Promise.resolve({ blockedReason: null });
+  anySim.loadState = () =>
+    Promise.resolve({
+      blockedReason: p.blocked ? 'unreconciled_fill' : null,
+    });
   anySim.failStalePendingIntents = () => Promise.resolve(false);
+  anySim.reconcileUnconfirmedFill = () => {
+    reconciled += 1;
+    return Promise.resolve(tickResult(false));
+  };
+  anySim.managementJitterDelay = () => {
+    jitters += 1;
+    return Promise.resolve();
+  };
   anySim.manageSymbol = (pos: SpotPositionState) => {
     managed.push(pos.symbol);
     return Promise.resolve(
@@ -150,6 +167,12 @@ function makeSim(p: {
     managed,
     get scanned() {
       return scanned;
+    },
+    get reconciled() {
+      return reconciled;
+    },
+    get jitters() {
+      return jitters;
     },
     openedDirect,
     audits,
@@ -238,6 +261,56 @@ describe('портфельный тик: вход не мешает выходу
     // Сопровождение второй позиции не должно зависеть от судьбы первой:
     // пропуск означал бы, что её SL/трейл не обновлялись этот тик.
     expect(s.managed).toEqual(['ETHFIUSDT', 'SOLUSDT']);
+  });
+});
+
+describe('портфельный тик: jitter между символами (§5.6)', () => {
+  it('пауза стоит МЕЖДУ позициями, а не перед каждой', async () => {
+    const s = makeSim({
+      open: [position('ETHFIUSDT'), position('SOLUSDT')],
+      maxConcurrentPositions: 2,
+    });
+    await run(s);
+    expect(s.jitters).toBe(1);
+  });
+
+  it('один слот — тик не ждёт вообще', async () => {
+    const s = makeSim({ open: [position('ETHFIUSDT')] });
+    await run(s);
+    expect(s.jitters).toBe(0);
+  });
+});
+
+describe('портфельный тик: kill-switch не глушит сопровождение (§5.4.1)', () => {
+  it('здоровая позиция ведётся, пока соседняя сверяется', async () => {
+    const pending = { ...position('SOLUSDT'), status: 'reconcile_pending' };
+    const s = makeSim({
+      open: [position('ETHFIUSDT'), pending as SpotPositionState],
+      maxConcurrentPositions: 2,
+      blocked: true,
+    });
+    await run(s);
+    // Без этого ETHFIUSDT висела бы без SL/трейла всё время сверки.
+    expect(s.managed).toEqual(['ETHFIUSDT']);
+    expect(s.reconciled).toBe(1);
+  });
+
+  it('входы в заблокированном тике остаются глобально запрещены', async () => {
+    const s = makeSim({
+      open: [],
+      maxConcurrentPositions: 2,
+      blocked: true,
+    });
+    await run(s);
+    expect(s.scanned).toBe(0);
+    expect(s.openedDirect).toEqual([]);
+    expect(s.reconciled).toBe(1);
+  });
+
+  it('без блока сверка не дёргается', async () => {
+    const s = makeSim({ open: [position('ETHFIUSDT')] });
+    await run(s);
+    expect(s.reconciled).toBe(0);
   });
 });
 
