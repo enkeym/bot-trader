@@ -86,6 +86,15 @@ export default () => ({
     portfolioMaxExposurePercent: parseFloat(
       process.env.PORTFOLIO_MAX_EXPOSURE_PERCENT ?? '40',
     ),
+    /**
+     * §5.6: пауза между символами в цикле сопровождения — свечи по позициям не
+     * уходят на биржу одним burst'ом. Случайная в [0, N] мс, только МЕЖДУ
+     * позициями (перед первой не ждём). 0 = выкл.
+     */
+    managementJitterMaxMs: parseInt(
+      process.env.MANAGEMENT_JITTER_MAX_MS ?? '250',
+      10,
+    ),
     /** 0 = выкл. Пауза на lossStreakCooldownMs после N подряд убыточных SELL. */
     maxConsecutiveLossSells: parseInt(
       process.env.MAX_CONSECUTIVE_LOSS_SELLS ?? '5',

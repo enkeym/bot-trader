@@ -295,10 +295,26 @@ export class SimulationService {
     const scannerEnabled = this.scanner.enabled();
     const base = { spotBaseUrl, isTestnet, executionMode };
 
-    // Kill-switch «неподтверждённый fill»: пока ордер не досверен — никакой другой
-    // торговли: повторный BUY/SELL по рассинхронизированному состоянию задваивает объём.
+    // Сопровождение идёт по сохранённым позициям, независимо от
+    // SCANNER_ENABLED/MEXC_SPOT_SYMBOL: смена конфигурации на лету не должна
+    // переключить бота на чужую монету, пока позиция открыта.
+    const open = await this.positions.listAll();
+
+    // Kill-switch «неподтверждённый fill»: пока ордер не досверен — новых входов нет,
+    // повторный BUY по рассинхронизированному состоянию задваивает объём. Но §5.4.1:
+    // блокируются только входы — позиции со status='open' сопровождаются и в
+    // заблокированном тике, иначе соседняя позиция висит без SL/трейла/TP всё время
+    // сверки (а при недоступной бирже — до ручной разблокировки).
     if (st?.blockedReason === 'unreconciled_fill') {
-      return this.reconcileUnconfirmedFill(st, base);
+      const healthyManaged = await this.manageOpenPositions(
+        open.filter((x) => x.status === 'open'),
+        base,
+        { isFullTick: !managementOnly },
+      );
+      const reconciled = await this.reconcileUnconfirmedFill(st, base);
+      return reconciled.orderCreated
+        ? reconciled
+        : (healthyManaged ?? reconciled);
     }
 
     // PENDING-интенты старше порога = краш между отправкой ордера и записью
@@ -308,10 +324,6 @@ export class SimulationService {
       return this.skipResult(executionMode, isTestnet);
     }
 
-    // Сопровождение идёт по сохранённым позициям, независимо от
-    // SCANNER_ENABLED/MEXC_SPOT_SYMBOL: смена конфигурации на лету не должна
-    // переключить бота на чужую монету, пока позиция открыта.
-    const open = await this.positions.listAll();
     const managed = await this.manageOpenPositions(open, base, {
       isFullTick: !managementOnly,
     });
@@ -365,6 +377,18 @@ export class SimulationService {
     return total;
   }
 
+  /**
+   * §5.6: случайная пауза между символами в цикле сопровождения. Джиттер, а не
+   * фиксированный шаг: одинаковая пауза при рестартах снова выстраивает запросы
+   * в одну и ту же сетку.
+   */
+  private async managementJitterDelay(): Promise<void> {
+    const maxMs =
+      this.config.get<number>('strategy.managementJitterMaxMs') ?? 0;
+    if (!(maxMs > 0)) return;
+    await new Promise((resolve) => setTimeout(resolve, Math.random() * maxMs));
+  }
+
   /** Число параллельных слотов; ниже 1 не опускаемся — 0 означал бы «не торговать». */
   private maxConcurrentPositions(): number {
     return normalizeMaxConcurrentPositions(
@@ -400,7 +424,12 @@ export class SimulationService {
 
     let anyFailed = false;
     let ordered: SimulationTickResult | null = null;
+    let firstPosition = true;
     for (const pos of open) {
+      // §5.6: разносим запросы свечей по позициям во времени. Перед первой не
+      // ждём — пауза нужна только между обращениями к бирже.
+      if (!firstPosition) await this.managementJitterDelay();
+      firstPosition = false;
       const res = await this.manageSymbol(pos, base, tick);
       if (res.managementFailed === true) anyFailed = true;
       if (res.orderCreated && !ordered) ordered = res;
@@ -1103,6 +1132,9 @@ export class SimulationService {
       .then((r) => r[0] ?? null);
     const cooldowns = this.readSymbolCooldowns(rotSt);
     const banned = new Set<string>([p.symbol]);
+    // Уже открытые позиции — не кандидаты: вход по ним запрещён инвариантом
+    // «один символ — одна позиция», ротация обменяла бы минус на пустой слот.
+    for (const sym of await this.positions.openSymbols()) banned.add(sym);
     for (const [sym, until] of Object.entries(cooldowns)) {
       if (until > now) banned.add(sym);
     }
@@ -2842,6 +2874,23 @@ export class SimulationService {
   }
 
   private async clearUnreconciledBlock(resolution: string) {
+    // Сверка обрабатывает по одному интенту за тик. Если «неизвестными» стали
+    // ордера сразу двух позиций, снятие блока после первого осиротило бы второй
+    // интент: его позиция навсегда осталась бы в reconcile_pending.
+    const remaining = await this.drizzle.db
+      .select({ id: orderIntent.id })
+      .from(orderIntent)
+      .where(eq(orderIntent.status, 'UNRECONCILED'))
+      .limit(1)
+      .then((r) => r[0] ?? null);
+    if (remaining) {
+      await this.audit.log('info', 'unreconciled_block_kept', {
+        resolution,
+        pendingOrderIntentId: remaining.id,
+      });
+      return;
+    }
+
     const now = new Date();
     await this.drizzle.db
       .update(botState)
