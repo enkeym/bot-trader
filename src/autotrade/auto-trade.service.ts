@@ -18,6 +18,7 @@ import {
   SimulationTickResult,
   SpotLivePayload,
 } from '../order/simulation.service';
+import { SpotPositionService } from '../order/spot-position.service';
 import {
   exitKindShort,
   fmtStatsNumber,
@@ -114,6 +115,7 @@ export class AutoTradeService implements OnModuleInit, OnModuleDestroy {
     private readonly risk: RiskService,
     private readonly ai: DeepSeekService,
     private readonly redis: RedisService,
+    private readonly positions: SpotPositionService,
   ) {}
 
   async onModuleInit() {
@@ -392,28 +394,29 @@ export class AutoTradeService implements OnModuleInit, OnModuleDestroy {
         this.watchdogAlertSent = false;
         return;
       }
-      // Тик залип. Алертим только при открытой позиции (деньги под риском).
-      let hasPosition = false;
+      // Тик залип. Алертим при ЛЮБОМ числе открытых позиций (деньги под риском).
+      let openSymbols: string[] = [];
       try {
-        const st = await this.getState();
-        hasPosition = Number(st.spotTrackedBtc ?? 0) > 0;
+        openSymbols = (await this.positions.listAll()).map((p) => p.symbol);
       } catch {
         // Не удалось прочитать состояние — без подтверждённой позиции не спамим.
         return;
       }
-      if (!hasPosition || this.watchdogAlertSent) return;
+      if (openSymbols.length === 0 || this.watchdogAlertSent) return;
       this.watchdogAlertSent = true;
       const mins = Math.round(sinceTick / 60_000);
       await this.audit.log('warn', 'autotrade_watchdog_stalled', {
         sinceTickMs: sinceTick,
         staleMs,
+        symbols: openSymbols,
       });
       const chatId = await this.resolveNotifyChatId();
       if (chatId) {
         await this.sendTelegram(
           chatId,
-          `🚨 Watchdog: тик автоторговли не завершался ~${mins} мин при ОТКРЫТОЙ ` +
-            'позиции — SL/TP/трейлинг НЕ обновляются. Проверьте процесс и логи бота.',
+          `🚨 Watchdog: тик автоторговли не завершался ~${mins} мин при ОТКРЫТЫХ ` +
+            `позициях (${openSymbols.join(', ')}) — SL/TP/трейлинг НЕ обновляются. ` +
+            'Проверьте процесс и логи бота.',
         );
       }
     } catch (e) {

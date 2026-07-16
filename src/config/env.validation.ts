@@ -63,6 +63,16 @@ class EnvironmentVariables {
 
   @IsOptional()
   @IsNumber()
+  @Min(1)
+  MAX_CONCURRENT_POSITIONS?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  PORTFOLIO_MAX_EXPOSURE_PERCENT?: number;
+
+  @IsOptional()
+  @IsNumber()
   @Min(0)
   SPOT_TAKER_FEE_PERCENT?: number;
 
@@ -248,6 +258,8 @@ export function validateEnv(config: Record<string, unknown>) {
     'AI_MIN_CONFIDENCE_AFTER_LOSS',
     'AI_DECISION_RETENTION_DAYS',
     'AI_CONSECUTIVE_FAILURE_ALERT',
+    'MAX_CONCURRENT_POSITIONS',
+    'PORTFOLIO_MAX_EXPOSURE_PERCENT',
   ] as const;
   for (const k of numeric) {
     if (coerce[k] !== undefined) coerce[k] = Number(coerce[k]);

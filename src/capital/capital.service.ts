@@ -5,7 +5,7 @@ import { and, asc, eq } from 'drizzle-orm';
 import { AuditService } from '../audit/audit.service';
 import { MexcSpotService } from '../mexc/mexc-spot.service';
 import { DrizzleService } from '../drizzle/drizzle.service';
-import { botState, capitalLedger, orderIntent } from '../drizzle/schema';
+import { capitalLedger, orderIntent, spotPosition } from '../drizzle/schema';
 import {
   CapitalClassification,
   CapitalEntryKind,
@@ -15,8 +15,6 @@ import {
   expectedEquityUsdt,
   summarizeCapitalLedger,
 } from './capital-ledger.util';
-
-const BOT_STATE_ID = 'default';
 
 /** Только та часть payload ордера, которая нужна для PnL. */
 type SellPayloadPnl = {
@@ -223,29 +221,31 @@ export class CapitalService {
   }
 
   /** Бумажный PnL открытой позиции по текущей цене. */
+  /**
+   * Нереализованный PnL по всем открытым позициям. Читаем таблицу напрямую, а
+   * не через SpotPositionService: OrderModule импортирует CapitalModule, и
+   * обратная зависимость замкнула бы цикл.
+   */
   private async getUnrealizedPnlUsdt(): Promise<number> {
-    const st = await this.drizzle.db
+    const rows = await this.drizzle.db
       .select({
-        tracked: botState.spotTrackedBtc,
-        avgEntry: botState.spotAvgEntryUsdt,
-        activeSymbol: botState.activeSymbol,
+        symbol: spotPosition.symbol,
+        tracked: spotPosition.qtyBase,
+        avgEntry: spotPosition.avgEntryUsdt,
       })
-      .from(botState)
-      .where(eq(botState.id, BOT_STATE_ID))
-      .limit(1)
-      .then((r) => r[0] ?? null);
+      .from(spotPosition);
 
-    const tracked = Number(st?.tracked ?? 0);
-    const avgEntry = Number(st?.avgEntry ?? 0);
-    if (!(tracked > 0) || !(avgEntry > 0)) return 0;
-
-    const symbol =
-      st?.activeSymbol ??
-      this.config.get<string>('mexc.spotSymbol') ??
-      'SOLUSDT';
-    const tick = await this.binanceSpot.getTickerPrice(symbol);
-    if (!tick.ok) return 0;
-
-    return Number((tracked * (tick.price - avgEntry)).toFixed(8));
+    let total = 0;
+    for (const r of rows) {
+      const tracked = Number(r.tracked ?? 0);
+      const avgEntry = Number(r.avgEntry ?? 0);
+      if (!(tracked > 0) || !(avgEntry > 0)) continue;
+      const tick = await this.binanceSpot.getTickerPrice(r.symbol);
+      // Цена недоступна — считаем вклад позиции нулевым, а не роняем весь расчёт:
+      // это оценка для отчёта, эквити берётся с биржи отдельно.
+      if (!tick.ok) continue;
+      total += tracked * (tick.price - avgEntry);
+    }
+    return Number(total.toFixed(8));
   }
 }

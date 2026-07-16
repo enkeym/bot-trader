@@ -8,11 +8,13 @@ import {
   botState,
   capitalLedger,
   orderIntent,
+  spotPosition,
 } from '../drizzle/schema';
 import type {
   AiDecisionRow,
   AuditLogRow,
   CapitalLedgerRow,
+  SpotPositionRow,
 } from '../drizzle/schema';
 import { parseSpotExchangeFill } from './balance-telegram.format';
 import type { SpotLivePayload } from './simulation.service';
@@ -106,6 +108,22 @@ export type NormalizedTradeRow = {
   error?: string;
 };
 
+/** Открытая позиция на момент выгрузки (§5.5). */
+export type SpotPositionSnapshot = {
+  symbol: string;
+  status: string;
+  qtyBase: number;
+  avgEntryUsdt: number;
+  avgFillPriceUsdt: number;
+  slPriceUsdt: number;
+  tp1PriceUsdt: number;
+  tp2PriceUsdt: number;
+  tp1Done: boolean;
+  trailingStopUsdt: number;
+  openedAt: string | null;
+  riskPercentAtOpen: number | null;
+};
+
 export type TradeExportBundle = {
   meta: TradeExportMeta;
   trades: NormalizedTradeRow[];
@@ -113,6 +131,7 @@ export type TradeExportBundle = {
   auditLog: AuditLogExportRow[];
   capitalLedger: CapitalLedgerExportRow[];
   botState: BotStateSnapshot;
+  positions: SpotPositionSnapshot[];
 };
 
 const DEFAULT_MAX_ROWS = 5000;
@@ -134,34 +153,36 @@ export class TradeExportService {
     const spotBaseUrl =
       this.config.get<string>('mexc.spotBaseUrl') ?? 'https://api.mexc.com';
 
-    const [rows, aiRows, auditRows, ledgerRows, stateRows] = await Promise.all([
-      this.drizzle.db
-        .select()
-        .from(orderIntent)
-        .where(inArray(orderIntent.provider, ['binance', 'binance_spot']))
-        .orderBy(asc(orderIntent.createdAt))
-        .limit(maxRows + 1),
-      this.drizzle.db
-        .select()
-        .from(aiDecision)
-        .orderBy(asc(aiDecision.createdAt))
-        .limit(DEFAULT_MAX_AI_DECISIONS + 1),
-      this.drizzle.db
-        .select()
-        .from(auditLog)
-        .orderBy(asc(auditLog.createdAt))
-        .limit(DEFAULT_MAX_AUDIT_LOG + 1),
-      this.drizzle.db
-        .select()
-        .from(capitalLedger)
-        .orderBy(asc(capitalLedger.createdAt))
-        .limit(DEFAULT_MAX_CAPITAL_LEDGER + 1),
-      this.drizzle.db
-        .select()
-        .from(botState)
-        .where(eq(botState.id, 'default'))
-        .limit(1),
-    ]);
+    const [rows, aiRows, auditRows, ledgerRows, stateRows, positionRows] =
+      await Promise.all([
+        this.drizzle.db
+          .select()
+          .from(orderIntent)
+          .where(inArray(orderIntent.provider, ['binance', 'binance_spot']))
+          .orderBy(asc(orderIntent.createdAt))
+          .limit(maxRows + 1),
+        this.drizzle.db
+          .select()
+          .from(aiDecision)
+          .orderBy(asc(aiDecision.createdAt))
+          .limit(DEFAULT_MAX_AI_DECISIONS + 1),
+        this.drizzle.db
+          .select()
+          .from(auditLog)
+          .orderBy(asc(auditLog.createdAt))
+          .limit(DEFAULT_MAX_AUDIT_LOG + 1),
+        this.drizzle.db
+          .select()
+          .from(capitalLedger)
+          .orderBy(asc(capitalLedger.createdAt))
+          .limit(DEFAULT_MAX_CAPITAL_LEDGER + 1),
+        this.drizzle.db
+          .select()
+          .from(botState)
+          .where(eq(botState.id, 'default'))
+          .limit(1),
+        this.drizzle.db.select().from(spotPosition),
+      ]);
 
     const truncated = rows.length > maxRows;
     const trades = (truncated ? rows.slice(0, maxRows) : rows).map((r) =>
@@ -187,6 +208,7 @@ export class TradeExportService {
     ).map((r) => this.normalizeCapitalLedger(r));
 
     const botStateSnapshot = this.normalizeBotState(stateRows[0]);
+    const positions = positionRows.map((r) => this.normalizePosition(r));
 
     return {
       meta: {
@@ -207,6 +229,25 @@ export class TradeExportService {
       auditLog: auditLogEntries,
       capitalLedger: capitalLedgerEntries,
       botState: botStateSnapshot,
+      positions,
+    };
+  }
+
+  private normalizePosition(r: SpotPositionRow): SpotPositionSnapshot {
+    return {
+      symbol: r.symbol,
+      status: r.status,
+      qtyBase: Number(r.qtyBase),
+      avgEntryUsdt: Number(r.avgEntryUsdt),
+      avgFillPriceUsdt: Number(r.avgFillPriceUsdt),
+      slPriceUsdt: Number(r.slPriceUsdt),
+      tp1PriceUsdt: Number(r.tp1PriceUsdt),
+      tp2PriceUsdt: Number(r.tp2PriceUsdt),
+      tp1Done: r.tp1Done,
+      trailingStopUsdt: Number(r.trailingStopUsdt),
+      openedAt: r.openedAt?.toISOString() ?? null,
+      riskPercentAtOpen:
+        r.riskPercentAtOpen == null ? null : Number(r.riskPercentAtOpen),
     };
   }
 

@@ -69,6 +69,23 @@ export default () => ({
     dailyMaxLossPercent: parseFloat(process.env.DAILY_MAX_LOSS_PERCENT ?? '5'),
     /** 0 = выкл. Макс. число исполненных Spot-ордеров за сутки (UTC). */
     maxDailySpotTrades: parseInt(process.env.MAX_DAILY_SPOT_TRADES ?? '0', 10),
+    /**
+     * Число параллельных слотов позиций. Default 1 — полный паритет с
+     * одно-позиционным поведением; поднимать только после наблюдения (§5.7).
+     */
+    maxConcurrentPositions: parseInt(
+      process.env.MAX_CONCURRENT_POSITIONS ?? '1',
+      10,
+    ),
+    /**
+     * Потолок суммарного notional открытых позиций как % эквити. Главный
+     * ограничитель просадки при нескольких слотах: стопы на MEXC синтетические
+     * (живут в процессе бота), поэтому экспозиция = то, что окажется без защиты
+     * при падении процесса. 0 = выкл.
+     */
+    portfolioMaxExposurePercent: parseFloat(
+      process.env.PORTFOLIO_MAX_EXPOSURE_PERCENT ?? '40',
+    ),
     /** 0 = выкл. Пауза на lossStreakCooldownMs после N подряд убыточных SELL. */
     maxConsecutiveLossSells: parseInt(
       process.env.MAX_CONSECUTIVE_LOSS_SELLS ?? '5',

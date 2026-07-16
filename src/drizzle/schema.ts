@@ -1,3 +1,4 @@
+import { sql } from 'drizzle-orm';
 import {
   boolean,
   index,
@@ -8,6 +9,7 @@ import {
   text,
   timestamp,
   unique,
+  uniqueIndex,
 } from 'drizzle-orm/pg-core';
 
 export const orderIntent = pgTable('OrderIntent', {
@@ -123,6 +125,13 @@ export const botState = pgTable('BotState', {
   /** Карта символ → epoch(ms) до окончания бана после убытка по нему. */
   symbolCooldowns: jsonb('symbolCooldowns'),
   /**
+   * §5.4.6: карта символ → epoch(ms) последней продажи по нему. Заменяет
+   * глобальный spotRoundtripLastSellAt при мультипозиционности — иначе продажа
+   * по одному символу блокировала бы вход по другому. spotRoundtripLastSellAt
+   * остаётся на один релиз для отката и как источник бэкфилла.
+   */
+  symbolLastSellAt: jsonb('symbolLastSellAt'),
+  /**
    * Anti-martingale: текущий риск на сделку (% от эквити). Растёт после прибыли,
    * откатывается после убытка. null = ещё не инициализирован → RISK_BASE_PERCENT.
    */
@@ -139,6 +148,95 @@ export const botState = pgTable('BotState', {
   blockedAt: timestamp('blockedAt', { precision: 3 }),
   updatedAt: timestamp('updatedAt', { precision: 3 }).notNull(),
 });
+
+/**
+ * Открытая спот-позиция. Заменяет колонки-синглтон в BotState: пока позиция была
+ * одна на весь бот, они работали, но два слота (MAX_CONCURRENT_POSITIONS) в одну
+ * строку не помещаются. Инвариант «один символ — одна позиция» (никакого
+ * усреднения/пирамидинга) держит частичный уникальный индекс ниже, а не код.
+ *
+ * Строка живёт ровно столько, сколько позиция: закрытие (полный выход, пыль,
+ * ротация) удаляет её. История сделок лежит в OrderIntent — здесь только
+ * актуальное состояние сопровождения.
+ */
+export const spotPosition = pgTable(
+  'SpotPosition',
+  {
+    id: text('id').primaryKey(),
+    symbol: text('symbol').notNull(),
+    /**
+     * open — обычное сопровождение; reconcile_pending — по этой позиции есть
+     * неподтверждённый fill (§5.4.1). Kill-switch новых входов глобальный, но
+     * остальные позиции продолжают сопровождаться (SL/TP/трейл).
+     */
+    status: text('status').notNull().default('open'),
+    qtyBase: numeric('qtyBase', { precision: 18, scale: 8 })
+      .notNull()
+      .default('0'),
+    /** Cost basis для realized PnL (включает списанную пыль и комиссию base). */
+    avgEntryUsdt: numeric('avgEntryUsdt', { precision: 18, scale: 8 })
+      .notNull()
+      .default('0'),
+    /**
+     * P0 (SELL_FIX_PLAN §2): фактическая цена ИСПОЛНЕНИЯ входа (cumQuote /
+     * executedQty). ВСЯ геометрия выхода строится от неё, а не от avgEntryUsdt.
+     * 0 у бэкфилленных legacy-позиций → fallback на avgEntryUsdt.
+     */
+    avgFillPriceUsdt: numeric('avgFillPriceUsdt', { precision: 18, scale: 8 })
+      .notNull()
+      .default('0'),
+    peakMarkUsdt: numeric('peakMarkUsdt', { precision: 18, scale: 8 })
+      .notNull()
+      .default('0'),
+    trailingStopUsdt: numeric('trailingStopUsdt', { precision: 18, scale: 8 })
+      .notNull()
+      .default('0'),
+    tpPriceUsdt: numeric('tpPriceUsdt', { precision: 18, scale: 8 })
+      .notNull()
+      .default('0'),
+    slPriceUsdt: numeric('slPriceUsdt', { precision: 18, scale: 8 })
+      .notNull()
+      .default('0'),
+    tp1PriceUsdt: numeric('tp1PriceUsdt', { precision: 18, scale: 8 })
+      .notNull()
+      .default('0'),
+    tp2PriceUsdt: numeric('tp2PriceUsdt', { precision: 18, scale: 8 })
+      .notNull()
+      .default('0'),
+    tp1Done: boolean('tp1Done').notNull().default(false),
+    initialStopDistUsdt: numeric('initialStopDistUsdt', {
+      precision: 18,
+      scale: 8,
+    })
+      .notNull()
+      .default('0'),
+    /** Момент открытия (UTC) — time-stop (§6.2) и минимальное удержание до ротации. */
+    openedAt: timestamp('openedAt', { precision: 3 }),
+    /**
+     * P1 (SELL_FIX_PLAN §3.1): AI-гейт time_stop уже продлил дедлайн один раз
+     * для ЭТОЙ позиции — «максимум одно продление».
+     */
+    timeStopExtensionUsed: boolean('timeStopExtensionUsed')
+      .notNull()
+      .default(false),
+    /**
+     * §5.4.5: снимок anti-martingale риска на момент входа. Глобальный
+     * currentRiskPercent меняется при закрытии ЧУЖОЙ сделки — открытые позиции
+     * это не пересчитывает.
+     */
+    riskPercentAtOpen: numeric('riskPercentAtOpen', { precision: 6, scale: 3 }),
+    createdAt: timestamp('createdAt', { precision: 3 }).notNull().defaultNow(),
+    updatedAt: timestamp('updatedAt', { precision: 3 }).notNull(),
+  },
+  (t) => [
+    // Инвариант «один символ — одна открытая позиция» на уровне БД: гонка двух
+    // тиков не сможет открыть второй вход по той же монете.
+    uniqueIndex('SpotPosition_symbol_open_key')
+      .on(t.symbol)
+      .where(sql`${t.status} = 'open'`),
+    index('SpotPosition_status_idx').on(t.status),
+  ],
+);
 
 /**
  * Журнал капитала: единственный источник правды по «банку». Прибыль считается как
@@ -212,5 +310,6 @@ export type OrderIntentRow = typeof orderIntent.$inferSelect;
 export type AuditLogRow = typeof auditLog.$inferSelect;
 export type TelegramUserRow = typeof telegramUser.$inferSelect;
 export type BotStateRow = typeof botState.$inferSelect;
+export type SpotPositionRow = typeof spotPosition.$inferSelect;
 export type CapitalLedgerRow = typeof capitalLedger.$inferSelect;
 export type AiDecisionRow = typeof aiDecision.$inferSelect;

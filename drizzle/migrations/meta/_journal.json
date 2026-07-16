@@ -64,6 +64,13 @@
       "when": 1784156020700,
       "tag": "0008_add_time_stop_extension_flag",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1784198703604,
+      "tag": "0009_add_spot_positions",
+      "breakpoints": true
     }
   ]
 }

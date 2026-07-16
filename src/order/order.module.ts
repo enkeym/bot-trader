@@ -8,6 +8,7 @@ import { RiskModule } from '../risk/risk.module';
 import { StrategyModule } from '../strategy/strategy.module';
 import { OrderIntentService } from './order-intent.service';
 import { SimulationService } from './simulation.service';
+import { SpotPositionService } from './spot-position.service';
 import { TradeExportService } from './trade-export.service';
 
 @Module({
@@ -20,7 +21,17 @@ import { TradeExportService } from './trade-export.service';
     AiModule,
     CapitalModule,
   ],
-  providers: [OrderIntentService, SimulationService, TradeExportService],
-  exports: [OrderIntentService, SimulationService, TradeExportService],
+  providers: [
+    OrderIntentService,
+    SimulationService,
+    SpotPositionService,
+    TradeExportService,
+  ],
+  exports: [
+    OrderIntentService,
+    SimulationService,
+    SpotPositionService,
+    TradeExportService,
+  ],
 })
 export class OrderModule {}
