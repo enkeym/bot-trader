@@ -38,6 +38,15 @@ import { CapitalService } from '../capital/capital.service';
 import { parseSpotExchangeFill } from './balance-telegram.format';
 import { OrderIntentService } from './order-intent.service';
 import {
+  hasFreeSlot,
+  normalizeMaxConcurrentPositions,
+  portfolioExposureBudgetUsdt,
+} from './portfolio.util';
+import {
+  SpotPositionService,
+  SpotPositionState,
+} from './spot-position.service';
+import {
   buildTelegramStatsHistoryBlocks,
   fmtDurationShort,
   fmtStatsNumber,
@@ -164,6 +173,7 @@ export class SimulationService {
     private readonly aiDecisions: AiDecisionService,
     private readonly scanner: SymbolScannerService,
     private readonly capital: CapitalService,
+    private readonly positions: SpotPositionService,
   ) {}
 
   /**
@@ -261,7 +271,7 @@ export class SimulationService {
     notionalCap: number;
     allowEntries: boolean;
     /**
-     * 1.6: быстрый тик сопровождения — только ведёт открытую позицию
+     * 1.6: быстрый тик сопровождения — только ведёт открытые позиции
      * (SL/emergency/трейл/TP), без скана рынка и новых входов.
      */
     managementOnly?: boolean;
@@ -281,13 +291,7 @@ export class SimulationService {
       return this.skipResult(executionMode, isTestnet);
     }
 
-    const st = await this.drizzle.db
-      .select()
-      .from(botState)
-      .where(eq(botState.id, BOT_STATE_ID))
-      .limit(1)
-      .then((r) => r[0] ?? null);
-    const tracked = Number(st?.spotTrackedBtc ?? 0);
+    const st = await this.loadState();
     const scannerEnabled = this.scanner.enabled();
     const base = { spotBaseUrl, isTestnet, executionMode };
 
@@ -304,34 +308,31 @@ export class SimulationService {
       return this.skipResult(executionMode, isTestnet);
     }
 
-    // Управление открытой позицией — строго по сохранённому символу, независимо
-    // от SCANNER_ENABLED/MEXC_SPOT_SYMBOL: смена конфигурации на лету не должна
+    // Сопровождение идёт по сохранённым позициям, независимо от
+    // SCANNER_ENABLED/MEXC_SPOT_SYMBOL: смена конфигурации на лету не должна
     // переключить бота на чужую монету, пока позиция открыта.
-    if (tracked > 0) {
-      if (!st?.activeSymbol) {
-        return this.blockMissingActiveSymbol(tracked, base);
-      }
-      // P1 §3.2: периодический AI-review — только на ПОЛНОМ тике (managementOnly=false),
-      // не на быстром 45с сопровождении (экономим латентность/деньги на горячем пути).
-      const res = await this.manageSymbol(st.activeSymbol, st, base, {
-        isFullTick: !managementOnly,
+    const open = await this.positions.listAll();
+    const managed = await this.manageOpenPositions(open, base, {
+      isFullTick: !managementOnly,
+    });
+    if (managed) return managed;
+
+    // 1.6: быстрый тик сопровождает только открытые позиции — скан/вход это
+    // работа медленного полного тика.
+    if (managementOnly) return this.skipResult(executionMode, isTestnet);
+
+    // Входы запрещены — не тратим квоту MEXC и вызовы AI.
+    if (!allowEntries) return this.skipResult(executionMode, isTestnet);
+
+    // §5.3.1: свободный слот — обязательное условие входа. Пересчитываем после
+    // сопровождения: позиция могла закрыться прямо в этом тике.
+    const slots = this.maxConcurrentPositions();
+    const busy = await this.positions.countAll();
+    if (!hasFreeSlot({ openPositions: busy, maxConcurrentPositions: slots })) {
+      await this.audit.log('info', 'entry_skipped_no_free_slot', {
+        openPositions: busy,
+        maxConcurrentPositions: slots,
       });
-      const watchdog = await this.trackPositionWatchdog(
-        res.managementFailed === true,
-        st.activeSymbol,
-        base,
-      );
-      return watchdog ?? res;
-    }
-
-    // 1.6: быстрый тик сопровождает только открытую позицию — при её отсутствии
-    // скан/вход не выполняем (это работа медленного полного тика).
-    if (managementOnly) {
-      return this.skipResult(executionMode, isTestnet);
-    }
-
-    // Позиции нет и входы запрещены — не тратим квоту MEXC и вызовы AI.
-    if (!allowEntries) {
       return this.skipResult(executionMode, isTestnet);
     }
 
@@ -339,12 +340,78 @@ export class SimulationService {
     if (!scannerEnabled) {
       return this.openOnSymbol(configSymbol, base, {
         notionalCap,
-        lastSellAt: st?.spotRoundtripLastSellAt ?? null,
+        lastSellAt: this.lastSellAtFor(st, configSymbol),
       });
     }
 
     // Флет со сканером — поиск и ротация кандидата «идёт в рост».
     return this.scanAndOpen(st, base, notionalCap);
+  }
+
+  /**
+   * Суммарный notional открытых позиций по текущему марку (§5.3.2). Цена
+   * недоступна — берём cost basis: занизить занятую экспозицию опаснее, чем
+   * завысить, поэтому позиция учитывается всегда.
+   */
+  private async currentPortfolioExposureUsdt(): Promise<number> {
+    const open = await this.positions.listAll();
+    let total = 0;
+    for (const pos of open) {
+      if (!(pos.qtyBase > 0)) continue;
+      const tick = await this.binanceSpot.getTickerPrice(pos.symbol);
+      const price = tick.ok ? tick.price : pos.avgEntryUsdt;
+      total += pos.qtyBase * price;
+    }
+    return total;
+  }
+
+  /** Число параллельных слотов; ниже 1 не опускаемся — 0 означал бы «не торговать». */
+  private maxConcurrentPositions(): number {
+    return normalizeMaxConcurrentPositions(
+      this.config.get<number>('strategy.maxConcurrentPositions') ?? 1,
+    );
+  }
+
+  /**
+   * Портфельный цикл сопровождения (§5.3.1): каждая позиция ведётся своим
+   * manageSymbol. Возвращает результат, если тик уже «занят» — сопровождение
+   * упало (watchdog) или по какой-то позиции прошёл ордер; null — все позиции
+   * просто held, тик волен искать вход.
+   *
+   * Вход в том же тике, где что-то продалось, сознательно откладываем на
+   * следующий: так тик с одним слотом ведёт себя ровно как раньше (закрыл —
+   * вернул результат), а с двумя — теряет 45 с до входа, что дешевле, чем
+   * входить по состоянию, которое только что менялось.
+   */
+  private async manageOpenPositions(
+    open: SpotPositionState[],
+    base: {
+      spotBaseUrl: string;
+      isTestnet: boolean;
+      executionMode: string | undefined;
+    },
+    tick: { isFullTick: boolean },
+  ): Promise<SimulationTickResult | null> {
+    if (open.length === 0) {
+      // Позиций нет — серия неудач сопровождения неактуальна.
+      this.positionWatchdogFailStreak = 0;
+      return null;
+    }
+
+    let anyFailed = false;
+    let ordered: SimulationTickResult | null = null;
+    for (const pos of open) {
+      const res = await this.manageSymbol(pos, base, tick);
+      if (res.managementFailed === true) anyFailed = true;
+      if (res.orderCreated && !ordered) ordered = res;
+    }
+
+    const watchdog = await this.trackPositionWatchdog(
+      anyFailed,
+      open.map((x) => x.symbol),
+      base,
+    );
+    return watchdog ?? ordered;
   }
 
   private skipResult(
@@ -408,8 +475,7 @@ export class SimulationService {
   }
 
   private async manageSymbol(
-    symbol: string,
-    st: BotStateRow | null,
+    pos: SpotPositionState,
     base: {
       spotBaseUrl: string;
       isTestnet: boolean;
@@ -417,6 +483,7 @@ export class SimulationService {
     },
     tick: { isFullTick: boolean },
   ): Promise<SimulationTickResult> {
+    const symbol = pos.symbol;
     const meta = await this.fetchSymbolMeta(symbol);
     if (!meta.ok) {
       return {
@@ -425,7 +492,7 @@ export class SimulationService {
       };
     }
 
-    const tracked = Number(st?.spotTrackedBtc ?? 0);
+    const tracked = pos.qtyBase;
 
     // P0-1 reconcile: залипшая пыль (< minQty / < minNotional) не может быть
     // продана и не должна занимать слот — закрываем её до сопровождения,
@@ -453,7 +520,7 @@ export class SimulationService {
 
     const peakMark = computePeakMarkPrice({
       trackedBtc: tracked,
-      prevPeakMarkUsdt: Number(st?.spotRoundtripPeakMarkUsdt ?? 0),
+      prevPeakMarkUsdt: pos.peakMarkUsdt,
       markPrice: meta.markPrice,
     });
     return this.manageOpenPosition({
@@ -464,21 +531,21 @@ export class SimulationService {
       markPrice: meta.markPrice,
       peakMark,
       tracked,
-      avgEntry: Number(st?.spotAvgEntryUsdt ?? 0),
-      avgFillPrice: Number(st?.spotAvgFillPriceUsdt ?? 0),
-      tpPrice: Number(st?.spotTpPriceUsdt ?? 0),
-      slPrice: Number(st?.spotSlPriceUsdt ?? 0),
-      tp1Price: Number(st?.spotTp1PriceUsdt ?? 0),
-      tp2Price: Number(st?.spotTp2PriceUsdt ?? 0),
-      tp1Done: Boolean(st?.spotTp1Done ?? false),
-      initialStopDist: Number(st?.spotInitialStopDistUsdt ?? 0),
-      trailStop: Number(st?.spotTrailingStopUsdt ?? 0),
+      avgEntry: pos.avgEntryUsdt,
+      avgFillPrice: pos.avgFillPriceUsdt,
+      tpPrice: pos.tpPriceUsdt,
+      slPrice: pos.slPriceUsdt,
+      tp1Price: pos.tp1PriceUsdt,
+      tp2Price: pos.tp2PriceUsdt,
+      tp1Done: pos.tp1Done,
+      initialStopDist: pos.initialStopDistUsdt,
+      trailStop: pos.trailingStopUsdt,
       baseAsset: meta.baseAsset,
       quoteAsset: meta.quoteAsset,
       lot: meta.lot,
       minNotionalQuote: meta.minNotionalQuote,
-      positionOpenedAt: st?.positionOpenedAt ?? null,
-      timeStopExtensionUsed: Boolean(st?.spotTimeStopExtensionUsed ?? false),
+      positionOpenedAt: pos.openedAt,
+      timeStopExtensionUsed: pos.timeStopExtensionUsed,
       isFullTick: tick.isFullTick,
     });
   }
@@ -535,6 +602,10 @@ export class SimulationService {
     for (const [sym, until] of Object.entries(cooldowns)) {
       if (until > now) banned.add(sym);
     }
+    // §5.3.2: монета, по которой позиция уже открыта, выбывает ДО консультации
+    // ИИ — иначе платный запрос сгорал бы ради входа, запрещённого инвариантом
+    // «один символ — одна позиция».
+    for (const sym of await this.positions.openSymbols()) banned.add(sym);
 
     const wait = this.config.get<number>('scanner.searchCooldownMs') ?? 600_000;
     const candidates = await this.scanner.rankCandidates(banned);
@@ -548,11 +619,10 @@ export class SimulationService {
     }
 
     const maxEval = this.config.get<number>('scanner.maxEntryEvaluations') ?? 5;
-    const lastSellAt = st?.spotRoundtripLastSellAt ?? null;
     for (const cand of candidates.slice(0, maxEval)) {
       const res = await this.openOnSymbol(cand.symbol, base, {
         notionalCap,
-        lastSellAt,
+        lastSellAt: this.lastSellAtFor(st, cand.symbol),
       });
       if (res.orderCreated) {
         await this.setActiveSymbol(cand.symbol);
@@ -601,37 +671,6 @@ export class SimulationService {
   }
 
   /**
-   * Открыта позиция (tracked>0), но символ не сохранён — legacy-состояние или
-   * гонка. Не гадаем (это могла быть любая монета из истории) — блокируем тик
-   * и шлём алерт вместо того, чтобы молча взять MEXC_SPOT_SYMBOL (§2.1).
-   */
-  private async blockMissingActiveSymbol(
-    tracked: number,
-    base: { executionMode: string | undefined; isTestnet: boolean },
-  ): Promise<SimulationTickResult> {
-    await this.audit.log('error', 'active_symbol_missing', { tracked });
-    const alertKey = `active-symbol-missing-${Math.floor(Date.now() / 3_600_000)}`;
-    const { record, created } = await this.orders.createIdempotent({
-      idempotencyKey: alertKey,
-      provider: 'binance_spot',
-      side: 'SPOT_SELL_MARKET',
-      status: 'FAILED',
-      payload: {
-        error:
-          `Открыта позиция (учтено ${tracked}), но символ не сохранён (activeSymbol пуст) — ` +
-          'бот не знает, какую монету вести. Сопровождение остановлено. Сверьте позицию на MEXC вручную.',
-      } as Record<string, unknown>,
-    });
-    return {
-      ok: true,
-      executionMode: base.executionMode,
-      orderCreated: created,
-      order: created ? record : null,
-      isTestnet: base.isTestnet,
-    };
-  }
-
-  /**
    * Сторож сопровождения: K подряд неудачных тиков (ticker/lot/balance недоступны)
    * при открытой позиции → алерт «позиция без контроля» (§3.1). In-memory счётчик —
    * рестарт процесса естественным образом обнуляет серию.
@@ -646,7 +685,7 @@ export class SimulationService {
 
   private async trackPositionWatchdog(
     failed: boolean,
-    symbol: string,
+    symbols: string[],
     base: { executionMode: string | undefined; isTestnet: boolean },
   ): Promise<SimulationTickResult | null> {
     if (!failed) {
@@ -658,12 +697,13 @@ export class SimulationService {
       this.config.get<number>('strategy.positionWatchdogMaxFailures') ?? 3;
     if (this.positionWatchdogFailStreak < maxFailures) return null;
 
+    const list = symbols.join(', ');
     await this.audit.log('error', 'position_watchdog_triggered', {
-      symbol,
+      symbols,
       failStreak: this.positionWatchdogFailStreak,
     });
     // Дедуп раз в час — иначе алерт повторялся бы каждый тик, пока не восстановится.
-    const alertKey = `position-watchdog-${symbol}-${Math.floor(Date.now() / 3_600_000)}`;
+    const alertKey = `position-watchdog-${symbols.join('-')}-${Math.floor(Date.now() / 3_600_000)}`;
     const { record, created } = await this.orders.createIdempotent({
       idempotencyKey: alertKey,
       provider: 'binance_spot',
@@ -672,7 +712,7 @@ export class SimulationService {
       payload: {
         error:
           `Позиция без контроля: ${this.positionWatchdogFailStreak} тиков подряд не удалось ` +
-          `получить цену/баланс по ${symbol}. SL/TP/трейлинг не обновляются. Проверьте API MEXC и позицию вручную.`,
+          `получить цену/баланс (${list}). SL/TP/трейлинг не обновляются. Проверьте API MEXC и позиции вручную.`,
       } as Record<string, unknown>,
     });
     return {
@@ -1130,7 +1170,7 @@ export class SimulationService {
       isTestnet,
       executionMode,
     } = args;
-    await this.persistState({
+    await this.persistState(symbol, {
       tracked: 0,
       avgEntry: 0,
       peakMark: 0,
@@ -1417,7 +1457,7 @@ export class SimulationService {
         newTrail = Math.max(trailStop, candidate, slPrice);
       }
 
-      await this.persistState({
+      await this.persistState(symbol, {
         tracked,
         avgEntry,
         avgFillPrice,
@@ -1807,7 +1847,7 @@ export class SimulationService {
     const newInitialStopDist = keepOpen ? initialStopDist : 0;
     const newTrail = keepOpen ? trailStop : 0;
 
-    await this.persistState({
+    await this.persistState(symbol, {
       tracked: positionClosed ? 0 : after.trackedBtc,
       avgEntry: positionClosed ? 0 : after.avgEntryUsdt,
       // Частичная продажа не меняет fill-цену остатка; при закрытии — 0.
@@ -2032,6 +2072,37 @@ export class SimulationService {
     if (notionalCap > 0) caps.push(notionalCap);
     if (maxQuote > 0) caps.push(maxQuote);
     if (maxPosQuote > 0) caps.push(maxPosQuote);
+
+    // §5.3.2: потолок суммарной экспозиции портфеля. Считается ПОСЛЕ прочих
+    // лимитов и до minNotional: если остаток бюджета меньше минимального лота,
+    // сайзинг ниже сам даст skip.
+    const exposurePct =
+      this.config.get<number>('strategy.portfolioMaxExposurePercent') ?? 0;
+    if (exposurePct > 0) {
+      const used = await this.currentPortfolioExposureUsdt();
+      const budget = portfolioExposureBudgetUsdt({
+        equityUsdt: equity,
+        usedUsdt: used,
+        maxExposurePercent: exposurePct,
+      });
+      if (budget <= 0) {
+        await this.audit.log('info', 'tick_skip', {
+          reason: 'portfolio_exposure',
+          symbol,
+          usedUsdt: used,
+          equityUsdt: equity,
+          maxExposurePercent: exposurePct,
+        });
+        return {
+          ok: true,
+          executionMode,
+          orderCreated: false,
+          order: null,
+          isTestnet,
+        };
+      }
+      caps.push(budget);
+    }
     // Округляем вниз до scale, который реально принимает MEXC для quoteOrderQty —
     // иначе биржа отвечает 'amount scale is invalid' и вход молча проваливается.
     const quoteOrderQty = floorToDecimals(
@@ -2521,10 +2592,13 @@ export class SimulationService {
     const tp2Price = geoEntry * (1 + tp2Percent / 100);
     const initialStopDist = Math.max(0, geoEntry - slPrice);
 
-    await this.persistState({
+    await this.persistState(symbol, {
       tracked: fill.trackedBtc,
       avgEntry: entry,
       avgFillPrice: geoEntry,
+      // §5.4.5: риск фиксируется снимком на входе — закрытие чужой сделки
+      // сдвинет глобальный currentRiskPercent, но не эту позицию.
+      riskPercentAtOpen: riskPercent,
       // Пик сеем реальной ценой входа, а не завышенным entry — иначе emergency-
       // просадка «от пика» ложно ближе сразу после открытия.
       peakMark: geoEntry,
@@ -2735,6 +2809,10 @@ export class SimulationService {
       payload: payload as Record<string, unknown>,
     });
     await this.blockForUnreconciled();
+    // §5.4.1: гейт входов глобальный, но «грязная» здесь ровно одна позиция —
+    // помечаем её, чтобы остальные продолжали сопровождаться. Для BUY строки
+    // может ещё не быть (fill не досверен) — setStatus тогда никого не тронет.
+    await this.positions.setStatus(p.symbol, 'reconcile_pending');
     await this.audit.log('error', 'spot_fill_unreconciled', {
       orderIntentId: record.id,
       orderId: p.orderId,
@@ -2910,7 +2988,7 @@ export class SimulationService {
       const slPrice = slPct > 0 ? geoEntry * (1 - slPct / 100) : 0;
       const tp1Price = tp1Pct > 0 ? geoEntry * (1 + tp1Pct / 100) : 0;
       const tp2Price = tp2Pct > 0 ? geoEntry * (1 + tp2Pct / 100) : 0;
-      await this.persistState({
+      await this.persistState(u.symbol, {
         tracked: bought.trackedBtc,
         avgEntry: entry,
         avgFillPrice: geoEntry,
@@ -2923,9 +3001,13 @@ export class SimulationService {
         tp1Done: false,
         initialStopDist: Math.max(0, geoEntry - slPrice),
         recordSellCooldown: false,
+        // Досверенный BUY — это открытие позиции: отметка нужна для time-stop,
+        // иначе восстановленная сделка висела бы без дедлайна.
+        positionOpenedAt: new Date(),
         timeStopExtensionUsed: false,
+        riskPercentAtOpen: this.risk.getCurrentRiskPercent(st),
       });
-      await this.setActiveSymbol(u.symbol);
+      await this.positions.setStatus(u.symbol, 'open');
 
       const payload: SpotLivePayload = {
         spot: pl?.spot ?? {
@@ -2967,9 +3049,10 @@ export class SimulationService {
     }
 
     // SELL: завершаем выход по данным филла и текущему состоянию позиции.
-    const tracked = Number(st.spotTrackedBtc ?? 0);
-    const avgEntry = Number(st.spotAvgEntryUsdt ?? 0);
-    const avgFillPrice = Number(st.spotAvgFillPriceUsdt ?? 0);
+    const pos = await this.positions.findBySymbol(u.symbol);
+    const tracked = pos?.qtyBase ?? 0;
+    const avgEntry = pos?.avgEntryUsdt ?? 0;
+    const avgFillPrice = pos?.avgFillPriceUsdt ?? 0;
     const geoEntry = avgFillPrice > 0 ? avgFillPrice : avgEntry;
     const feeQuote =
       Number.isFinite(feeRaw) && feeRaw > 0
@@ -2983,29 +3066,31 @@ export class SimulationService {
     });
     const stillOpen = after.trackedBtc > 1e-12;
     const wasPartial = Boolean(u.plan?.isPartial) && stillOpen;
-    await this.persistState({
+    await this.persistState(u.symbol, {
       tracked: stillOpen ? after.trackedBtc : 0,
       avgEntry: stillOpen ? after.avgEntryUsdt : 0,
       avgFillPrice: stillOpen ? avgFillPrice : 0,
-      peakMark: stillOpen ? Number(st.spotRoundtripPeakMarkUsdt ?? 0) : 0,
-      trailStop: stillOpen ? Number(st.spotTrailingStopUsdt ?? 0) : 0,
-      tpPrice: stillOpen ? Number(st.spotTpPriceUsdt ?? 0) : 0,
+      peakMark: stillOpen ? (pos?.peakMarkUsdt ?? 0) : 0,
+      trailStop: stillOpen ? (pos?.trailingStopUsdt ?? 0) : 0,
+      tpPrice: stillOpen ? (pos?.tpPriceUsdt ?? 0) : 0,
       // После частичного TP1 стоп переезжает в безубыток + комиссии круга
       // (база — реальная fill-цена, как и вся геометрия после P0).
       slPrice: wasPartial
         ? geoEntry * (1 + (2 * feePct) / 100)
         : stillOpen
-          ? Number(st.spotSlPriceUsdt ?? 0)
+          ? (pos?.slPriceUsdt ?? 0)
           : 0,
-      tp1Price: stillOpen ? Number(st.spotTp1PriceUsdt ?? 0) : 0,
-      tp2Price: stillOpen ? Number(st.spotTp2PriceUsdt ?? 0) : 0,
-      tp1Done: wasPartial ? true : stillOpen ? Boolean(st.spotTp1Done) : false,
-      initialStopDist: stillOpen ? Number(st.spotInitialStopDistUsdt ?? 0) : 0,
+      tp1Price: stillOpen ? (pos?.tp1PriceUsdt ?? 0) : 0,
+      tp2Price: stillOpen ? (pos?.tp2PriceUsdt ?? 0) : 0,
+      tp1Done: wasPartial ? true : stillOpen ? (pos?.tp1Done ?? false) : false,
+      initialStopDist: stillOpen ? (pos?.initialStopDistUsdt ?? 0) : 0,
       recordSellCooldown: !stillOpen,
       timeStopExtensionUsed: stillOpen
-        ? Boolean(st.spotTimeStopExtensionUsed ?? false)
+        ? (pos?.timeStopExtensionUsed ?? false)
         : false,
     });
+    // Позиция досверена — снимаем пометку reconcile_pending, если остаток жив.
+    if (stillOpen) await this.positions.setStatus(u.symbol, 'open');
     if (!stillOpen) {
       await this.onPositionClosed(u.symbol, realizedEst);
     }
@@ -3111,7 +3196,7 @@ export class SimulationService {
         : (cumQuote * p.feePct) / 100;
     const realized = cumQuote - sellFee - executedQty * p.entry;
 
-    await this.persistState({
+    await this.persistState(p.symbol, {
       tracked: 0,
       avgEntry: 0,
       peakMark: 0,
@@ -3160,60 +3245,113 @@ export class SimulationService {
     };
   }
 
-  private async persistState(s: {
-    tracked: number;
-    avgEntry: number;
-    /**
-     * P0: цена исполнения входа для геометрии выхода. undefined — не трогаем
-     * колонку (legacy-вызовы, которым нечего сказать про fill-цену); число —
-     * выставляем (открытие/сопровождение/закрытие позиции).
-     */
-    avgFillPrice?: number;
-    peakMark: number;
-    trailStop: number;
-    tpPrice: number;
-    slPrice: number;
-    tp1Price: number;
-    tp2Price: number;
-    tp1Done: boolean;
-    initialStopDist: number;
-    recordSellCooldown: boolean;
-    /** undefined — не трогаем поле; Date/null — выставляем (открытие/закрытие позиции). */
-    positionOpenedAt?: Date | null;
-    /**
-     * P1 (SELL_FIX_PLAN §3.1): «максимум одно продление» time-stop по ИИ —
-     * false при открытии/закрытии позиции, иначе переносится как есть, true —
-     * когда гейт только что выдал продление.
-     */
-    timeStopExtensionUsed: boolean;
-  }) {
-    const now = new Date();
-    const sellAt = s.recordSellCooldown ? now : null;
-    const values = {
-      spotTrackedBtc: s.tracked.toFixed(8),
-      spotAvgEntryUsdt: s.avgEntry.toFixed(8),
-      ...(s.avgFillPrice !== undefined
-        ? { spotAvgFillPriceUsdt: s.avgFillPrice.toFixed(8) }
-        : {}),
-      spotTimeStopExtensionUsed: s.timeStopExtensionUsed,
-      spotRoundtripPeakMarkUsdt: s.peakMark.toFixed(8),
-      spotTrailingStopUsdt: s.trailStop.toFixed(8),
-      spotTpPriceUsdt: s.tpPrice.toFixed(8),
-      spotSlPriceUsdt: s.slPrice.toFixed(8),
-      spotTp1PriceUsdt: s.tp1Price.toFixed(8),
-      spotTp2PriceUsdt: s.tp2Price.toFixed(8),
-      spotTp1Done: s.tp1Done,
-      spotInitialStopDistUsdt: s.initialStopDist.toFixed(8),
-      updatedAt: now,
-      ...(s.recordSellCooldown ? { spotRoundtripLastSellAt: sellAt } : {}),
-      ...(s.positionOpenedAt !== undefined
-        ? { positionOpenedAt: s.positionOpenedAt }
-        : {}),
-    };
+  /**
+   * Записать состояние позиции по символу. tracked <= 0 означает «позиции
+   * больше нет» — строка удаляется: ноль строк и есть отсутствие позиции,
+   * отдельного флага нет.
+   */
+  private async persistState(
+    symbol: string,
+    s: {
+      tracked: number;
+      avgEntry: number;
+      /**
+       * P0: цена исполнения входа для геометрии выхода. undefined — не трогаем
+       * колонку (legacy-вызовы, которым нечего сказать про fill-цену); число —
+       * выставляем (открытие/сопровождение/закрытие позиции).
+       */
+      avgFillPrice?: number;
+      peakMark: number;
+      trailStop: number;
+      tpPrice: number;
+      slPrice: number;
+      tp1Price: number;
+      tp2Price: number;
+      tp1Done: boolean;
+      initialStopDist: number;
+      recordSellCooldown: boolean;
+      /** undefined — не трогаем поле; Date/null — выставляем (открытие/закрытие позиции). */
+      positionOpenedAt?: Date | null;
+      /**
+       * P1 (SELL_FIX_PLAN §3.1): «максимум одно продление» time-stop по ИИ —
+       * false при открытии/закрытии позиции, иначе переносится как есть, true —
+       * когда гейт только что выдал продление.
+       */
+      timeStopExtensionUsed: boolean;
+      /** §5.4.5: снимок anti-martingale риска; задаётся только при открытии. */
+      riskPercentAtOpen?: number | null;
+    },
+  ) {
+    if (s.recordSellCooldown) await this.recordSellAt(symbol);
+
+    if (s.tracked <= 0) {
+      await this.positions.remove(symbol);
+      return;
+    }
+
+    await this.positions.save(symbol, {
+      qtyBase: s.tracked,
+      avgEntryUsdt: s.avgEntry,
+      avgFillPriceUsdt: s.avgFillPrice,
+      peakMarkUsdt: s.peakMark,
+      trailingStopUsdt: s.trailStop,
+      tpPriceUsdt: s.tpPrice,
+      slPriceUsdt: s.slPrice,
+      tp1PriceUsdt: s.tp1Price,
+      tp2PriceUsdt: s.tp2Price,
+      tp1Done: s.tp1Done,
+      initialStopDistUsdt: s.initialStopDist,
+      timeStopExtensionUsed: s.timeStopExtensionUsed,
+      openedAt: s.positionOpenedAt,
+      riskPercentAtOpen: s.riskPercentAtOpen,
+    });
+  }
+
+  /**
+   * §5.4.6: кулдаун «не входить сразу после продажи» — по символу, а не
+   * глобально: иначе продажа по одной монете заблокировала бы вход по другой.
+   */
+  private async recordSellAt(symbol: string) {
+    const st = await this.loadState();
+    const map = this.readSymbolLastSellAt(st);
+    const now = Date.now();
+    // Чистим протухшие записи, иначе карта растёт на одну запись за каждую
+    // когда-либо торгованную монету.
+    const cooldownMs =
+      this.config.get<number>('mexc.buyCooldownAfterSellMs') ?? 600_000;
+    for (const [sym, at] of Object.entries(map)) {
+      if (now - at > cooldownMs) delete map[sym];
+    }
+    map[symbol] = now;
     await this.drizzle.db
-      .insert(botState)
-      .values({ id: BOT_STATE_ID, ...values, spotRoundtripLastSellAt: sellAt })
-      .onConflictDoUpdate({ target: botState.id, set: values });
+      .update(botState)
+      .set({ symbolLastSellAt: map, updatedAt: new Date() })
+      .where(eq(botState.id, BOT_STATE_ID));
+  }
+
+  private readSymbolLastSellAt(st: BotStateRow | null): Record<string, number> {
+    const raw = st?.symbolLastSellAt;
+    if (raw == null || typeof raw !== 'object') return {};
+    const out: Record<string, number> = {};
+    for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+      const n = typeof v === 'number' ? v : Number(v);
+      if (Number.isFinite(n)) out[k] = n;
+    }
+    return out;
+  }
+
+  private lastSellAtFor(st: BotStateRow | null, symbol: string): Date | null {
+    const at = this.readSymbolLastSellAt(st)[symbol];
+    return at ? new Date(at) : null;
+  }
+
+  private async loadState(): Promise<BotStateRow | null> {
+    return this.drizzle.db
+      .select()
+      .from(botState)
+      .where(eq(botState.id, BOT_STATE_ID))
+      .limit(1)
+      .then((r) => r[0] ?? null);
   }
 
   private hashKey(symbol: string, mark: number): string {
