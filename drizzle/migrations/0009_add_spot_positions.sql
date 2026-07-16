@@ -21,11 +21,16 @@ CREATE TABLE "SpotPosition" (
 );
 --> statement-breakpoint
 ALTER TABLE "BotState" ADD COLUMN "symbolLastSellAt" jsonb;--> statement-breakpoint
-CREATE UNIQUE INDEX "SpotPosition_symbol_open_key" ON "SpotPosition" USING btree ("symbol") WHERE "SpotPosition"."status" = 'open';--> statement-breakpoint
+CREATE UNIQUE INDEX "SpotPosition_symbol_key" ON "SpotPosition" USING btree ("symbol");--> statement-breakpoint
 CREATE INDEX "SpotPosition_status_idx" ON "SpotPosition" USING btree ("status");--> statement-breakpoint
 -- Бэкфилл: открытая позиция из колонок-синглтона BotState переезжает в SpotPosition.
 -- Условие activeSymbol IS NOT NULL — не догадка: без символа старый код и сам
 -- блокировал тик (blockMissingActiveSymbol), переносить нечего.
+--
+-- Legacy-колонки НЕ обнуляем: они остаются снимком на момент миграции, чтобы
+-- откат релиза (пока новый код ещё не совершил сделку) поднял позицию как было.
+-- Обнуление дало бы откату tracked=0 — старый код счёл бы себя вне рынка и купил
+-- вторую позицию поверх удерживаемых монет.
 INSERT INTO "SpotPosition" (
   "id", "symbol", "status", "qtyBase", "avgEntryUsdt", "avgFillPriceUsdt",
   "peakMarkUsdt", "trailingStopUsdt", "tpPriceUsdt", "slPriceUsdt",

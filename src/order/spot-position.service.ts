@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { randomUUID } from 'crypto';
-import { and, eq } from 'drizzle-orm';
+import { eq } from 'drizzle-orm';
 import { DrizzleService } from '../drizzle/drizzle.service';
 import { spotPosition, SpotPositionRow } from '../drizzle/schema';
 
@@ -113,9 +113,10 @@ export class SpotPositionService {
   }
 
   /**
-   * Записать состояние позиции по символу. Частичный уникальный индекс по
-   * (symbol) WHERE status='open' делает вставку дубля по той же монете
-   * невозможной — инвариант «один символ — одна позиция» держит БД.
+   * Записать состояние позиции по символу. Уникальный индекс по (symbol) делает
+   * вставку дубля по той же монете невозможной — инвариант «один символ — одна
+   * позиция» держит БД, а не эта проверка existing (она лишь выбирает
+   * INSERT/UPDATE).
    */
   async save(symbol: string, patch: SpotPositionPatch): Promise<void> {
     const now = new Date();
@@ -195,12 +196,16 @@ export class SpotPositionService {
     return row ? toState(row) : null;
   }
 
-  /** Символы, по которым уже есть позиция — кандидат исключается до вызова ИИ (§5.3.2). */
+  /**
+   * Символы, по которым уже есть позиция — кандидат исключается до вызова ИИ
+   * (§5.3.2). Статус НЕ фильтруем: reconcile_pending означает, что монета у нас
+   * на руках (и хуже — состояние по ней неясно), поэтому вход по ней запрещён
+   * тем более.
+   */
   async openSymbols(): Promise<Set<string>> {
     const rows = await this.drizzle.db
       .select({ symbol: spotPosition.symbol })
-      .from(spotPosition)
-      .where(and(eq(spotPosition.status, 'open')));
+      .from(spotPosition);
     return new Set(rows.map((r) => r.symbol));
   }
 }

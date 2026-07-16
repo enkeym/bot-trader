@@ -1,5 +1,5 @@
 {
-  "id": "a9cf88a2-c817-41ea-bea6-1acc984f6235",
+  "id": "f4ba6001-cf32-4ef9-b6ec-369b869f6255",
   "prevId": "21cb8660-9350-482a-b4a8-4fbad0b6a712",
   "version": "7",
   "dialect": "postgresql",
@@ -645,8 +645,8 @@
         }
       },
       "indexes": {
-        "SpotPosition_symbol_open_key": {
-          "name": "SpotPosition_symbol_open_key",
+        "SpotPosition_symbol_key": {
+          "name": "SpotPosition_symbol_key",
           "columns": [
             {
               "expression": "symbol",
@@ -656,7 +656,6 @@
             }
           ],
           "isUnique": true,
-          "where": "\"SpotPosition\".\"status\" = 'open'",
           "concurrently": false,
           "method": "btree",
           "with": {}
