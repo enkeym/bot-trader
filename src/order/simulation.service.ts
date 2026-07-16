@@ -1563,7 +1563,7 @@ export class SimulationService {
           payload: {
             spot: { baseUrl: spotBaseUrl, symbol, side: 'SELL', baseAsset },
             error:
-              `SELL заблокирован: расхождение баланса ${baseAsset} ` +
+              `SELL заблокирован по ${symbol}: расхождение баланса ${baseAsset} ` +
               `(свободно ${freeBase}, учтено ${tracked}, отклонение ${deviationPct.toFixed(2)}%). ` +
               `Незафиксированный P&L ≈ ${unrealizedPnl.toFixed(2)} ${quoteAsset}. ` +
               'Сверьте счёт на MEXC вручную.',
@@ -3414,14 +3414,11 @@ export class SimulationService {
     const hasKeys = this.binanceSpot.spotExecutionAllowed();
 
     const bal = hasKeys ? await this.binanceSpot.getAccountBalances() : null;
-    const st = await this.drizzle.db
-      .select()
-      .from(botState)
-      .where(eq(botState.id, BOT_STATE_ID))
-      .limit(1)
-      .then((r) => r[0] ?? null);
-    // Реальная активная пара (мультивалютная ротация), а не дефолт из конфига.
-    const symbol = st?.activeSymbol ?? defaultSymbol;
+    const st = await this.loadState();
+    const open = await this.positions.listAll();
+    // Пара для строк баланса и рынка: первая открытая позиция, иначе последняя
+    // выбранная, иначе дефолт. Блок позиций ниже печатает ВСЕ открытые.
+    const symbol = open[0]?.symbol ?? st?.activeSymbol ?? defaultSymbol;
 
     const pairFil = await this.binanceSpot.getLotSizeFilter(symbol);
     const baseAsset = pairFil.ok
@@ -3433,27 +3430,24 @@ export class SimulationService {
       await this.binanceSpot.getTicker24hr(symbol);
     const mark = tick24.ok ? tick24.lastPrice : NaN;
 
-    const tracked = st?.spotTrackedBtc != null ? Number(st.spotTrackedBtc) : 0;
-    const avgE = st?.spotAvgEntryUsdt != null ? Number(st.spotAvgEntryUsdt) : 0;
-    const tpPrice =
-      st?.spotTpPriceUsdt != null ? Number(st.spotTpPriceUsdt) : 0;
-    const slPrice =
-      st?.spotSlPriceUsdt != null ? Number(st.spotSlPriceUsdt) : 0;
-    const trail =
-      st?.spotTrailingStopUsdt != null ? Number(st.spotTrailingStopUsdt) : 0;
-    const tp1Price =
-      st?.spotTp1PriceUsdt != null ? Number(st.spotTp1PriceUsdt) : 0;
-    const tp2Price =
-      st?.spotTp2PriceUsdt != null ? Number(st.spotTp2PriceUsdt) : 0;
-    const tp1Done = Boolean(st?.spotTp1Done ?? false);
+    // Марк по каждой открытой позиции: у первой он уже есть из tick24 выше —
+    // повторный запрос по той же паре не делаем.
+    const views = await Promise.all(
+      open.map(async (pos) => {
+        if (pos.symbol === symbol) return { pos, mark };
+        const t = await this.binanceSpot.getTickerPrice(pos.symbol);
+        return { pos, mark: t.ok ? t.price : NaN };
+      }),
+    );
 
     const spotAsc = await this.loadSpotExecutedAsc();
     const detail = this.computeSpotTradeAnalytics(spotAsc);
     const agg = detail.agg;
-    const unrealRt =
-      tracked > 0 && avgE > 0 && Number.isFinite(mark)
-        ? tracked * (mark - avgE)
-        : 0;
+    const unrealRt = views.reduce((sum, v) => {
+      const ok =
+        v.pos.qtyBase > 0 && v.pos.avgEntryUsdt > 0 && Number.isFinite(v.mark);
+      return ok ? sum + v.pos.qtyBase * (v.mark - v.pos.avgEntryUsdt) : sum;
+    }, 0);
     // Банк — точка отсчёта статистики: прибыль = эквити − вложенный капитал,
     // иначе пополнение счёта выглядит как заработок.
     const capital = await this.capital.getSnapshot();
@@ -3521,28 +3515,55 @@ export class SimulationService {
     }
 
     out.push('');
-    if (tracked > 0 && avgE > 0) {
-      const unreal = Number.isFinite(mark) ? tracked * (mark - avgE) : NaN;
-      const unrealPct = Number.isFinite(mark)
-        ? ((mark - avgE) / avgE) * 100
-        : NaN;
-      out.push(
-        `🎯 Позиция: ${fmtQty(tracked)} ${baseAsset} @ ${fmtMoney(avgE)} · ${fmtSignedPct(unreal, unrealPct)}`,
-      );
-      if (tp1Price > 0) {
-        out.push(`🟢 TP1: ${fmtMoney(tp1Price)}${tp1Done ? ' ✅' : ''}`);
-      }
-      if (tp2Price > 0) {
-        out.push(`🟢 TP2: ${fmtMoney(tp2Price)}`);
-      } else if (tpPrice > 0 && tp1Price === 0) {
-        out.push(`🟢 TP: ${fmtMoney(tpPrice)}`);
-      }
-      if (slPrice > 0) {
-        out.push(`🔴 SL: ${fmtMoney(slPrice)}${tp1Done ? ' (БУ)' : ''}`);
-      }
-      if (trail > 0) out.push(`📉 Трейл: ${fmtMoney(trail)}`);
-    } else {
+    if (views.length === 0) {
       out.push('📍 Нет позиции');
+    } else {
+      for (const { pos, mark: m } of views) {
+        const asset =
+          pos.symbol === symbol ? baseAsset : baseAssetOfSymbol(pos.symbol);
+        const avg = pos.avgEntryUsdt;
+        const unreal = Number.isFinite(m) ? pos.qtyBase * (m - avg) : NaN;
+        const unrealPct =
+          Number.isFinite(m) && avg > 0 ? ((m - avg) / avg) * 100 : NaN;
+        // Символ в заголовке — только когда позиций несколько: при одной он уже
+        // назван строкой рынка выше, и дублировать его незачем.
+        const head = views.length > 1 ? `🎯 ${pos.symbol}: ` : '🎯 Позиция: ';
+        out.push(
+          `${head}${fmtQty(pos.qtyBase)} ${asset} @ ${fmtMoney(avg)} · ${fmtSignedPct(unreal, unrealPct)}${ageSuffix(pos.openedAt)}`,
+        );
+        if (pos.tp1PriceUsdt > 0) {
+          out.push(
+            `🟢 TP1: ${fmtMoney(pos.tp1PriceUsdt)}${pos.tp1Done ? ' ✅' : ''}`,
+          );
+        }
+        if (pos.tp2PriceUsdt > 0) {
+          out.push(`🟢 TP2: ${fmtMoney(pos.tp2PriceUsdt)}`);
+        } else if (pos.tpPriceUsdt > 0 && pos.tp1PriceUsdt === 0) {
+          out.push(`🟢 TP: ${fmtMoney(pos.tpPriceUsdt)}`);
+        }
+        if (pos.slPriceUsdt > 0) {
+          out.push(
+            `🔴 SL: ${fmtMoney(pos.slPriceUsdt)}${pos.tp1Done ? ' (БУ)' : ''}`,
+          );
+        }
+        if (pos.trailingStopUsdt > 0) {
+          out.push(`📉 Трейл: ${fmtMoney(pos.trailingStopUsdt)}`);
+        }
+      }
+      // §5.5: экспозиция — сколько денег реально в рынке. Процент считаем от
+      // эквити (то же, чем оперирует гейт portfolio_exposure), а не от суммы позиций.
+      const exposure = views.reduce(
+        (s, v) => s + (Number.isFinite(v.mark) ? v.pos.qtyBase * v.mark : 0),
+        0,
+      );
+      const eq = capital.equityUsdt;
+      const pctOfEquity =
+        eq != null && eq > 0
+          ? ` (${((exposure / eq) * 100).toFixed(0)}% банка)`
+          : '';
+      out.push(
+        `📦 В рынке: ${fmtMoney(exposure)}$${pctOfEquity} · слотов ${views.length}/${this.maxConcurrentPositions()}`,
+      );
     }
 
     const denom = detail.winningSells + detail.losingSells;
@@ -3944,6 +3965,23 @@ function parseFill(data: Record<string, unknown>): {
 } {
   const { baseQty, quoteQty } = parseSpotExchangeFill(data);
   return { executedQty: baseQty, cumQuote: quoteQty };
+}
+
+/**
+ * Базовый актив из имени пары без похода в API — для позиций, по которым
+ * lot-фильтр в этом отчёте не запрашивался. Совпадает с fallback'ом, который
+ * отчёт уже применяет к основной паре.
+ */
+function baseAssetOfSymbol(symbol: string): string {
+  return symbol.replace(/USDT$|BUSD$|FDUSD$/, '') || symbol;
+}
+
+/** Возраст позиции для /stats — по нему видно, кто подбирается к time-stop. */
+function ageSuffix(openedAt: Date | null): string {
+  if (!openedAt) return '';
+  const h = (Date.now() - openedAt.getTime()) / 3_600_000;
+  if (!Number.isFinite(h) || h < 0) return '';
+  return h < 1 ? ` · ${Math.round(h * 60)}м` : ` · ${h.toFixed(1)}ч`;
 }
 
 function fmtMoney(n: number): string {

@@ -1,4 +1,3 @@
-import { sql } from 'drizzle-orm';
 import {
   boolean,
   index,
@@ -229,11 +228,12 @@ export const spotPosition = pgTable(
     updatedAt: timestamp('updatedAt', { precision: 3 }).notNull(),
   },
   (t) => [
-    // Инвариант «один символ — одна открытая позиция» на уровне БД: гонка двух
-    // тиков не сможет открыть второй вход по той же монете.
-    uniqueIndex('SpotPosition_symbol_open_key')
-      .on(t.symbol)
-      .where(sql`${t.status} = 'open'`),
+    // Инвариант «один символ — одна позиция» на уровне БД: гонка двух тиков не
+    // сможет открыть второй вход по той же монете. Условия по status здесь
+    // намеренно НЕТ: строка живёт ровно пока живёт позиция, а частичный индекс
+    // (WHERE status='open') пропустил бы вставку 'open' поверх
+    // 'reconcile_pending' — то есть две строки на одну монету.
+    uniqueIndex('SpotPosition_symbol_key').on(t.symbol),
     index('SpotPosition_status_idx').on(t.status),
   ],
 );
