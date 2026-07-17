@@ -93,6 +93,23 @@ export type SpotLivePayload = {
     trailingStopUsdt?: number;
     realizedPnlUsdtEstimate?: number | null;
     exitKind?: SpotExitKind;
+    /** Комиссия SELL, удержанная из выручки (в quote-валюте). */
+    feeUsdt?: number;
+    /** Комиссия BUY, удержанная в base-монете. */
+    feeBaseQty?: number;
+    /** Оценка комиссии BUY в USDT (feeBaseQty × цена исполнения). */
+    feeUsdtEstimate?: number;
+    /** Фактическое проскальзывание входа/выхода против расчётной цены, %. */
+    slippagePct?: number;
+    /** Компактный снимок индикаторов на входе (для сравнения сделок между собой). */
+    entrySnapshot?: {
+      adx14: number;
+      rsi14: number;
+      atrPercent: number;
+      score: number;
+      trend4hUp: boolean;
+      btcChange24hPct: number | undefined;
+    };
   };
   /** Решение AI-фильтра (если вызывался). */
   ai?: {
@@ -1948,6 +1965,7 @@ export class SimulationService {
         slPriceUsdt: slPrice,
         trailingStopUsdt: trailStop,
         realizedPnlUsdtEstimate: realizedEst,
+        feeUsdt: feeQuote,
         exitKind,
       },
     };
@@ -2276,6 +2294,8 @@ export class SimulationService {
 
     // Каждое решение попадает в журнал: по нему /stats считает, какая доля входов
     // прошла через ИИ, а какая — мимо него (fail-open).
+    // Снимок индикаторов на момент решения — тот же вектор, что у tick_skip_regime,
+    // чтобы вошедшие и отклонённые сетапы можно было сравнивать по одним осям.
     await this.audit.log('info', 'ai_decision', {
       consulted: aiDecision.consulted,
       action: aiDecision.action,
@@ -2287,6 +2307,29 @@ export class SimulationService {
       minConfidence: minConf,
       strictAfterLoss: lastClosedTradeLoss,
       symbol,
+      diagnostics: {
+        markPrice: regime.markPrice,
+        ema20: regime.ema20,
+        ema50: regime.ema50,
+        ema200: regime.ema200,
+        ema20_4h: regime.ema20_4h,
+        ema50_4h: regime.ema50_4h,
+        ema50Slope4h: regime.ema50Slope4h,
+        rsi14: regime.rsi14,
+        rsi14Prev: regime.rsi14Prev,
+        adx14: regime.adx14,
+        atr: regime.atr,
+        atrPercent: regime.atrPercent,
+        trend4hUp: regime.trend4hUp,
+        slPercent: regime.slPercent,
+        tp1Percent: regime.tp1Percent,
+        tp2Percent: regime.tp2Percent,
+        score: regime.score,
+        scoreBreakdown: regime.scoreBreakdown,
+        quoteVolume24h,
+        btcChange24hPct,
+        symbolChange24hPct: tick24.ok ? tick24.priceChangePercent : undefined,
+      },
     });
 
     // fail-closed: без живого ответа модели вход запрещён вовсе.
@@ -2671,6 +2714,19 @@ export class SimulationService {
         tp2PriceUsdt: tp2Price,
         slPriceUsdt: slPrice,
         trailingStopUsdt: 0,
+        feeBaseQty: buyFeeBase,
+        feeUsdtEstimate: buyFeeBase * geoEntry,
+        slippagePct: buySlippagePct,
+        // Компактный снимок сетапа на входе — без scoreBreakdown/свечей (тот
+        // полный вектор уже лежит в audit-событии ai_decision.diagnostics).
+        entrySnapshot: {
+          adx14: regime.adx14,
+          rsi14: regime.rsi14,
+          atrPercent: regime.atrPercent,
+          score: regime.score,
+          trend4hUp: regime.trend4hUp,
+          btcChange24hPct,
+        },
       },
       ai: {
         consulted: aiDecision.consulted,
