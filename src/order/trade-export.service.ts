@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { asc, eq, inArray } from 'drizzle-orm';
+import { and, asc, eq, gte, inArray } from 'drizzle-orm';
 import { DrizzleService } from '../drizzle/drizzle.service';
 import {
   aiDecision,
@@ -23,6 +23,8 @@ export type TradeExportMeta = {
   generatedAt: string;
   spotSymbol: string;
   spotBaseUrl: string;
+  /** Нижняя граница периода выгрузки (включительно) — null означает «за всё время». */
+  sinceTs: string | null;
   rowCount: number;
   truncated: boolean;
   aiDecisionCount: number;
@@ -147,8 +149,12 @@ export class TradeExportService {
   ) {}
 
   async buildBundle(
-    maxRows: number = DEFAULT_MAX_ROWS,
+    opts: { maxRows?: number; since?: Date } = {},
   ): Promise<TradeExportBundle> {
+    const maxRows = opts.maxRows ?? DEFAULT_MAX_ROWS;
+    // Без since фильтруем от эпохи — эквивалентно «за всё время», но без
+    // ветвления типов .where(SQL | undefined) в каждом запросе ниже.
+    const since = opts.since ?? new Date(0);
     const spotSymbol = this.config.get<string>('mexc.spotSymbol') ?? 'SOLUSDT';
     const spotBaseUrl =
       this.config.get<string>('mexc.spotBaseUrl') ?? 'https://api.mexc.com';
@@ -158,19 +164,28 @@ export class TradeExportService {
         this.drizzle.db
           .select()
           .from(orderIntent)
-          .where(inArray(orderIntent.provider, ['binance', 'binance_spot']))
+          .where(
+            and(
+              inArray(orderIntent.provider, ['binance', 'binance_spot']),
+              gte(orderIntent.createdAt, since),
+            ),
+          )
           .orderBy(asc(orderIntent.createdAt))
           .limit(maxRows + 1),
         this.drizzle.db
           .select()
           .from(aiDecision)
+          .where(gte(aiDecision.createdAt, since))
           .orderBy(asc(aiDecision.createdAt))
           .limit(DEFAULT_MAX_AI_DECISIONS + 1),
         this.drizzle.db
           .select()
           .from(auditLog)
+          .where(gte(auditLog.createdAt, since))
           .orderBy(asc(auditLog.createdAt))
           .limit(DEFAULT_MAX_AUDIT_LOG + 1),
+        // Журнал капитала не режем по периоду: без стартовой записи банка
+        // выгрузку не с чем сверить (§ вложенный капитал считается с initial).
         this.drizzle.db
           .select()
           .from(capitalLedger)
@@ -215,6 +230,7 @@ export class TradeExportService {
         generatedAt: new Date().toISOString(),
         spotSymbol,
         spotBaseUrl,
+        sinceTs: since.getTime() > 0 ? since.toISOString() : null,
         rowCount: trades.length,
         truncated,
         aiDecisionCount: aiDecisions.length,
@@ -324,10 +340,6 @@ export class TradeExportService {
       blockedAt: s.blockedAt?.toISOString() ?? null,
       positionOpenedAt: s.positionOpenedAt?.toISOString() ?? null,
     };
-  }
-
-  buildJsonPretty(bundle: TradeExportBundle): string {
-    return JSON.stringify(bundle, null, 2);
   }
 
   buildNdjson(bundle: TradeExportBundle): string {

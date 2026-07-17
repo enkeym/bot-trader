@@ -166,26 +166,13 @@ export class TelegramService
 
     const exportHandler = async (ctx: Context) => {
       if (!this.isTelegramAdmin(ctx)) return;
-      const maxRows = 5000;
-      const bundle = await this.tradeExport.buildBundle(maxRows);
-      const json = this.tradeExport.buildJsonPretty(bundle);
-      const buf = Buffer.from(json, 'utf8');
-      const name = `trades-export-${bundle.meta.generatedAt.slice(0, 10)}.json`;
-      const tradesLine = bundle.meta.truncated
-        ? `сделки: усечено до ${maxRows}`
-        : `сделки: ${bundle.meta.rowCount}`;
-      const aiLine = bundle.meta.aiDecisionTruncated
-        ? `решения ИИ: усечено до ${bundle.meta.aiDecisionCount}`
-        : `решения ИИ: ${bundle.meta.aiDecisionCount}`;
-      const auditLine = bundle.meta.auditLogTruncated
-        ? `аудит: усечено до ${bundle.meta.auditLogCount}`
-        : `аудит: ${bundle.meta.auditLogCount}`;
-      const ledgerLine = `капитал: ${bundle.meta.capitalLedgerCount}`;
-      const cap = `${tradesLine}, ${aiLine}, ${auditLine}, ${ledgerLine}.`;
-      await ctx.replyWithDocument(new InputFile(buf, name), {
-        caption: cap,
-        reply_markup: await this.mainKeyboardForUser(ctx),
-      });
+      const kb = new InlineKeyboard()
+        .text('📅 Сутки', 'export:day')
+        .row()
+        .text('🗓 Неделя', 'export:week')
+        .row()
+        .text('🗓 Месяц', 'export:month');
+      await ctx.reply('Период выгрузки:', { reply_markup: kb });
     };
 
     this.bot.filter((ctx) => ctx.hasText(BTN_EXPORT)).use(exportHandler);
@@ -287,6 +274,10 @@ export class TelegramService
     this.bot.on('callback_query:data', async (ctx) => {
       if (!this.isTelegramAdmin(ctx)) {
         await ctx.answerCallbackQuery();
+        return;
+      }
+      if (ctx.callbackQuery.data.startsWith('export:')) {
+        await this.handleExportCallback(ctx);
         return;
       }
       await this.handleBankCallback(ctx);
@@ -463,6 +454,45 @@ export class TelegramService
     await ctx.reply(lines.join('\n'), { reply_markup: kb });
   }
 
+  private async handleExportCallback(ctx: Context) {
+    const data = ctx.callbackQuery?.data;
+    if (data == null || !data.startsWith('export:')) {
+      await ctx.answerCallbackQuery();
+      return;
+    }
+    await ctx.answerCallbackQuery();
+
+    const period = data.slice('export:'.length);
+    const periodMs: Record<string, number> = {
+      day: 24 * 60 * 60 * 1000,
+      week: 7 * 24 * 60 * 60 * 1000,
+      month: 30 * 24 * 60 * 60 * 1000,
+    };
+    const ms = periodMs[period];
+    if (ms == null) return;
+    const since = new Date(Date.now() - ms);
+
+    const maxRows = 5000;
+    const bundle = await this.tradeExport.buildBundle({ maxRows, since });
+    const ndjson = this.tradeExport.buildNdjson(bundle);
+    const buf = Buffer.from(ndjson, 'utf8');
+    const name = `trades-export-${period}-${bundle.meta.generatedAt.slice(0, 10)}.ndjson`;
+    const tradesLine = bundle.meta.truncated
+      ? `сделки: усечено до ${maxRows}`
+      : `сделки: ${bundle.meta.rowCount}`;
+    const aiLine = bundle.meta.aiDecisionTruncated
+      ? `решения ИИ: усечено до ${bundle.meta.aiDecisionCount}`
+      : `решения ИИ: ${bundle.meta.aiDecisionCount}`;
+    const auditLine = bundle.meta.auditLogTruncated
+      ? `аудит: усечено до ${bundle.meta.auditLogCount}`
+      : `аудит: ${bundle.meta.auditLogCount}`;
+    const ledgerLine = `капитал: ${bundle.meta.capitalLedgerCount}`;
+    const cap = `${tradesLine}, ${aiLine}, ${auditLine}, ${ledgerLine}.`;
+    await ctx.replyWithDocument(new InputFile(buf, name), {
+      caption: cap,
+      reply_markup: await this.mainKeyboardForUser(ctx),
+    });
+  }
   private async handleBankCallback(ctx: Context) {
     const data = ctx.callbackQuery?.data;
     const uid = ctx.from?.id;

@@ -467,6 +467,15 @@ export default () => ({
     minToleranceUsdt: parseFloat(process.env.CAPITAL_MIN_TOLERANCE_USDT ?? '1'),
     /** TTL диалога ввода банка в Telegram (мс). */
     promptTtlMs: parseInt(process.env.CAPITAL_PROMPT_TTL_MS ?? '600000', 10),
+    /**
+     * Период фонового снимка эквити в audit log (equity_snapshot) — для
+     * просадки/Sharpe по кривой эквити в выгрузке, а не только по ручным
+     * записям CapitalLedger. 0 — выключить.
+     */
+    equitySnapshotIntervalMs: parseInt(
+      process.env.CAPITAL_EQUITY_SNAPSHOT_INTERVAL_MS ?? '1800000',
+      10,
+    ),
   },
   stats: {
     /**

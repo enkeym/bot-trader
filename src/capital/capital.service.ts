@@ -1,4 +1,9 @@
-import { Injectable, Logger } from '@nestjs/common';
+import {
+  Injectable,
+  Logger,
+  OnModuleDestroy,
+  OnModuleInit,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { randomUUID } from 'crypto';
 import { and, asc, eq } from 'drizzle-orm';
@@ -51,8 +56,9 @@ export interface CapitalDeclarationPreview {
  * выглядит как прибыль, а вывод — как убыток.
  */
 @Injectable()
-export class CapitalService {
+export class CapitalService implements OnModuleInit, OnModuleDestroy {
   private readonly log = new Logger(CapitalService.name);
+  private equitySnapshotTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor(
     private readonly config: ConfigService,
@@ -61,6 +67,42 @@ export class CapitalService {
     private readonly binanceSpot: MexcSpotService,
     private readonly audit: AuditService,
   ) {}
+
+  onModuleInit() {
+    if (process.env.NODE_ENV === 'test') return;
+    const intervalMs =
+      this.config.get<number>('capital.equitySnapshotIntervalMs') ?? 0;
+    if (intervalMs <= 0) return;
+    this.equitySnapshotTimer = setInterval(() => {
+      this.takeEquitySnapshot().catch((e) => {
+        const msg = e instanceof Error ? e.message : String(e);
+        this.log.warn(`equity snapshot: ${msg}`);
+      });
+    }, intervalMs);
+  }
+
+  onModuleDestroy() {
+    if (this.equitySnapshotTimer) clearInterval(this.equitySnapshotTimer);
+  }
+
+  /**
+   * Периодический снимок эквити в audit log — независимо от ручных записей
+   * CapitalLedger (те редки: только вводы/выводы/сверка). Без снимков нельзя
+   * посчитать просадку/Sharpe по кривой эквити в выгрузке (§ export analysis).
+   * null-эквити (нет ключей/биржа недоступна) не пишем — не завышаем шум.
+   */
+  private async takeEquitySnapshot(): Promise<void> {
+    const snap = await this.getSnapshot();
+    if (snap.equityUsdt == null) return;
+    await this.audit.log('info', 'equity_snapshot', {
+      equityUsdt: snap.equityUsdt,
+      netContributedUsdt: snap.summary.netContributedUsdt,
+      realizedPnlUsdt: snap.realizedPnlUsdt,
+      unrealizedPnlUsdt: snap.unrealizedPnlUsdt,
+      pnlUsdt: snap.pnlUsdt,
+      pnlPercent: snap.pnlPercent,
+    });
+  }
 
   private get tolerancePercent(): number {
     return this.config.get<number>('capital.diffTolerancePercent') ?? 1;

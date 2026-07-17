@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { AuditService } from '../audit/audit.service';
 import { MexcPublicService } from '../mexc/mexc-public.service';
 import { MexcSpotService } from '../mexc/mexc-spot.service';
 import { RedisService } from '../redis/redis.service';
@@ -175,6 +176,7 @@ export class SymbolScannerService {
     private readonly spot: MexcSpotService,
     private readonly publicApi: MexcPublicService,
     private readonly redis: RedisService,
+    private readonly audit: AuditService,
   ) {}
 
   private cfg(key: string, fallback: number): number {
@@ -244,13 +246,32 @@ export class SymbolScannerService {
     if (universe.length === 0) return [];
 
     const ranked: CandidateRank[] = [];
+    // Полный след скана — не только победители: без причин отказа отклонённых
+    // кандидатов нельзя офлайн проверить, где реально проходит порог score.
+    const considered: Array<{
+      symbol: string;
+      qualified: boolean;
+      score: number;
+      returnPct?: number;
+      atrPercent?: number;
+      adx?: number;
+      reason?: string;
+    }> = [];
     for (const symbol of universe) {
       const kl = await this.publicApi.getKlines({
         symbol,
         interval: '1h',
         limit: klinesLimit,
       });
-      if (!kl.ok) continue;
+      if (!kl.ok) {
+        considered.push({
+          symbol,
+          qualified: false,
+          score: 0,
+          reason: 'klines_fetch_failed',
+        });
+        continue;
+      }
       const candles = kl.data
         .map(parseBinanceKline)
         .filter((c): c is KlineCandle => c != null);
@@ -262,7 +283,21 @@ export class SymbolScannerService {
         adxFloor,
         minCandlesRequired,
       });
-      if (rank.ok && rank.score >= minScore) {
+      const qualified = rank.ok && rank.score >= minScore;
+      considered.push({
+        symbol,
+        qualified,
+        score: rank.score,
+        returnPct: rank.returnPct,
+        atrPercent: rank.atrPercent,
+        adx: rank.adx,
+        reason: !rank.ok
+          ? rank.reason
+          : rank.score < minScore
+            ? 'below_min_score'
+            : undefined,
+      });
+      if (qualified) {
         ranked.push({
           symbol,
           score: rank.score,
@@ -272,6 +307,13 @@ export class SymbolScannerService {
         });
       }
     }
+
+    await this.audit.log('info', 'scanner_candidates_ranked', {
+      universeSize: universe.length,
+      minScore,
+      qualified: ranked.length,
+      considered: considered.sort((a, b) => b.score - a.score),
+    });
 
     return ranked.sort((a, b) => b.score - a.score);
   }
