@@ -177,6 +177,18 @@ export class SimulationService {
     { count: number; nextAttemptAt: number; alerted: boolean }
   >();
 
+  /**
+   * Троттлинг tick_hold_position (in-memory, singleton): без него это событие
+   * пишется на КАЖДОМ тике сопровождения (~раз в 3 мин) с почти неизменными
+   * полями и составляет ~80% объёма выгрузки. Логируем только при заметном
+   * движении цены, смене состояния (trailStop/tp1Done) или раз в heartbeat —
+   * остальное неинформативно для анализа стратегии.
+   */
+  private readonly lastHoldLog = new Map<
+    string,
+    { markPrice: number; trailStop: number; tp1Done: boolean; loggedAt: number }
+  >();
+
   constructor(
     private readonly risk: RiskService,
     private readonly orders: OrderIntentService,
@@ -776,6 +788,7 @@ export class SimulationService {
    * сдвинуть anti-martingale риск (прибыль → выше, убыток → откат к полу).
    */
   private async onPositionClosed(symbol: string, realizedPnl: number) {
+    this.lastHoldLog.delete(symbol);
     const st = await this.drizzle.db
       .select()
       .from(botState)
@@ -1521,18 +1534,42 @@ export class SimulationService {
         recordSellCooldown: false,
         timeStopExtensionUsed: timeStopExtensionUsed || grantTimeStopExtension,
       });
-      await this.audit.log('info', 'tick_hold_position', {
-        symbol,
-        markPrice,
-        avgEntry,
-        tpPrice,
-        tp1Price,
-        tp2Price,
-        slPrice,
-        trailStop: newTrail,
-        peakMark,
-        tp1Done: tp1Done ? 1 : 0,
-      });
+      const prevHoldLog = this.lastHoldLog.get(symbol);
+      const priceMovedPct =
+        prevHoldLog && prevHoldLog.markPrice > 0
+          ? Math.abs((markPrice - prevHoldLog.markPrice) / prevHoldLog.markPrice) *
+            100
+          : Infinity;
+      const holdLogMinMovePct =
+        this.config.get<number>('strategy.holdLogMinPriceMovePercent') ?? 0.3;
+      const holdLogHeartbeatMs =
+        this.config.get<number>('strategy.holdLogHeartbeatMs') ?? 900_000;
+      const stateChanged =
+        !prevHoldLog ||
+        prevHoldLog.trailStop !== newTrail ||
+        prevHoldLog.tp1Done !== tp1Done;
+      const stale =
+        !prevHoldLog || Date.now() - prevHoldLog.loggedAt >= holdLogHeartbeatMs;
+      if (stateChanged || stale || priceMovedPct >= holdLogMinMovePct) {
+        this.lastHoldLog.set(symbol, {
+          markPrice,
+          trailStop: newTrail,
+          tp1Done,
+          loggedAt: Date.now(),
+        });
+        await this.audit.log('info', 'tick_hold_position', {
+          symbol,
+          markPrice,
+          avgEntry,
+          tpPrice,
+          tp1Price,
+          tp2Price,
+          slPrice,
+          trailStop: newTrail,
+          peakMark,
+          tp1Done: tp1Done ? 1 : 0,
+        });
+      }
       return {
         ok: true,
         executionMode,

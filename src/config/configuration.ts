@@ -173,6 +173,19 @@ export default () => ({
     ),
     /** Минимальный ADX(14) — нижний floor; основной отбор делает скоринг. */
     adxMin: parseFloat(process.env.ADX_MIN ?? '14'),
+    /**
+     * Троттлинг tick_hold_position: логируем только при движении цены на
+     * это значение (%) с прошлого записанного тика — иначе почти идентичные
+     * тики каждые ~3 мин раздувают audit log/выгрузку без новой информации.
+     */
+    holdLogMinPriceMovePercent: parseFloat(
+      process.env.HOLD_LOG_MIN_PRICE_MOVE_PCT ?? '0.3',
+    ),
+    /** Heartbeat tick_hold_position (мс) — лог хотя бы раз в этот период, даже без движения цены. */
+    holdLogHeartbeatMs: parseInt(
+      process.env.HOLD_LOG_HEARTBEAT_MS ?? '900000',
+      10,
+    ),
     /** Период быстрой EMA (1h). */
     emaFast: parseInt(process.env.EMA_FAST ?? '20', 10),
     /** Период средней EMA (1h) — основной фильтр тренда. */
