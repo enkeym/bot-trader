@@ -45,6 +45,14 @@ export interface AiEntryContext {
   btcChange24hPct?: number;
   /** Изменение самой торгуемой пары за 24ч (%). */
   symbolChange24hPct?: number;
+  /**
+   * C1: порог «движение уже реализовалось» (%/24ч) — тот же источник, что у
+   * механического гейта A1. Промпт-правило страхует пограничные случаи
+   * (вход на 7.9%/24ч и т.п.), которые гейт пропускает.
+   */
+  chaseReturn24hPctThreshold?: number;
+  /** C1: жёсткий потолок RSI(1h) входа — тот же источник, что у гейта A3. */
+  rsiEntryMax?: number;
   /** true — сетап моментум (пробой N-барного максимума), не классический откат к EMA20. */
   momentumSetup?: boolean;
   /** openTime текущей 1h-свечи (ms) — квантует ключ кэша решений по свече, а не по живой цене. */
@@ -1044,6 +1052,31 @@ function buildPrompt(
 
   const nowLine = `Текущие дата и время (UTC): ${nowIso}. Это единственный источник «сейчас» — не путай с датами публикации найденных материалов и не полагайся на свои внутренние знания о том, какой сегодня день.`;
 
+  // C1: асимметричное правило (как с новостями) — только понижает уверенность.
+  // Максимальную confidence ИИ выдавал именно самым разогнанным сетапам
+  // («RSI 72 без экстремума» → conf 78), то есть усиливал перекос сканера,
+  // а не компенсировал его.
+  const chaseRuleBlock = ((): string[] => {
+    const retPct = ctx.chaseReturn24hPctThreshold;
+    const rsiCap = ctx.rsiEntryMax;
+    const conditions: string[] = [];
+    if (typeof retPct === 'number' && Number.isFinite(retPct) && retPct > 0) {
+      conditions.push(`выросла более чем на ${retPct}% за 24 часа`);
+    }
+    if (typeof rsiCap === 'number' && Number.isFinite(rsiCap) && rsiCap > 0) {
+      conditions.push(`RSI(1h) > ${rsiCap}`);
+    }
+    if (conditions.length === 0) return [];
+    return [
+      '',
+      'ПРАВИЛО АНТИ-ПОГОНИ (жёсткое, только понижает оценку):',
+      `- Если цена ${conditions.join(' или ')} — это погоня за уехавшим движением:`,
+      '  обязателен SKIP либо confidence ≤ 60, независимо от силы тренда и ADX.',
+      '- Сила импульса (ADX, объём, пробой) НЕ является основанием повышать confidence,',
+      '  когда движение уже реализовалось.',
+    ];
+  })();
+
   const setupTypeLine = ctx.momentumSetup
     ? 'ТИП СЕТАПА: MOMENTUM (пробой локального максимума, без выраженного отката к EMA20).'
     : 'ТИП СЕТАПА: PULLBACK (откат к EMA20 в восходящем тренде).';
@@ -1124,6 +1157,8 @@ function buildPrompt(
             ' остаются жёсткими.',
         ]
       : []),
+    '',
+    ...chaseRuleBlock,
     '',
     'ПРАВИЛО:',
     '- Ни одного флага, чистый откат с разворотом RSI вверх в здоровом 4h-аптренде → BUY, confidence 60-90.',

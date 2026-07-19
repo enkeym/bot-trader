@@ -16,6 +16,9 @@ export type RegimeSkipReason =
   | 'downtrend_4h'
   | 'near_4h_swing_low'
   | 'wide_stop'
+  | 'chase_extended_24h'
+  | 'overextended_above_ema20'
+  | 'rsi_overbought'
   | 'low_score';
 
 export interface RegimeSkip {
@@ -44,6 +47,10 @@ export interface RegimeBuySetup {
   trend4hUp: boolean;
   /** Глубина последнего отката к EMA20(1h) в долях ATR (>0 — дип к/ниже EMA20). */
   pullbackDepthAtr: number;
+  /** Рост за последние N баров 1h (%) — то же окно, что у momentum-ранга сканера. */
+  returnPct24h: number;
+  /** Отрыв цены от EMA20(1h) в долях ATR — мера перегрева входа. */
+  markAboveEma20Atr: number;
   /** Объём последней 1h-свечи и средний за 20 — данные для AI-чеклиста объёма. */
   lastVol1h: number;
   avgVol20: number;
@@ -103,6 +110,9 @@ export type ExitIndicatorResult =
  *   • downtrend_4h: close 4h ≤ EMA50(4h) или наклон EMA50(4h) отрицательный;
  *   • near_4h_swing_low: цена впритык к 4h swing low — «нож»;
  *   • wide_stop: ATR-стоп шире MAX_SL_PERCENT (сайзинг по риску ломается);
+ *   • chase_extended_24h / overextended_above_ema20 / rsi_overbought — анти-chase
+ *     гейты (§4 STRATEGY_PROFITABILITY_FIX_PLAN): вход после того, как движение
+ *     уже реализовалось, ловит откат, а не тренд;
  *   • low_score: суммарный скор ниже STRATEGY_MIN_SCORE.
  *
  * Скоринг учитывает: согласование 4h (EMA20>EMA50, наклон EMA50), ADX(1h),
@@ -149,6 +159,22 @@ export class RegimeService {
     const minScore = this.cfgNum('strategy.minScore', 55);
     const breakoutLookback = this.cfgNum('strategy.breakoutLookback', 20);
     const momentumEnabled = this.cfgBool('strategy.momentumEntryEnabled', true);
+    // Анти-chase гейты (§4 плана прибыльности). 0 = гейт выключен.
+    const maxEntryReturn24hPct = this.cfgNum(
+      'strategy.maxEntryReturn24hPct',
+      8,
+    );
+    const maxEntryAboveEma20Atr = this.cfgNum(
+      'strategy.maxEntryAboveEma20Atr',
+      1.5,
+    );
+    const rsiEntryMax = this.cfgNum('strategy.rsiEntryMax', 70);
+    // Окно доходности берём из конфига сканера: гейт должен считать то же
+    // число, что и computeMomentumRank — иначе отбор и отказ говорят о разном.
+    const returnLookback = Math.max(
+      1,
+      Math.round(this.cfgNum('scanner.momentumLookback', 24)),
+    );
 
     const [c1h, c4h] = await Promise.all([
       this.fetchCandles(symbol, '1h', 300),
@@ -258,6 +284,38 @@ export class RegimeService {
       return { ok: false, reason: 'near_4h_swing_low', diagnostics };
     }
 
+    // A1. Движение уже реализовалось: вход на вершине пампа при 8ч-горизонте
+    // сопровождения ловит откат, а не продолжение.
+    const pastClose = closes1h[closes1h.length - 1 - returnLookback];
+    const returnPct24h =
+      Number.isFinite(pastClose) && pastClose > 0
+        ? (mark / pastClose - 1) * 100
+        : 0;
+    diagnostics.returnPct24h = returnPct24h;
+    if (maxEntryReturn24hPct > 0 && returnPct24h > maxEntryReturn24hPct) {
+      diagnostics.maxEntryReturn24hPct = maxEntryReturn24hPct;
+      return { ok: false, reason: 'chase_extended_24h', diagnostics };
+    }
+
+    // A2. «Откат в тренде» по определению — вход у EMA20; отрыв на N ATR выше
+    // неё — погоня, независимо от скора (потому гейт, а не штраф в скоринге).
+    const markAboveEma20Atr = (mark - ema20) / atr;
+    diagnostics.markAboveEma20Atr = markAboveEma20Atr;
+    if (
+      maxEntryAboveEma20Atr > 0 &&
+      markAboveEma20Atr > maxEntryAboveEma20Atr
+    ) {
+      diagnostics.maxEntryAboveEma20Atr = maxEntryAboveEma20Atr;
+      return { ok: false, reason: 'overextended_above_ema20', diagnostics };
+    }
+
+    // A3. Жёсткий потолок RSI: в скоринге штраф −12 за RSI>70 перекрывался
+    // баллами за breakout+emaStack, и перегретые входы проходили порог.
+    if (rsiEntryMax > 0 && Number.isFinite(rsi14) && rsi14 > rsiEntryMax) {
+      diagnostics.rsiEntryMax = rsiEntryMax;
+      return { ok: false, reason: 'rsi_overbought', diagnostics };
+    }
+
     const slPrice = mark - atrSlMult * atr;
     const tp1Price = mark + atrTp1Mult * atr;
     const tp2Price = mark + atrTp2Mult * atr;
@@ -349,6 +407,8 @@ export class RegimeService {
       swingLow4h: swingLow4hVal,
       trend4hUp,
       pullbackDepthAtr: scoring.pullbackDepthAtr,
+      returnPct24h,
+      markAboveEma20Atr,
       lastVol1h,
       avgVol20,
       volumeConfirmed,

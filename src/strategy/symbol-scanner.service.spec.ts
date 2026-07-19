@@ -1,4 +1,4 @@
-import { computeMomentumRank } from './symbol-scanner.service';
+import { computeMomentumRank, returnScore } from './symbol-scanner.service';
 import type { KlineCandle } from '../market/market-stats.util';
 
 function makeCandles(
@@ -49,5 +49,49 @@ describe('computeMomentumRank', () => {
     const r = computeMomentumRank({ candles, ...opts });
     expect(r.ok).toBe(false);
     expect(r.reason).toBe('insufficient_history');
+  });
+
+  // B1: параболические кандидаты не должны занимать слоты оценки.
+  it('доходность выше потолка → отсев (parabolic_return)', () => {
+    const candles = makeCandles(120, (i) => ({ c: 100 * 1.02 ** i, range: 1 }));
+    const r = computeMomentumRank({ candles, ...opts, maxReturnPct: 10 });
+    expect(r.ok).toBe(false);
+    expect(r.reason).toBe('parabolic_return');
+    // Тот же кандидат при выключенном потолке проходит — гейт, а не побочный эффект.
+    expect(computeMomentumRank({ candles, ...opts, maxReturnPct: 0 }).ok).toBe(
+      true,
+    );
+  });
+
+  it('ATR% выше потолка → отсев (atr_too_high)', () => {
+    const candles = makeCandles(120, (i) => ({ c: 100 + i * 0.05, range: 9 }));
+    const r = computeMomentumRank({ candles, ...opts, maxAtrPercent: 4 });
+    expect(r.ok).toBe(false);
+    expect(r.reason).toBe('atr_too_high');
+  });
+});
+
+describe('returnScore (B2: горб вместо монотонного роста)', () => {
+  const maxReturnPct = 10;
+
+  it('баллы не растут монотонно с доходностью', () => {
+    expect(returnScore(4, maxReturnPct)).toBeGreaterThan(
+      returnScore(9, maxReturnPct),
+    );
+    expect(returnScore(4, maxReturnPct)).toBeGreaterThan(
+      returnScore(0.5, maxReturnPct),
+    );
+  });
+
+  it('умеренный импульс ранжируется выше входа на хаях', () => {
+    expect(returnScore(4, maxReturnPct)).toBeGreaterThan(
+      returnScore(10, maxReturnPct),
+    );
+  });
+
+  it('к порогу дисквалификации вклад падает до нуля', () => {
+    expect(returnScore(maxReturnPct, maxReturnPct)).toBe(0);
+    expect(returnScore(0, maxReturnPct)).toBe(0);
+    expect(returnScore(-5, maxReturnPct)).toBe(0);
   });
 });

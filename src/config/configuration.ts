@@ -240,6 +240,26 @@ export default () => ({
     maxSlPercent: parseFloat(process.env.MAX_SL_PERCENT ?? '3.0'),
     /** Минимальный скор для входа (0..~130 с моментум-компонентами). */
     minScore: parseFloat(process.env.STRATEGY_MIN_SCORE ?? '55'),
+    /**
+     * Анти-chase A1: потолок роста за окно SCANNER_MOMENTUM_LOOKBACK (%).
+     * Выше — skip (chase_extended_24h): движение уже реализовалось, а 8ч-горизонт
+     * сопровождения ловит откат. 0 = выкл.
+     */
+    maxEntryReturn24hPct: parseFloat(
+      process.env.MAX_ENTRY_RETURN_24H_PCT ?? '8',
+    ),
+    /**
+     * Анти-chase A2: потолок отрыва цены от EMA20(1h) в долях ATR. «Откат в
+     * тренде» по определению — вход у EMA20. 0 = выкл.
+     */
+    maxEntryAboveEma20Atr: parseFloat(
+      process.env.MAX_ENTRY_ABOVE_EMA20_ATR ?? '1.5',
+    ),
+    /**
+     * Анти-chase A3: жёсткий потолок RSI(1h) для входа — гейт, а не штраф в
+     * скоринге (−12 баллов перекрывались breakout+emaStack). 0 = выкл.
+     */
+    rsiEntryMax: parseFloat(process.env.RSI_ENTRY_MAX ?? '70'),
     /** Сколько баров назад искать максимум для детектора пробоя (моментум). */
     breakoutLookback: parseInt(process.env.BREAKOUT_LOOKBACK ?? '20', 10),
     /** Включить моментум-профиль входа (пробой/ускорение) в дополнение к откату. */
@@ -333,6 +353,13 @@ export default () => ({
     ),
     /** Анти-дёрганье: не продавать по ai_exit раньше этого возраста позиции (мс). */
     aiExitMinHoldMs: parseInt(process.env.AI_EXIT_MIN_HOLD_MS ?? '7200000', 10),
+    /**
+     * C2: отдельный флаг на ИИ-продление time_stop. По умолчанию ВЫКЛ:
+     * единственное срабатывание за неделю наблюдений ухудшило результат, а качество
+     * ИИ-решений по выходам не подтверждено. Механика одного продления цела.
+     */
+    aiTimeStopExtensionEnabled:
+      (process.env.AI_TIME_STOP_EXTENSION_ENABLED ?? 'false') === 'true',
     /** Продление дедлайна time_stop при HOLD от ИИ (часы). 0 = гейт time_stop выключен. */
     aiTimeStopExtensionHours: parseFloat(
       process.env.AI_TIME_STOP_EXTENSION_HOURS ?? '4',
@@ -574,6 +601,25 @@ export default () => ({
      */
     minCandlesRequired: parseInt(
       process.env.SCANNER_MIN_CANDLES_REQUIRED ?? '55',
+      10,
+    ),
+    /**
+     * B1: потолок доходности за окно моментума (%). Параболические кандидаты
+     * выбывают до regime-оценки (parabolic_return) и не занимают слоты. 0 = выкл.
+     */
+    maxReturnPct: parseFloat(process.env.SCANNER_MAX_RETURN_PCT ?? '10'),
+    /**
+     * B1: потолок ATR% кандидата (atr_too_high). Без него монета с ATR 9%
+     * занимала слот №1 каждый скан, будучи заведомо непроходной по wide_stop.
+     * 0 = выкл.
+     */
+    maxAtrPercent: parseFloat(process.env.SCANNER_MAX_ATR_PERCENT ?? '4'),
+    /**
+     * B4: минимальный возраст листинга (сутки) по числу доступных 1d-свечей.
+     * У свежих листингов нет истории для EMA200/4h-тренда. 0 = выкл.
+     */
+    minSymbolAgeDays: parseInt(
+      process.env.SCANNER_MIN_SYMBOL_AGE_DAYS ?? '30',
       10,
     ),
   },

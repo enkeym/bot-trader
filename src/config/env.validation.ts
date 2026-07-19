@@ -215,6 +215,42 @@ class EnvironmentVariables {
   @IsNumber()
   @Min(0)
   MAX_SL_PERCENT?: number;
+
+  /** Анти-chase гейт A1: потолок роста за окно моментума (%). 0 = выкл. */
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  MAX_ENTRY_RETURN_24H_PCT?: number;
+
+  /** Анти-chase гейт A2: потолок отрыва от EMA20 в долях ATR. 0 = выкл. */
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  MAX_ENTRY_ABOVE_EMA20_ATR?: number;
+
+  /** Анти-chase гейт A3: жёсткий потолок RSI(1h) входа. 0 = выкл. */
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  RSI_ENTRY_MAX?: number;
+
+  /** B1: потолок доходности кандидата сканера (%). 0 = выкл. */
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  SCANNER_MAX_RETURN_PCT?: number;
+
+  /** B1: потолок ATR% кандидата сканера. 0 = выкл. */
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  SCANNER_MAX_ATR_PERCENT?: number;
+
+  /** B4: минимальный возраст листинга (сутки). 0 = выкл. */
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  SCANNER_MIN_SYMBOL_AGE_DAYS?: number;
 }
 
 export function validateEnv(config: Record<string, unknown>) {
@@ -260,6 +296,12 @@ export function validateEnv(config: Record<string, unknown>) {
     'AI_CONSECUTIVE_FAILURE_ALERT',
     'MAX_CONCURRENT_POSITIONS',
     'PORTFOLIO_MAX_EXPOSURE_PERCENT',
+    'MAX_ENTRY_RETURN_24H_PCT',
+    'MAX_ENTRY_ABOVE_EMA20_ATR',
+    'RSI_ENTRY_MAX',
+    'SCANNER_MAX_RETURN_PCT',
+    'SCANNER_MAX_ATR_PERCENT',
+    'SCANNER_MIN_SYMBOL_AGE_DAYS',
   ] as const;
   for (const k of numeric) {
     if (coerce[k] !== undefined) coerce[k] = Number(coerce[k]);
@@ -346,6 +388,27 @@ function assertCrossFieldConsistency(env: EnvironmentVariables): void {
     if (value != null && value > 100) {
       problems.push(`${key} (${value}) не может быть больше 100`);
     }
+  }
+
+  // Анти-chase гейты (§4 плана прибыльности): молча бессмысленные значения
+  // отключают отбор входов, ради которого они и введены.
+  if (env.RSI_ENTRY_MAX != null && env.RSI_ENTRY_MAX > 100) {
+    problems.push(
+      `RSI_ENTRY_MAX (${env.RSI_ENTRY_MAX}) должен быть в (0, 100]`,
+    );
+  }
+  // Гейт входа строже порога сканера: если сканер пропускает больше, чем
+  // гейт, часть слотов оценки гарантированно сгорает на отказах A1.
+  if (
+    env.MAX_ENTRY_RETURN_24H_PCT != null &&
+    env.MAX_ENTRY_RETURN_24H_PCT > 0 &&
+    env.SCANNER_MAX_RETURN_PCT != null &&
+    env.SCANNER_MAX_RETURN_PCT > 0 &&
+    env.MAX_ENTRY_RETURN_24H_PCT > env.SCANNER_MAX_RETURN_PCT
+  ) {
+    problems.push(
+      `MAX_ENTRY_RETURN_24H_PCT (${env.MAX_ENTRY_RETURN_24H_PCT}) > SCANNER_MAX_RETURN_PCT (${env.SCANNER_MAX_RETURN_PCT}) — гейт входа не должен быть мягче отбора сканера`,
+    );
   }
 
   if (problems.length > 0) {

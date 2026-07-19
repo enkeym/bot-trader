@@ -46,8 +46,12 @@ const makeConfig = (
     'strategy.atrSlMult': 1.0,
     'strategy.atrTp1Mult': 1.0,
     'strategy.atrTp2Mult': 2.5,
-    'strategy.rsiEntryMin': 40,
-    'strategy.rsiEntryMax': 65,
+    // Анти-chase гейты в базе выключены — остальные кейсы проверяют свои причины
+    // отказа, а не новые гейты; сами гейты тестируются отдельно ниже.
+    'strategy.maxEntryReturn24hPct': 0,
+    'strategy.maxEntryAboveEma20Atr': 0,
+    'strategy.rsiEntryMax': 0,
+    'scanner.momentumLookback': 24,
     'strategy.swingLookback4h': 12,
     'strategy.minAtrPercent': 0.0,
     'strategy.maxKlineAgeMinutes': 0,
@@ -212,6 +216,151 @@ describe('RegimeService', () => {
       expect(r.recentCloses1h.length).toBeGreaterThan(0);
       expect(r.recentCloses4h.length).toBeLessThanOrEqual(10);
       expect(r.atrPercent).toBeGreaterThan(0);
+    }
+  });
+
+  it('chase_extended_24h: рост за окно выше потолка → skip', async () => {
+    // Пологий тренд, но последние 24 бара — резкий рывок: ровно тот случай,
+    // когда вход происходит после исчерпания движения (ZEC/ETHFI из выгрузки).
+    const publicApi: Pick<BinancePublicService, 'getKlines'> = {
+      getKlines: ({ interval }) => {
+        const n = interval === '1h' ? 300 : 200;
+        return Promise.resolve({
+          ok: true,
+          data: makeKlineArr(n, (i) => {
+            const rampBars = Math.max(0, i - (n - 25));
+            const px = 100 + i * 0.05 + rampBars * 1.2;
+            return { o: px - 0.2, h: px + 0.5, l: px - 0.5, c: px };
+          }),
+        });
+      },
+    };
+    const svc = new RegimeService(
+      makeConfig({ 'strategy.maxEntryReturn24hPct': 8 }),
+      publicApi as BinancePublicService,
+    );
+    const r = await svc.evaluateBuySetup('SOLUSDT');
+    expect(r.ok).toBe(false);
+    if (!r.ok) {
+      expect(r.reason).toBe('chase_extended_24h');
+      expect(r.diagnostics.returnPct24h).toBeGreaterThan(8);
+    }
+  });
+
+  it('chase_extended_24h не срабатывает при пороге 0 (гейт выключен)', async () => {
+    const publicApi: Pick<BinancePublicService, 'getKlines'> = {
+      getKlines: ({ interval }) => {
+        const n = interval === '1h' ? 300 : 200;
+        return Promise.resolve({
+          ok: true,
+          data: makeKlineArr(n, (i) => {
+            const rampBars = Math.max(0, i - (n - 25));
+            const px = 100 + i * 0.05 + rampBars * 1.2;
+            return { o: px - 0.2, h: px + 0.5, l: px - 0.5, c: px };
+          }),
+        });
+      },
+    };
+    const svc = new RegimeService(
+      makeConfig({ 'strategy.maxEntryReturn24hPct': 0 }),
+      publicApi as BinancePublicService,
+    );
+    const r = await svc.evaluateBuySetup('SOLUSDT');
+    if (!r.ok) expect(r.reason).not.toBe('chase_extended_24h');
+  });
+
+  it('overextended_above_ema20: отрыв от EMA20 выше потолка ATR → skip', async () => {
+    // Плоский ряд + рывок последним баром: рост за 24ч ниже порога A1,
+    // но цена оторвана от EMA20 на много ATR — это погоня, а не откат.
+    const publicApi: Pick<BinancePublicService, 'getKlines'> = {
+      getKlines: ({ interval }) => {
+        const n = interval === '1h' ? 300 : 200;
+        return Promise.resolve({
+          ok: true,
+          data: makeKlineArr(n, (i) => {
+            const px = i === n - 1 ? 104 : 100;
+            return { o: px - 0.1, h: px + 0.2, l: px - 0.2, c: px };
+          }),
+        });
+      },
+    };
+    const svc = new RegimeService(
+      makeConfig({ 'strategy.maxEntryAboveEma20Atr': 1.5 }),
+      publicApi as BinancePublicService,
+    );
+    const r = await svc.evaluateBuySetup('SOLUSDT');
+    expect(r.ok).toBe(false);
+    if (!r.ok) {
+      expect(r.reason).toBe('overextended_above_ema20');
+      expect(r.diagnostics.markAboveEma20Atr).toBeGreaterThan(1.5);
+    }
+  });
+
+  it('rsi_overbought: RSI выше жёсткого потолка → skip', async () => {
+    // Монотонный медленный рост: RSI на потолке, но доходность и отрыв
+    // от EMA20 малы — сработать должен именно A3.
+    const publicApi: Pick<BinancePublicService, 'getKlines'> = {
+      getKlines: ({ interval }) => {
+        const n = interval === '1h' ? 300 : 200;
+        return Promise.resolve({
+          ok: true,
+          data: makeKlineArr(n, (i) => {
+            const px = 100 + i * 0.05;
+            return { o: px - 0.02, h: px + 0.5, l: px - 0.5, c: px };
+          }),
+        });
+      },
+    };
+    const svc = new RegimeService(
+      makeConfig({
+        'strategy.maxEntryReturn24hPct': 8,
+        'strategy.maxEntryAboveEma20Atr': 1.5,
+        'strategy.rsiEntryMax': 70,
+      }),
+      publicApi as BinancePublicService,
+    );
+    const r = await svc.evaluateBuySetup('SOLUSDT');
+    expect(r.ok).toBe(false);
+    if (!r.ok) {
+      expect(r.reason).toBe('rsi_overbought');
+      expect(r.diagnostics.rsi14).toBeGreaterThan(70);
+    }
+  });
+
+  it('сетап-откат у EMA20 проходит все три анти-chase гейта', async () => {
+    const publicApi: Pick<BinancePublicService, 'getKlines'> = {
+      getKlines: ({ interval }) => {
+        const n = interval === '1h' ? 300 : 200;
+        return Promise.resolve({
+          ok: true,
+          data: makeKlineArr(n, (i) => {
+            // Тренд +0.3/бар, затем 8 баров отката к EMA20 и разворот вверх
+            // последним баром — это и есть целевой сетап стратегии.
+            const trend = 100 + i * 0.3;
+            const dipBars = Math.max(0, i - (n - 9));
+            const px =
+              i === n - 1 ? trend - 8 * 1.0 + 0.3 : trend - dipBars * 1.0;
+            return { o: px - 0.1, h: px + 0.5, l: px - 0.5, c: px };
+          }),
+        });
+      },
+    };
+    const svc = new RegimeService(
+      makeConfig({
+        'strategy.minScore': 30,
+        'strategy.maxEntryReturn24hPct': 8,
+        'strategy.maxEntryAboveEma20Atr': 1.5,
+        'strategy.rsiEntryMax': 70,
+      }),
+      publicApi as BinancePublicService,
+    );
+    const r = await svc.evaluateBuySetup('SOLUSDT');
+    if (!r.ok) {
+      expect([
+        'chase_extended_24h',
+        'overextended_above_ema20',
+        'rsi_overbought',
+      ]).not.toContain(r.reason);
     }
   });
 
