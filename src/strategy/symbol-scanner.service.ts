@@ -11,6 +11,9 @@ import {
 import { adxLast, atrLast, ema, emaLast } from './ta.service';
 
 const UNIVERSE_CACHE_KEY = 'scanner:universe:v1';
+/** Возраст листинга меняется раз в сутки — чаще спрашивать биржу незачем. */
+const AGE_CACHE_PREFIX = 'scanner:age:v1:';
+const AGE_CACHE_TTL_SEC = 86_400;
 
 /**
  * Стейбл- и пег-пары исключаем явно: огромный оборот затаскивает их в топ вселенной,
@@ -40,6 +43,40 @@ export interface CandidateRank {
   adx: number;
 }
 
+/** «Горб» доходности: максимум баллов за умеренный импульс (%). */
+const RETURN_SWEET_SPOT_LO_PCT = 2;
+const RETURN_SWEET_SPOT_HI_PCT = 6;
+const RETURN_SCORE_MAX = 40;
+/** Потолок доходности для спада баллов, когда дисквалификация B1 выключена. */
+const RETURN_FADE_FALLBACK_PCT = 10;
+
+/**
+ * B2: вклад доходности в ранг — горб, а не монотонный рост. Раньше чем больше
+ * уехало — тем выше ранг, то есть сканер буквально предлагал вчерашний памп.
+ * Теперь максимум — за умеренный импульс (2–6%), дальше баллы убывают до нуля
+ * к порогу дисквалификации.
+ */
+export function returnScore(returnPct: number, maxReturnPct: number): number {
+  if (!Number.isFinite(returnPct) || returnPct <= 0) return 0;
+  const fadeTo =
+    maxReturnPct > RETURN_SWEET_SPOT_HI_PCT
+      ? maxReturnPct
+      : RETURN_FADE_FALLBACK_PCT;
+  if (returnPct < RETURN_SWEET_SPOT_LO_PCT) {
+    return clampRound(
+      (returnPct / RETURN_SWEET_SPOT_LO_PCT) * RETURN_SCORE_MAX,
+      0,
+      RETURN_SCORE_MAX,
+    );
+  }
+  if (returnPct <= RETURN_SWEET_SPOT_HI_PCT) return RETURN_SCORE_MAX;
+  const fadeSpan = fadeTo - RETURN_SWEET_SPOT_HI_PCT;
+  if (fadeSpan <= 0) return 0;
+  const decayed =
+    RETURN_SCORE_MAX * (1 - (returnPct - RETURN_SWEET_SPOT_HI_PCT) / fadeSpan);
+  return clampRound(decayed, 0, RETURN_SCORE_MAX);
+}
+
 export interface MomentumInput {
   candles: KlineCandle[];
   lookback: number;
@@ -48,6 +85,10 @@ export interface MomentumInput {
   adxFloor: number;
   /** Мин. число 1h-свечей для оценки (≈ возраст листинга). По умолчанию 55 (§2.3). */
   minCandlesRequired?: number;
+  /** B1: потолок доходности за окно (%) — выше парабола, отсев. 0 = выкл. */
+  maxReturnPct?: number;
+  /** B1: потолок ATR% — выше стоп всё равно не влезет в MAX_SL_PERCENT. 0 = выкл. */
+  maxAtrPercent?: number;
 }
 
 export interface MomentumRank {
@@ -69,7 +110,8 @@ function clampRound(v: number, lo: number, hi: number): number {
  * Ранжирование «идёт в рост» по 1h-свечам (чистая математика, без AI):
  * доходность за N баров + наклон EMA50 + ADX + всплеск объёма.
  * Жёсткие фильтры (ok=false): мало истории, доходность ≤ 0, ADX ниже floor,
- * волатильность ниже минимума. Это грубый отбор — тонкий гейт делает
+ * волатильность ниже минимума, а также (B1) параболическая доходность и ATR%
+ * выше потолка. Это грубый отбор — тонкий гейт делает
  * RegimeService.evaluateBuySetup + AI-подтверждение.
  */
 export function computeMomentumRank(i: MomentumInput): MomentumRank {
@@ -151,8 +193,34 @@ export function computeMomentumRank(i: MomentumInput): MomentumRank {
       reason: 'low_volatility',
     };
   }
+  // B1: параболические кандидаты выбывают до regime-оценки — иначе заведомо
+  // непроходной памп занимает слот оценки каждый скан.
+  const maxReturnPct = i.maxReturnPct ?? 0;
+  if (maxReturnPct > 0 && returnPct > maxReturnPct) {
+    return {
+      ok: false,
+      score: 0,
+      breakdown,
+      returnPct,
+      atrPercent,
+      adx,
+      reason: 'parabolic_return',
+    };
+  }
+  const maxAtrPercent = i.maxAtrPercent ?? 0;
+  if (maxAtrPercent > 0 && atrPercent > maxAtrPercent) {
+    return {
+      ok: false,
+      score: 0,
+      breakdown,
+      returnPct,
+      atrPercent,
+      adx,
+      reason: 'atr_too_high',
+    };
+  }
 
-  breakdown.momentum = clampRound(returnPct * 3, 0, 40);
+  breakdown.momentum = returnScore(returnPct, maxReturnPct);
   breakdown.slope = clampRound(slopePct * 8, 0, 20);
   breakdown.adx = adx >= 30 ? 20 : adx >= 20 ? 14 : adx >= 15 ? 8 : 0;
   breakdown.volume = volTrend >= 1.3 ? 10 : volTrend >= 1.0 ? 6 : 0;
@@ -225,6 +293,32 @@ export class SymbolScannerService {
   }
 
   /**
+   * B4: возраст листинга в сутках через число доступных 1d-свечей. Биржа отдаёт
+   * не больше, чем есть истории, поэтому длина ответа и есть возраст (значение
+   * насыщается на limit — для сравнения с порогом этого достаточно).
+   * null — историю получить не удалось: отсев не применяем (fail-open), символ
+   * всё равно отвалится на следующем шаге по klines_fetch_failed.
+   */
+  private async symbolAgeDays(
+    symbol: string,
+    minDays: number,
+  ): Promise<number | null> {
+    const key = `${AGE_CACHE_PREFIX}${symbol}`;
+    const cached = await this.redis.getJson<number>(key);
+    if (typeof cached === 'number') return cached;
+    const limit = Math.min(1000, Math.max(1, Math.ceil(minDays) + 1));
+    const kl = await this.publicApi.getKlines({
+      symbol,
+      interval: '1d',
+      limit,
+    });
+    if (!kl.ok) return null;
+    const days = kl.data.length;
+    await this.redis.setJson(key, days, AGE_CACHE_TTL_SEC);
+    return days;
+  }
+
+  /**
    * Ранжированные кандидаты (исключая символы в cooldown), лучшие — первыми.
    * Тянет 1h-свечи не более чем по scanner.maxSymbolsPerScan символам.
    */
@@ -238,6 +332,9 @@ export class SymbolScannerService {
     const minAtrPercent = this.cfg('strategy.minAtrPercent', 0.4);
     const adxFloor = this.cfg('strategy.adxMin', 14);
     const klinesLimit = this.cfg('scanner.klinesLimit', 120);
+    const maxReturnPct = this.cfg('scanner.maxReturnPct', 10);
+    const maxAtrPercent = this.cfg('scanner.maxAtrPercent', 4);
+    const minSymbolAgeDays = this.cfg('scanner.minSymbolAgeDays', 30);
 
     const minCandlesRequired = this.cfg('scanner.minCandlesRequired', 55);
     const universe = (await this.getUniverseSymbols())
@@ -258,6 +355,20 @@ export class SymbolScannerService {
       reason?: string;
     }> = [];
     for (const symbol of universe) {
+      // B4: у свежих листингов нет истории для EMA200/4h-тренда, а волатильность
+      // нестационарна — 55 часовых свечей (≈2.5 суток) как прокси не хватало.
+      if (minSymbolAgeDays > 0) {
+        const ageDays = await this.symbolAgeDays(symbol, minSymbolAgeDays);
+        if (ageDays != null && ageDays < minSymbolAgeDays) {
+          considered.push({
+            symbol,
+            qualified: false,
+            score: 0,
+            reason: 'symbol_too_young',
+          });
+          continue;
+        }
+      }
       const kl = await this.publicApi.getKlines({
         symbol,
         interval: '1h',
@@ -282,6 +393,8 @@ export class SymbolScannerService {
         minAtrPercent,
         adxFloor,
         minCandlesRequired,
+        maxReturnPct,
+        maxAtrPercent,
       });
       const qualified = rank.ok && rank.score >= minScore;
       considered.push({

@@ -106,6 +106,9 @@ export type SpotLivePayload = {
       adx14: number;
       rsi14: number;
       atrPercent: number;
+      /** Рост за окно момента (%) и отрыв от EMA20 в ATR — «насколько перегретыми вошли». */
+      returnPct24h: number;
+      markAboveEma20Atr: number;
       score: number;
       trend4hUp: boolean;
       btcChange24hPct: number | undefined;
@@ -153,6 +156,17 @@ export interface SimulationTickResult {
   isTestnet: boolean;
   /** Тик не смог сопроводить открытую позицию (ticker/lot/balance недоступны). */
   managementFailed?: boolean;
+  /**
+   * Этап D: снимок «насколько перегретым вошли» — заполняется только при
+   * созданном ордере. Без этих полей атрибуция входов по scanner_entered
+   * восстанавливается только косвенно.
+   */
+  entrySetup?: {
+    rsi14: number;
+    markAboveEma20Atr: number;
+    atrPercent: number;
+    returnPct24h: number;
+  };
 }
 
 const BOT_STATE_ID = 'default';
@@ -688,7 +702,9 @@ export class SimulationService {
           symbol: cand.symbol,
           score: cand.score,
           returnPct: cand.returnPct,
+          atrPercent: cand.atrPercent,
           adx: cand.adx,
+          ...(res.entrySetup ?? {}),
         });
         return res;
       }
@@ -892,7 +908,18 @@ export class SimulationService {
       if (ageMs >= effectiveHours * 3_600_000) {
         const aiExitEnabled =
           this.config.get<boolean>('strategy.aiExitEnabled') ?? false;
-        if (aiExitEnabled && !p.timeStopExtensionUsed && extensionHours > 0) {
+        // C2: продление гейтится собственным флагом — единственное срабатывание
+        // за неделю наблюдений увеличило убыток, поэтому механику оставляем, но
+        // выключаем отдельно от остальных AI-выходов.
+        const extensionEnabled =
+          this.config.get<boolean>('strategy.aiTimeStopExtensionEnabled') ??
+          false;
+        if (
+          aiExitEnabled &&
+          extensionEnabled &&
+          !p.timeStopExtensionUsed &&
+          extensionHours > 0
+        ) {
           const extended = await this.gateTimeStopWithAi(
             p,
             ageMs,
@@ -1537,8 +1564,9 @@ export class SimulationService {
       const prevHoldLog = this.lastHoldLog.get(symbol);
       const priceMovedPct =
         prevHoldLog && prevHoldLog.markPrice > 0
-          ? Math.abs((markPrice - prevHoldLog.markPrice) / prevHoldLog.markPrice) *
-            100
+          ? Math.abs(
+              (markPrice - prevHoldLog.markPrice) / prevHoldLog.markPrice,
+            ) * 100
           : Infinity;
       const holdLogMinMovePct =
         this.config.get<number>('strategy.holdLogMinPriceMovePercent') ?? 0.3;
@@ -2316,6 +2344,12 @@ export class SimulationService {
       symbolChange24hPct: tick24.ok ? tick24.priceChangePercent : undefined,
       momentumSetup: (regime.scoreBreakdown?.breakout ?? 0) > 0,
       lastCandleOpenTime: regime.lastCandleOpenTime,
+      // C1: единый источник порогов с механическими гейтами A1/A3 — промпт не
+      // должен противоречить тому, что уже отсеял regime.
+      chaseReturn24hPctThreshold: this.config.get<number>(
+        'strategy.maxEntryReturn24hPct',
+      ),
+      rsiEntryMax: this.config.get<number>('strategy.rsiEntryMax'),
     });
     const lastClosedTradeLoss = await this.risk.wasLastClosedTradeLoss();
     const minConf = lastClosedTradeLoss
@@ -2760,6 +2794,8 @@ export class SimulationService {
           adx14: regime.adx14,
           rsi14: regime.rsi14,
           atrPercent: regime.atrPercent,
+          returnPct24h: regime.returnPct24h,
+          markAboveEma20Atr: regime.markAboveEma20Atr,
           score: regime.score,
           trend4hUp: regime.trend4hUp,
           btcChange24hPct,
@@ -2794,6 +2830,12 @@ export class SimulationService {
     });
 
     return {
+      entrySetup: {
+        rsi14: regime.rsi14,
+        markAboveEma20Atr: regime.markAboveEma20Atr,
+        atrPercent: regime.atrPercent,
+        returnPct24h: regime.returnPct24h,
+      },
       ok: true,
       executionMode,
       orderCreated: true,

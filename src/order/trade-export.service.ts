@@ -139,6 +139,13 @@ export type TradeExportBundle = {
 const DEFAULT_MAX_ROWS = 5000;
 const DEFAULT_MAX_AI_DECISIONS = 5000;
 const DEFAULT_MAX_AUDIT_LOG = 2000;
+/**
+ * Этап D: тики сопровождения и отказы входа тянем отдельным лимитом: общая
+ * обрезка на 2000 оставляла без тиков большинство сделок недели, а без них
+ * нельзя восстановить пик прибыли и причины отказов гейтов.
+ */
+const TICK_AUDIT_ACTIONS = ['tick_hold_position', 'tick_skip_regime'];
+const DEFAULT_MAX_TICK_AUDIT_LOG = 5000;
 const DEFAULT_MAX_CAPITAL_LEDGER = 1000;
 
 @Injectable()
@@ -159,45 +166,63 @@ export class TradeExportService {
     const spotBaseUrl =
       this.config.get<string>('mexc.spotBaseUrl') ?? 'https://api.mexc.com';
 
-    const [rows, aiRows, auditRows, ledgerRows, stateRows, positionRows] =
-      await Promise.all([
-        this.drizzle.db
-          .select()
-          .from(orderIntent)
-          .where(
-            and(
-              inArray(orderIntent.provider, ['binance', 'binance_spot']),
-              gte(orderIntent.createdAt, since),
-            ),
-          )
-          .orderBy(asc(orderIntent.createdAt))
-          .limit(maxRows + 1),
-        this.drizzle.db
-          .select()
-          .from(aiDecision)
-          .where(gte(aiDecision.createdAt, since))
-          .orderBy(asc(aiDecision.createdAt))
-          .limit(DEFAULT_MAX_AI_DECISIONS + 1),
-        this.drizzle.db
-          .select()
-          .from(auditLog)
-          .where(gte(auditLog.createdAt, since))
-          .orderBy(asc(auditLog.createdAt))
-          .limit(DEFAULT_MAX_AUDIT_LOG + 1),
-        // Журнал капитала не режем по периоду: без стартовой записи банка
-        // выгрузку не с чем сверить (§ вложенный капитал считается с initial).
-        this.drizzle.db
-          .select()
-          .from(capitalLedger)
-          .orderBy(asc(capitalLedger.createdAt))
-          .limit(DEFAULT_MAX_CAPITAL_LEDGER + 1),
-        this.drizzle.db
-          .select()
-          .from(botState)
-          .where(eq(botState.id, 'default'))
-          .limit(1),
-        this.drizzle.db.select().from(spotPosition),
-      ]);
+    const [
+      rows,
+      aiRows,
+      auditRows,
+      tickAuditRows,
+      ledgerRows,
+      stateRows,
+      positionRows,
+    ] = await Promise.all([
+      this.drizzle.db
+        .select()
+        .from(orderIntent)
+        .where(
+          and(
+            inArray(orderIntent.provider, ['binance', 'binance_spot']),
+            gte(orderIntent.createdAt, since),
+          ),
+        )
+        .orderBy(asc(orderIntent.createdAt))
+        .limit(maxRows + 1),
+      this.drizzle.db
+        .select()
+        .from(aiDecision)
+        .where(gte(aiDecision.createdAt, since))
+        .orderBy(asc(aiDecision.createdAt))
+        .limit(DEFAULT_MAX_AI_DECISIONS + 1),
+      this.drizzle.db
+        .select()
+        .from(auditLog)
+        .where(gte(auditLog.createdAt, since))
+        .orderBy(asc(auditLog.createdAt))
+        .limit(DEFAULT_MAX_AUDIT_LOG + 1),
+      this.drizzle.db
+        .select()
+        .from(auditLog)
+        .where(
+          and(
+            gte(auditLog.createdAt, since),
+            inArray(auditLog.action, TICK_AUDIT_ACTIONS),
+          ),
+        )
+        .orderBy(asc(auditLog.createdAt))
+        .limit(DEFAULT_MAX_TICK_AUDIT_LOG + 1),
+      // Журнал капитала не режем по периоду: без стартовой записи банка
+      // выгрузку не с чем сверить (§ вложенный капитал считается с initial).
+      this.drizzle.db
+        .select()
+        .from(capitalLedger)
+        .orderBy(asc(capitalLedger.createdAt))
+        .limit(DEFAULT_MAX_CAPITAL_LEDGER + 1),
+      this.drizzle.db
+        .select()
+        .from(botState)
+        .where(eq(botState.id, 'default'))
+        .limit(1),
+      this.drizzle.db.select().from(spotPosition),
+    ]);
 
     const truncated = rows.length > maxRows;
     const trades = (truncated ? rows.slice(0, maxRows) : rows).map((r) =>
@@ -210,9 +235,24 @@ export class TradeExportService {
     ).map((r) => this.normalizeAiDecision(r));
 
     const auditLogTruncated = auditRows.length > DEFAULT_MAX_AUDIT_LOG;
-    const auditLogEntries = (
-      auditLogTruncated ? auditRows.slice(0, DEFAULT_MAX_AUDIT_LOG) : auditRows
-    ).map((r) => this.normalizeAuditLog(r));
+    const tickAuditTruncated =
+      tickAuditRows.length > DEFAULT_MAX_TICK_AUDIT_LOG;
+    // Два запроса пересекаются по строкам — дедуплицируем по id и восстанавливаем
+    // хронологический порядок: потребитель выгрузки читает её как ленту.
+    const mergedAudit = new Map<string, AuditLogRow>();
+    for (const r of auditLogTruncated
+      ? auditRows.slice(0, DEFAULT_MAX_AUDIT_LOG)
+      : auditRows) {
+      mergedAudit.set(r.id, r);
+    }
+    for (const r of tickAuditTruncated
+      ? tickAuditRows.slice(0, DEFAULT_MAX_TICK_AUDIT_LOG)
+      : tickAuditRows) {
+      mergedAudit.set(r.id, r);
+    }
+    const auditLogEntries = [...mergedAudit.values()]
+      .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime())
+      .map((r) => this.normalizeAuditLog(r));
 
     const capitalLedgerTruncated =
       ledgerRows.length > DEFAULT_MAX_CAPITAL_LEDGER;
@@ -236,7 +276,7 @@ export class TradeExportService {
         aiDecisionCount: aiDecisions.length,
         aiDecisionTruncated,
         auditLogCount: auditLogEntries.length,
-        auditLogTruncated,
+        auditLogTruncated: auditLogTruncated || tickAuditTruncated,
         capitalLedgerCount: capitalLedgerEntries.length,
         capitalLedgerTruncated,
       },
