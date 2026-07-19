@@ -215,13 +215,11 @@ export class TelegramService
     });
 
     // Снять авто-паузу (серия убытков), не выключая и не включая автоторговлю.
+    // Единственное подтверждение шлёт AutoTradeService.resumeFromPause → notifyStateChange,
+    // повторный ctx.reply тут дублировал сообщение (см. BTN_AUTO_ON/OFF выше).
     this.bot.hears(BTN_AUTO_RESUME, async (ctx) => {
       if (!this.isTelegramAdmin(ctx)) return;
       await this.autoTrade.resumeFromPause();
-      const status = await this.autoTrade.getRuntimeStatus();
-      await ctx.reply(statusMessage(status), {
-        reply_markup: await this.mainKeyboardForUser(ctx),
-      });
     });
 
     const autotradeStatusHandler = async (ctx: Context) => {
@@ -470,6 +468,8 @@ export class TelegramService
     };
     const ms = periodMs[period];
     if (ms == null) return;
+    // Меню выбора периода больше не нужно — убираем, чтобы не копилось в чате.
+    await ctx.deleteMessage().catch(() => {});
     const since = new Date(Date.now() - ms);
 
     const maxRows = 5000;
