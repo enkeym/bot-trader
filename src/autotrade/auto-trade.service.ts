@@ -193,13 +193,19 @@ export class AutoTradeService implements OnModuleInit, OnModuleDestroy {
     await this.notifyStateChange(await this.getRuntimeStatus());
   }
 
-  /** Снять авто-паузу после серии убытков, не трогая флаг автоторговли. */
+  /**
+   * Снять авто-паузу после серии убытков, не трогая флаг автоторговли.
+   * Fingerprint серии НЕ обнуляем, а подтверждаем текущим значением — иначе
+   * ближайший тик видит ту же (ещё не сменившуюся) серию как новую и
+   * немедленно ставит паузу заново, отменяя ручное возобновление.
+   */
   async resumeFromPause() {
+    const { fingerprint } = await this.risk.getConsecutiveLossStreakInfo();
     await this.drizzle.db
       .update(botState)
       .set({
         lossStreakPauseUntilAt: null,
-        lossStreakAckFingerprint: null,
+        lossStreakAckFingerprint: fingerprint || null,
         updatedAt: new Date(),
       })
       .where(eq(botState.id, BOT_STATE_ID));
