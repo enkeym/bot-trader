@@ -1609,8 +1609,14 @@ export class SimulationService {
 
     // K6: серия неудачных SELL по символу → backoff. Пока backoff активен, не жжём
     // API/журнал повторами. managementFailed=true — watchdog видит потерю контроля.
+    // EXIT_RISK_FIX (2026-07-20): хард-стопы (stop_loss/emergency_drawdown) — защита
+    // от катастрофы, их пытаемся исполнять КАЖДЫЙ тик, минуя soft-backoff: при
+    // транзиентном сбое (rate-limit/сеть) backoff до 60 мин иначе подавлял бы свежий
+    // стоп-лосс на обвале. Трейлинг сюда НЕ входит (срабатывает от пика, не катастрофа).
+    const isHardStop =
+      exitKind === 'stop_loss' || exitKind === 'emergency_drawdown';
     const sellBackoffMs = this.sellBackoffRemainingMs(symbol);
-    if (sellBackoffMs > 0) {
+    if (sellBackoffMs > 0 && !isHardStop) {
       await this.audit.log('warn', 'sell_backoff_active', {
         symbol,
         exitKind,
@@ -2369,7 +2375,7 @@ export class SimulationService {
     // чтобы вошедшие и отклонённые сетапы можно было сравнивать по одним осям.
     await this.audit.log('info', 'ai_decision', {
       consulted: aiDecision.consulted,
-      action: aiDecision.action,
+      aiAction: aiDecision.action,
       confidence: aiDecision.confidence,
       reason: aiDecision.reason,
       flags: aiDecision.flags,
