@@ -3633,20 +3633,30 @@ export class SimulationService {
     const spotAsc = await this.loadSpotExecutedAsc();
     const detail = this.computeSpotTradeAnalytics(spotAsc);
     const agg = detail.agg;
-    const unrealRt = views.reduce((sum, v) => {
+    // Бумажный P&L открытых позиций — за вычетом комиссии рыночного выхода:
+    // столько реально прибавится к банку, если закрыть их прямо сейчас. Валовую
+    // переоценку (mark − avg) как «прибыль» в headline не показываем — на
+    // продаже она усыхает на taker-fee/спреде (ADA: +0,15 бумаги → +0,03 факт).
+    const takerFeeFrac =
+      (this.config.get<number>('strategy.spotTakerFeePercent') ?? 0) / 100;
+    const unrealNetRt = views.reduce((sum, v) => {
       const ok =
         v.pos.qtyBase > 0 && v.pos.avgEntryUsdt > 0 && Number.isFinite(v.mark);
-      return ok ? sum + v.pos.qtyBase * (v.mark - v.pos.avgEntryUsdt) : sum;
+      if (!ok) return sum;
+      const gross = v.pos.qtyBase * (v.mark - v.pos.avgEntryUsdt);
+      const exitFee = v.pos.qtyBase * v.mark * takerFeeFrac;
+      return sum + gross - exitFee;
     }, 0);
-    // Банк — точка отсчёта статистики: прибыль = эквити − вложенный капитал,
-    // иначе пополнение счёта выглядит как заработок.
+    // Банк — точка отсчёта статистики: реальный результат = реализованный P&L
+    // (продажи − комиссии), иначе пополнение счёта выглядит как заработок.
     const capital = await this.capital.getSnapshot();
     const equityBaseline =
       capital.summary.netContributedUsdt > 0
         ? capital.summary.netContributedUsdt
         : (this.config.get<number | null>('stats.equityBaselineQuote') ?? null);
-    const tradePnl = agg.profitFromSellsUsdt + unrealRt;
-    const totalPnl = capital.pnlUsdt ?? tradePnl;
+    // «Всего» — только зафиксированные деньги (та же методика, что День/Неделя),
+    // без нереализованной переоценки открытых позиций.
+    const realizedTotal = capital.realizedPnlUsdt;
 
     const now = new Date();
     const dayAgo = new Date(now.getTime() - 24 * 60 * 60 * 1000);
@@ -3688,7 +3698,12 @@ export class SimulationService {
         `🏦 Банк (вложено): ${fmtMoney(capital.summary.netContributedUsdt)}$`,
       );
     }
-    out.push(`💰 Всего: ${fmtPnl(totalPnl, equityBaseline)}`);
+    out.push(`💰 Всего (реализ.): ${fmtPnl(realizedTotal, equityBaseline)}`);
+    if (Number.isFinite(unrealNetRt) && Math.abs(unrealNetRt) >= 0.005) {
+      out.push(
+        `📎 В позициях: ${fmtPnl(unrealNetRt, equityBaseline)} — бумажный, за вычетом комиссии`,
+      );
+    }
     out.push(
       `📅 День: ${fmtPnl(profitDay, equityBaseline)} · Неделя: ${fmtPnl(profitWeek, equityBaseline)} · 30д: ${fmtPnl(profitMonth, equityBaseline)}`,
     );
