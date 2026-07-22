@@ -51,6 +51,7 @@ const makeConfig = (
     'strategy.maxEntryReturn24hPct': 0,
     'strategy.maxEntryAboveEma20Atr': 0,
     'strategy.rsiEntryMax': 0,
+    'strategy.minEntryAdx': 0,
     'scanner.momentumLookback': 24,
     'strategy.swingLookback4h': 12,
     'strategy.minAtrPercent': 0.0,
@@ -362,6 +363,64 @@ describe('RegimeService', () => {
         'rsi_overbought',
       ]).not.toContain(r.reason);
     }
+  });
+
+  it('low_adx: ADX(1h) ниже пола входа → skip', async () => {
+    // Трендовая data (проходит downtrend/swing/anti-chase), но порог ADX
+    // завышен — гейт A4 должен сработать до скоринга.
+    const publicApi: Pick<BinancePublicService, 'getKlines'> = {
+      getKlines: ({ interval }) => {
+        const n = interval === '1h' ? 300 : 200;
+        return Promise.resolve({
+          ok: true,
+          data: makeKlineArr(n, (i) => {
+            const up = 100 + i * 0.3;
+            const isDipBar = i === n - 3 || i === n - 2;
+            const o = isDipBar ? up - 1.0 : up;
+            const l = isDipBar ? up - 1.5 : up - 0.4;
+            const c = i === n - 1 ? up + 0.2 : isDipBar ? up - 0.7 : up;
+            const h = up + 0.5;
+            return { o, h, l, c };
+          }),
+        });
+      },
+    };
+    const svc = new RegimeService(
+      makeConfig({ 'strategy.minScore': 30, 'strategy.minEntryAdx': 99 }),
+      publicApi as BinancePublicService,
+    );
+    const r = await svc.evaluateBuySetup('SOLUSDT');
+    expect(r.ok).toBe(false);
+    if (!r.ok) {
+      expect(r.reason).toBe('low_adx');
+      expect(r.diagnostics.minEntryAdx).toBe(99);
+    }
+  });
+
+  it('low_adx не срабатывает при пороге 0 (гейт выключен)', async () => {
+    const publicApi: Pick<BinancePublicService, 'getKlines'> = {
+      getKlines: ({ interval }) => {
+        const n = interval === '1h' ? 300 : 200;
+        return Promise.resolve({
+          ok: true,
+          data: makeKlineArr(n, (i) => {
+            const up = 100 + i * 0.3;
+            const isDipBar = i === n - 3 || i === n - 2;
+            const o = isDipBar ? up - 1.0 : up;
+            const l = isDipBar ? up - 1.5 : up - 0.4;
+            const c = i === n - 1 ? up + 0.2 : isDipBar ? up - 0.7 : up;
+            const h = up + 0.5;
+            return { o, h, l, c };
+          }),
+        });
+      },
+    };
+    const svc = new RegimeService(
+      makeConfig({ 'strategy.minScore': 30, 'strategy.minEntryAdx': 0 }),
+      publicApi as BinancePublicService,
+    );
+    const r = await svc.evaluateBuySetup('SOLUSDT');
+    if (!r.ok) expect(r.reason).not.toBe('low_adx');
   });
 
   it('wide_stop когда ATR-стоп шире MAX_SL_PERCENT', async () => {
