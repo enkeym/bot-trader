@@ -268,7 +268,8 @@ redis-cli FLUSHALL     # если используется Redis
 | `MAX_SL_PERCENT` | `3.0` | Потолок ширины ATR-стопа (%); шире = skip |
 | `MAX_BUY_SLIPPAGE_PCT` | `0.5` | Fallback-лимит слиппеджа, если ATR% недоступен |
 | `MAX_BUY_SLIPPAGE_ATR_MULT` | `0.3` | Основной лимит слиппеджа = ATR% монеты × множитель |
-| `ADX_MIN` | `14` | Нижний floor ADX (только sanity-check; реальный отбор — скоринг) |
+| `ADX_MIN` | `14` | Сканерный sanity-floor ADX (грубый пред-фильтр кандидатов, reason `weak_trend`) |
+| `MIN_ENTRY_ADX` | `20` | A4: пол по ADX(14,1h) на самом входе — строже сканерного; вялый тренд → отказ `low_adx`. 0 = выкл |
 | `EMA_FAST` / `EMA_SLOW` / `EMA_LONG` | `20`/`50`/`200` | Периоды EMA (1h) |
 | `EMA50_4H_SLOPE_LOOKBACK` | `6` | Свечей 4h для оценки наклона EMA50(4h) |
 | `PULLBACK_EMA_BUFFER_PCT` | `0.25` | Буфер «зоны касания» EMA20(1h) при определении отката |

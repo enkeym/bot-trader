@@ -19,6 +19,7 @@ export type RegimeSkipReason =
   | 'chase_extended_24h'
   | 'overextended_above_ema20'
   | 'rsi_overbought'
+  | 'low_adx'
   | 'low_score';
 
 export interface RegimeSkip {
@@ -169,6 +170,7 @@ export class RegimeService {
       1.5,
     );
     const rsiEntryMax = this.cfgNum('strategy.rsiEntryMax', 70);
+    const minEntryAdx = this.cfgNum('strategy.minEntryAdx', 20);
     // Окно доходности берём из конфига сканера: гейт должен считать то же
     // число, что и computeMomentumRank — иначе отбор и отказ говорят о разном.
     const returnLookback = Math.max(
@@ -314,6 +316,16 @@ export class RegimeService {
     if (rsiEntryMax > 0 && Number.isFinite(rsi14) && rsi14 > rsiEntryMax) {
       diagnostics.rsiEntryMax = rsiEntryMax;
       return { ok: false, reason: 'rsi_overbought', diagnostics };
+    }
+
+    // A4. Пол по силе тренда: вход в вялый тренд (низкий ADX 1h) отрабатывает
+    // боковик — цена не доходит до TP и закрывается time-stop у входа около
+    // нуля (микро-профит, съедаемый комиссией). Отдельный от сканерного
+    // ADX_MIN гейт входа; 0 = выключен. NaN (короткая история) не блокирует —
+    // это ловит insufficient_history выше.
+    if (minEntryAdx > 0 && Number.isFinite(adx14) && adx14 < minEntryAdx) {
+      diagnostics.minEntryAdx = minEntryAdx;
+      return { ok: false, reason: 'low_adx', diagnostics };
     }
 
     const slPrice = mark - atrSlMult * atr;

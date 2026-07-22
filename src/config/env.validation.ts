@@ -234,6 +234,12 @@ class EnvironmentVariables {
   @Min(0)
   RSI_ENTRY_MAX?: number;
 
+  /** Анти-chase гейт A4: пол по ADX(1h) на входе. 0 = выкл. */
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  MIN_ENTRY_ADX?: number;
+
   /** B1: потолок доходности кандидата сканера (%). 0 = выкл. */
   @IsOptional()
   @IsNumber()
@@ -299,6 +305,7 @@ export function validateEnv(config: Record<string, unknown>) {
     'MAX_ENTRY_RETURN_24H_PCT',
     'MAX_ENTRY_ABOVE_EMA20_ATR',
     'RSI_ENTRY_MAX',
+    'MIN_ENTRY_ADX',
     'SCANNER_MAX_RETURN_PCT',
     'SCANNER_MAX_ATR_PERCENT',
     'SCANNER_MIN_SYMBOL_AGE_DAYS',
@@ -395,6 +402,11 @@ function assertCrossFieldConsistency(env: EnvironmentVariables): void {
   if (env.RSI_ENTRY_MAX != null && env.RSI_ENTRY_MAX > 100) {
     problems.push(
       `RSI_ENTRY_MAX (${env.RSI_ENTRY_MAX}) должен быть в (0, 100]`,
+    );
+  }
+  if (env.MIN_ENTRY_ADX != null && env.MIN_ENTRY_ADX > 100) {
+    problems.push(
+      `MIN_ENTRY_ADX (${env.MIN_ENTRY_ADX}) должен быть в [0, 100]`,
     );
   }
   // Гейт входа строже порога сканера: если сканер пропускает больше, чем
