@@ -89,12 +89,12 @@ function policyAlwaysOn(fund: Funding[]): PolicyResult {
 function policyRegime(fund: Funding[]): PolicyResult {
   const win = 9; // ~3 дня (9×8ч)
   const rets: number[] = [];
-  let inPos = false;
+  let inPos: boolean = false;
   let flips = 0;
   for (let i = 0; i < fund.length; i += 1) {
     const from = Math.max(0, i - win);
     const avg = fund.slice(from, i).reduce((s, f) => s + f.rate, 0) / Math.max(1, i - from);
-    const want = inPos ? avg > -0.00002 : avg > 0.00003; // гистерезис
+    const want: boolean = inPos ? avg > -0.00002 : avg > 0.00003; // гистерезис
     if (want !== inPos) {
       flips += 1;
       inPos = want;
