@@ -294,6 +294,15 @@ export default () => ({
       process.env.BTC_REGIME_CHANGE24H_MIN_PCT ?? '-3',
     ),
     /**
+     * Хистерезис K4: сколько подряд тиков сырое значение risk-off/risk-on должно
+     * повторяться, прежде чем гейт реально сменит allowEntries. Без него цена BTC
+     * на границе EMA50(4h) даёт флип-флоп каждый тик и спам паузы/резюме в Telegram.
+     */
+    btcRegimeHysteresisTicks: parseInt(
+      process.env.BTC_REGIME_HYSTERESIS_TICKS ?? '2',
+      10,
+    ),
+    /**
      * K6: после скольких подряд неудачных SELL по символу слать Telegram-алерт и
      * включать backoff попыток (защита от вечного цикла при приостановке торгов
      * парой на бирже). 0 = выкл.
