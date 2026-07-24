@@ -106,6 +106,16 @@ export class AutoTradeService implements OnModuleInit, OnModuleDestroy {
   private fastIntervalRef: ReturnType<typeof setInterval> | null = null;
   /** Алерт «позиция без контроля» по текущему эпизоду залипания уже отправлен. */
   private watchdogAlertSent = false;
+  /**
+   * K4 хистерезис: подтверждённое (латченное) состояние BTC-режима — то, что
+   * реально влияет на allowEntries. Меняется только после N подряд одинаковых
+   * сырых чтений (см. applyBtcRegimeHysteresis), а не на каждый тик.
+   */
+  private btcRegimeLatchedRiskOff = false;
+  /** Направление, которое сейчас набирает подряд идущие подтверждения (или null). */
+  private btcRegimeCandidate: boolean | null = null;
+  /** Сколько раз подряд сырое значение совпало с btcRegimeCandidate. */
+  private btcRegimeCandidateStreak = 0;
 
   constructor(
     private readonly config: ConfigService,
@@ -340,11 +350,43 @@ export class AutoTradeService implements OnModuleInit, OnModuleDestroy {
     // K4: механический BTC-режим-гейт. Слабый BTC → альты валятся все; закрываем
     // только НОВЫЕ входы (сопровождение позиции продолжается). Fail-open внутри.
     const btc = await this.simulation.isBtcRiskOff();
-    if (btc.riskOff) {
+    if (this.applyBtcRegimeHysteresis(btc.riskOff)) {
       return { allowEntries: false, reason: 'btc_regime', until: null };
     }
 
     return { allowEntries: true, reason: null, until: null };
+  }
+
+  /**
+   * K4 хистерезис: сырой risk-off от evaluateBtcRegime считается от последней,
+   * ещё не закрытой 4h-свечи — если цена BTC болтается у EMA50(4h), сырое значение
+   * флип-флопит каждый тик и спамит паузу/резюме в Telegram. Латч меняется только
+   * после N (BTC_REGIME_HYSTERESIS_TICKS) подряд одинаковых сырых чтений.
+   */
+  private applyBtcRegimeHysteresis(rawRiskOff: boolean): boolean {
+    if (rawRiskOff === this.btcRegimeLatchedRiskOff) {
+      this.btcRegimeCandidate = null;
+      this.btcRegimeCandidateStreak = 0;
+      return this.btcRegimeLatchedRiskOff;
+    }
+    if (this.btcRegimeCandidate === rawRiskOff) {
+      this.btcRegimeCandidateStreak += 1;
+    } else {
+      this.btcRegimeCandidate = rawRiskOff;
+      this.btcRegimeCandidateStreak = 1;
+    }
+    const threshold = Math.max(
+      1,
+      Math.round(
+        this.config.get<number>('strategy.btcRegimeHysteresisTicks') ?? 2,
+      ),
+    );
+    if (this.btcRegimeCandidateStreak >= threshold) {
+      this.btcRegimeLatchedRiskOff = rawRiskOff;
+      this.btcRegimeCandidate = null;
+      this.btcRegimeCandidateStreak = 0;
+    }
+    return this.btcRegimeLatchedRiskOff;
   }
 
   private async tick() {
