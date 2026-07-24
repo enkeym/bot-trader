@@ -1,0 +1,294 @@
+# План миграции: спот-пуллбэк → cross-sectional momentum (MEXC futures)
+
+Технический план для точного переписывания бота на новую стратегию. Читать вместе
+с `docs/STRATEGY.md` (спецификация целевой стратегии) и `CLAUDE.md` (карта связей).
+Референс-реализация стратегии и все числа — в `backtest/` (не менять: это оракул
+для parity-тестов).
+
+Решения (зафиксированы с пользователем 2026-07-25): **биржа — MEXC futures**
+(contract API), **миграция — полная замена** спот-логики.
+
+---
+
+## 0. Почему и с какими гейтами
+
+**Почему.** Текущая спот-стратегия «откат в тренде» имеет отрицательный edge:
+бэктест 1640 сделок → −0.18R/сделку, profit factor 0.62 (см. память
+`trader-backtest-harness-and-negative-edge`). 7 альтернативных архетипов входа —
+тоже отрицательны OOS. Единственная робастная стратегия — **cross-sectional
+momentum на фьючерсе** + фильтр краха: 3 года +27%/год, Sharpe 1.6, макс. просадка
+12%, положительна во все 4 года (проверено train/test OOS, сетка робастности 16/16,
+стресс комиссией 5×, walk-forward по годам).
+
+**ГЕЙТЫ ДО ЖИВЫХ ДЕНЕГ (не пропускать, зашиты в фазы ниже):**
+1. Parity-тест: продакшн-код сигнала/портфеля обязан воспроизвести числа бэктеста
+   на тех же данных (Фаза 2).
+2. Testnet-исполнение без реальных денег (Фаза 4).
+3. Форвард на бумаге на живом потоке ≥ 4 недели (Фаза 5).
+4. Капитал ≥ 500–1000 USDT (12 перп-позиций; со 130$ ноги ниже min notional).
+5. Живой старт — микро-размером, с circuit breaker по просадке.
+
+Стратегия дельта-нейтральна, Sharpe ~1.6, но имеет убыточные кварталы и просадки
+до ~12%. Это не «печатный станок» — заложить в ожидания и в риск-лимиты.
+
+---
+
+## 1. Целевая стратегия — точная спецификация
+
+Полное описание — `docs/STRATEGY.md`. Кратко параметры (боевые, из валидации):
+
+| параметр | значение | env-ключ (Фаза 0) |
+|---|---|---|
+| Универсум | ~27 ликвидных USDT-перпов (майоры + ликвидные альты) | `MOM_UNIVERSE` |
+| Сигнал | cross-sectional: ранг по доходности за `lookback` дней | — |
+| Lookback | **21 дн** (робастен 14–28) | `MOM_LOOKBACK_DAYS` |
+| Корзина | лонг верхняя треть, шорт нижняя треть (quantile 0.33) | `MOM_QUANTILE` |
+| Нейтральность | долларно-нейтрально: 50% гросс в лонги, 50% в шорты | — |
+| Ребаланс | **раз в 14 дней** (меньше оборот, выше Sharpe) | `MOM_REBALANCE_DAYS` |
+| Фильтр краха | экспозиция=0 (или floor), пока эквити стратегии < своей 30-дн SMA | `MOM_EQUITY_MA_DAYS`, `MOM_FILTER_FLOOR` |
+| Гросс-экспозиция | ≤ 1.0 × equity (0.5 лонг + 0.5 шорт), плечо на позицию ≤ 3× | `MOM_GROSS_EXPOSURE`, `MOM_MAX_LEVERAGE` |
+| Данные сигнала | дневные бары (закрытие 00:00 UTC) | — |
+| Комиссия (модель) | ~0.06%/сторона taker | `MOM_TAKER_FEE_PCT` |
+
+Ожидаемый профиль (бэктест, с фильтром): +27%/год, Sharpe 1.6, макс. просадка 12%,
+в рынке ~62% времени (в кэше во время крах-режимов).
+
+---
+
+## 2. Карта keep / cut / replace по модулям
+
+| модуль / файл | действие | примечание |
+|---|---|---|
+| `src/ai/*` (ai-decision, deepseek) | **CUT** | В новой стратегии ИИ нет. Удалить модуль, DI, env `DEEPSEEK_*`, таблицу `aiDecision`. |
+| `src/strategy/regime.service.ts` | **CUT** | Логика входа-пуллбэка не нужна. |
+| `src/strategy/symbol-scanner.service.ts` | **REPLACE** | Переписать в `MomentumSignalService` (кросс-секционный ранг). `ta.service` — переиспользовать. |
+| `src/strategy/ta.service.ts` | **KEEP** | EMA/RSI/ATR/ADX — пригодятся; ранжирование по return не требует их, но пусть будут. |
+| `src/order/simulation.service.ts` (4227 стр) | **CUT/REPLACE** | Вся спот-петля входа/сопровождения → удаляется. Портфельную ребалансировку делает новый `RebalanceService`. |
+| `src/order/spot-position.service.ts` | **CUT** | `spotPosition` → `futuresPosition`. |
+| `src/order/order-intent.service.ts` | **KEEP/adapt** | Идемпотентные интенты нужны и для фьючерс-ордеров. |
+| `src/order/trade-export.service.ts` | **ADAPT** | Экспорт под новые таблицы (позиции/ребалансы/эквити). |
+| `src/mexc/mexc-public.service.ts` | **KEEP/extend** | Публичные klines — переиспользовать; добавить дневной интервал и (если нужно) контракт-klines. |
+| `src/mexc/mexc-spot.service.ts` (1067 стр) | **REPLACE** | Новый `MexcFuturesService` (contract API). Спот-клиент удалить/архивировать. |
+| `src/autotrade/auto-trade.service.ts` (957 стр) | **REWRITE** | Оркестрация: вместо тик-цикла входа — планировщик ежедневного апдейта эквити/фильтра + ребаланс раз в 14 дней. |
+| `src/risk/risk.service.ts` | **PARTIAL reuse** | Circuit breaker по просадке эквити, sizing — адаптировать под фьючерс/плечо. Anti-martingale риск-модель входа — убрать. |
+| `src/capital/capital.service.ts` | **KEEP** | Учёт капитала/эквити (перп: маржа+нереализованный PnL). |
+| `src/audit/*`, `src/redis/*`, `src/fx/*`, `src/drizzle/*` (движок), `src/config/*` (механизм) | **KEEP** | Инфраструктура. Значения конфига — менять (Фаза 0). |
+| `src/telegram/*` | **KEEP/adapt** | Команды и `/stats` — переработать под портфель (Фаза 8). |
+| `src/market/market-stats.*` | **KEEP** | `parseBinanceKline`, klines-утилиты переиспользуются. |
+
+---
+
+## 3. Изменения БД (drizzle, `src/drizzle/schema.ts`)
+
+Текущие таблицы: `orderIntent, auditLog, telegramUser, botState, spotPosition,
+capitalLedger, aiDecision`.
+
+- **Удалить/архивировать:** `spotPosition`, `aiDecision`.
+- **Добавить:**
+  - `futuresPosition` — открытые перп-позиции: `symbol, side(long/short), contracts,
+    entryPrice, leverage, notionalUsdt, marginUsdt, liquidationPrice, openedAt,
+    lastFundingCollectedAt`.
+  - `strategyEquityDaily` — дневная кривая эквити стратегии (для фильтра краха и
+    его 30-дн SMA): `date, equityUsdt, exposureApplied, inMarket`.
+  - `rebalanceLog` — история ребалансов: `ts, targetLongs[], targetShorts[],
+    ordersPlaced[], grossExposure, filterState`.
+- **`botState`** — почистить спот-поля (activeSymbol, lossStreak, symbolCooldowns и
+  т.п.), добавить: `nextRebalanceAt, filterInMarket, lastEquityMa`.
+- **HR-2:** обновить `TRUNCATE`-список в `Makefile` (`clean-data`/`prepare-live`):
+  убрать `SpotPosition`, добавить `FuturesPosition, StrategyEquityDaily, RebalanceLog`.
+  Синхронно — `TradeExportService.buildBundle`.
+- Миграция drizzle: новый `drizzle/migrations/NNNN_momentum.sql`.
+
+---
+
+## 4. Новый API-слой: `MexcFuturesService`
+
+MEXC contract API (`https://contract.mexc.com`, отдельная подпись, НЕ spot v3).
+Нужные методы (все — типизированные DTO/интерфейсы, без `any`):
+
+- `getContractDetail(symbol)` — спеки контракта: `contractSize` (сколько базовой
+  монеты в 1 контракте), шаг цены, min/max объём, макс. плечо. **Критично для
+  сайзинга** — объём в контрактах, не в базовой монете.
+- `getKlines(symbol, interval='1d', ...)` — дневные свечи контракта (или брать с
+  публичного индекса, но лучше с той же биржи, где исполняем).
+- `getFundingRate(symbol)` / история — учёт фандинга (шорт получает/платит).
+- `submitOrder({symbol, side, openClose, vol, price?, type: market/limit, leverage})`
+  — идемпотентно через `OrderIntentService`.
+- `getPositions()` — открытые позиции (для diff при ребалансе и сверки).
+- `getAssets()` / equity — маржа + нереализованный PnL = текущая эквити.
+- `setLeverage(symbol, lev)` / position mode — **one-way режим** (не hedge), плечо
+  ≤ `MOM_MAX_LEVERAGE`.
+
+Нюансы (заложить в реализацию и тесты):
+- объём в **контрактах**: `contracts = round(targetNotionalUsdt / (price × contractSize))`,
+  с уважением min/step; если < min — позицию по символу пропустить (лог `leg_below_min`).
+- ликвидация: держать буфер — при плече ≤3× и дельта-нейтральности риск ликвидации
+  низкий, но считать `liquidationPrice` и алертить при приближении.
+- фандинг каждые 8ч: net по портфелю ~нейтрален, но учитывать в PnL и логировать.
+- testnet MEXC contract (если доступен) — для Фазы 4; иначе paper-режим (Фаза 3).
+
+---
+
+## 5. Новые доменные модули (чистая логика, покрыта тестами)
+
+Разделение по SRP; сигнал/портфель/фильтр — **чистые функции без IO**, чтобы
+parity-тест гонял их на исторических данных как бэктест.
+
+1. **`MomentumSignalService`** — вход: дневные klines по универсуму; выход: ранг
+   символов по `(close_t/close_{t-lookback} − 1)`. Чистая функция ранжирования.
+2. **`PortfolioService`** — вход: ранг + текущая эквити; выход: целевые позиции
+   (лонг верхняя треть, шорт нижняя, равновес, долларно-нейтрально), целевой
+   нотионал на ногу с учётом `grossExposure`. Чистая.
+3. **`CrashFilterService`** — вход: серия дневной эквити стратегии; выход:
+   множитель экспозиции (1, если эквити > 30-дн SMA; иначе `floor`). Только данные
+   до вчера (без lookahead). Чистая.
+4. **`RebalanceService`** — оркестратор (IO): раз в `MOM_REBALANCE_DAYS` строит
+   целевой портфель = Signal → Portfolio × CrashFilter, делает **diff** с
+   `getPositions()`, формирует минимальный набор ордеров (закрыть выбывшие, открыть
+   новые, подравнять размеры), исполняет через `MexcFuturesService`+`OrderIntentService`.
+   Ежедневно (вне ребаланса) — только обновляет `strategyEquityDaily` и пересчитывает
+   фильтр; если фильтр переключился в кэш — закрыть все позиции досрочно.
+5. **`MomentumAutoTradeService`** (замена `AutoTradeService`) — расписание
+   (`@nestjs/schedule`): дневной тик (эквити+фильтр) и ребаланс-тик; kill-switch,
+   circuit breaker, watchdog.
+
+---
+
+## 6. Конфиг (env → `configuration.ts`) — HR-1
+
+Новые ключи (все: маппинг в `configuration.ts`, голые в `.env`, с комментарием в
+`.env.example`, инварианты в `env.validation.ts` — см. HR-1):
+
+```
+MOM_UNIVERSE=BTCUSDT,ETHUSDT,...        # список перп-символов
+MOM_LOOKBACK_DAYS=21
+MOM_QUANTILE=0.33
+MOM_REBALANCE_DAYS=14
+MOM_EQUITY_MA_DAYS=30
+MOM_FILTER_FLOOR=0                       # 0 = полный кэш; 0.25 = частичная экспозиция
+MOM_GROSS_EXPOSURE=1.0                   # доля equity в гросс (0.5 лонг + 0.5 шорт)
+MOM_MAX_LEVERAGE=3
+MOM_TAKER_FEE_PCT=0.06
+MOM_MIN_LEG_NOTIONAL_USDT=10
+MOM_MAX_EQUITY_DRAWDOWN_PCT=20           # circuit breaker (реюз risk.service)
+FUTURES_EXECUTION_MODE=PAPER|TESTNET|LIVE
+MEXC_FUTURES_API_KEY= / MEXC_FUTURES_API_SECRET=
+```
+
+Удалить: все `DEEPSEEK_*`, `AI_*`, `SCANNER_*` (кроме, если что-то переиспользуется),
+`ATR_*`/`TP*`/`SL*`/`TRAIL*`/`GIVEBACK*`/`TIME_STOP*` (спот-геометрия),
+`BTC_REGIME_*`, `ROTATION_*`. Инвариант в validation: `MOM_QUANTILE ∈ (0,0.5]`,
+`MOM_LOOKBACK_DAYS>0`, `MOM_GROSS_EXPOSURE>0`, `MOM_MAX_LEVERAGE≥1`.
+
+---
+
+## 7. Риск и предохранители
+
+- **Circuit breaker по просадке эквити** (реюз `risk.service`): при просадке >
+  `MOM_MAX_EQUITY_DRAWDOWN_PCT` — закрыть всё, стоп до ручного снятия.
+- **Crash-фильтр** — первичная защита (Раздел 1), не путать с circuit breaker.
+- **Плечо ≤ `MOM_MAX_LEVERAGE`**, гросс ≤ `MOM_GROSS_EXPOSURE × equity` — маржа с
+  буфером на ликвидацию.
+- **Kill-switch** (реюз паттерн `blockedReason` из botState).
+- **Watchdog** (реюз K1): heartbeat планировщика; при открытых позициях и зависшем
+  тике — алерт.
+- **Выходы никогда не за гейтом входов** (аналог HR-4): переключение фильтра в кэш и
+  circuit breaker ОБЯЗАНЫ закрывать позиции даже когда «новые ребалансы на паузе».
+- **Фандинг**: нейтрален по портфелю в среднем, но логировать; при экстремально
+  отрицательном фандинге на шорт-ноге — учитывать в отборе (опционально, поздняя фаза).
+
+---
+
+## 8. Telegram / отчётность / аудит
+
+- `/stats` переработать: текущие позиции (лонг/шорт, PnL, фандинг), эквити-кривая,
+  просадка, состояние фильтра (в рынке / в кэше), дата следующего ребаланса.
+- Имена audit-событий (HR-3, публичный контракт логов): ввести
+  `rebalance_executed, position_opened, position_closed, crash_filter_flip,
+  equity_snapshot, circuit_breaker`. Не класть в meta поле `action`.
+- `TradeExportService` — экспорт `futuresPosition/rebalanceLog/strategyEquityDaily`.
+
+---
+
+## 9. Фазы внедрения (порядок работ + критерии приёмки)
+
+**Фаза 0 — фундамент (без торговли).**
+- Config: новые env-ключи + validation; удалить мёртвые. DB: миграция схемы.
+- Приёмка: `nest build` зелёный, миграция применяется, старый спот-код ещё есть,
+  но выключен (autoTrade off).
+
+**Фаза 1 — `MexcFuturesService` + testnet smoke.**
+- Реализовать contract API (klines, contractDetail, submit/positions/assets/leverage,
+  funding), подпись, DTO.
+- Приёмка: интеграционный smoke на testnet (или dry-run подпись) — получить свечи,
+  спеки, баланс; тестовый ордер на testnet открывается/закрывается.
+
+**Фаза 2 — сигнал/портфель/фильтр + PARITY-ТЕСТ (главный гейт).**
+- `MomentumSignalService` + `PortfolioService` + `CrashFilterService` (чистые).
+- **Parity-тест:** прогнать эти сервисы над кэшированными дневными барами
+  (`backtest/.cache`) и сверить дневную серию доходностей с `backtest/momentum-validate.ts`
+  в пределах толеранса (напр. |Δ|<1e-6 по дневному ретёрну). Пока не сходится —
+  дальше не идти. Это гарантия, что деплоим ровно то, что валидировали.
+- Приёмка: parity-тест зелёный; unit-тесты нейтральности (гросс лонг==шорт),
+  фильтра (нет lookahead).
+
+**Фаза 3 — `RebalanceService` в PAPER-режиме.**
+- Оркестрация: строит целевой портфель, diff с (пустыми) позициями, но ордера НЕ
+  шлёт — только логирует план в `rebalanceLog` и `audit`.
+- Приёмка: по расписанию раз в 14 дней пишется корректный план; ежедневный тик
+  обновляет эквити/фильтр; при флипе фильтра план = «закрыть всё».
+
+**Фаза 4 — TESTNET-исполнение.**
+- `FUTURES_EXECUTION_MODE=TESTNET`: реальные ордера на testnet, полный цикл diff→ордера,
+  сверка позиций, идемпотентность, обработка частичных филлов/ошибок.
+- Приёмка: неделя автономной работы на testnet без рассинхрона позиций.
+
+**Фаза 5 — форвард на бумаге на LIVE-данных ≥ 4 недели.**
+- PAPER на живом потоке (реальные цены, виртуальный банк). Сверить фактические
+  сигналы/ребалансы с ожиданиями; проверить, что 2026-режим не ломает фильтр.
+- Приёмка: 4+ недели, поведение совпадает с бэктест-логикой, просадка в норме.
+
+**Фаза 6 — LIVE микро-размером.**
+- Только при капитале ≥ 500–1000$. `MOM_GROSS_EXPOSURE` занижен на старте,
+  circuit breaker включён, микро-размер. Постепенное наращивание.
+
+---
+
+## 10. Тест-стратегия
+
+- **Parity (критично):** продакшн-логика == бэктест на тех же данных (Фаза 2).
+- **Unit:** нейтральность портфеля, отсутствие lookahead в фильтре, сайзинг в
+  контрактах (min/step), diff-логика ребаланса (минимум ордеров).
+- **Integration (testnet):** полный цикл, идемпотентность, реконсиляция филлов,
+  circuit breaker закрывает позиции.
+- Держать `backtest/` как оракул — не удалять после миграции.
+
+---
+
+## 11. Чек-лист удаления (cleanup, после Фазы 2)
+
+- [ ] `src/ai/` целиком, DI из модулей, `aiDecision` таблица, `DEEPSEEK_*`/`AI_*` env.
+- [ ] `src/strategy/regime.service.ts`, спот-часть `symbol-scanner`.
+- [ ] `src/order/simulation.service.ts` (спот-петля), `spot-position.service.ts`,
+      `spotPosition` таблица.
+- [ ] `src/mexc/mexc-spot.service.ts` (после переноса переиспользуемых утилит).
+- [ ] Спот-env (`ATR_*`, `TP*`, `SL*`, `TRAIL*`, `GIVEBACK*`, `TIME_STOP*`,
+      `BTC_REGIME_*`, `ROTATION_*`, `SCANNER_*`).
+- [ ] Обновить `docs/STRATEGY.md` (сделано), `CLAUDE.md` HR-пункты (сделано),
+      `docs/trading-cycle.md` если есть.
+
+---
+
+## 12. Открытые вопросы / риски
+
+- **MEXC contract API нюансы** — position mode (one-way vs hedge), точный формат
+  подписи, доступность testnet, contractSize по каждому символу. Уточнить на Фазе 1.
+- **Ликвидность альт-перпов на MEXC** тоньше, чем на Binance (где валидировали) —
+  проскальзывание на шорт-ноге может быть выше модельного 0.06%. Проверить на Фазе 5;
+  при плохой ликвидности — сузить универсум до топ-ликвидных перпов.
+- **Короткая история** (3 года) — стратегия не видела длинного медвежьего цикла в
+  этой форме; форвард (Фаза 5) обязателен.
+- **Капитал** — при 130$ стратегия неисполнима (ноги ниже min notional). Live-старт
+  только при ≥500–1000$.
+- **Фандинг на шортах** альтов может быть устойчиво отрицательным (шорт платит) —
+  учесть в PnL; при необходимости добавить фандинг-скор в отбор (поздняя фаза).
