@@ -88,8 +88,12 @@ function productionDailyReturns(
         minLegNotionalUsdt: 0,
       });
       if (target.legs.length > 0) {
-        const nL = target.legs.filter((l) => l.side === 'long').map((l) => l.symbol);
-        const nS = target.legs.filter((l) => l.side === 'short').map((l) => l.symbol);
+        const nL = target.legs
+          .filter((l) => l.side === 'long')
+          .map((l) => l.symbol);
+        const nS = target.legs
+          .filter((l) => l.side === 'short')
+          .map((l) => l.symbol);
         const changed =
           nL.filter((x) => !longs.includes(x)).length +
           nS.filter((x) => !shorts.includes(x)).length;
@@ -115,7 +119,10 @@ function productionDailyReturns(
       }
       return n > 0 ? s / n : 0;
     };
-    raw.push({ t: tNext, r: 0.5 * leg(longs, 1) + 0.5 * leg(shorts, -1) - rebalCost });
+    raw.push({
+      t: tNext,
+      r: 0.5 * leg(longs, 1) + 0.5 * leg(shorts, -1) - rebalCost,
+    });
   }
 
   // применяем crash-фильтр через продакшн-сервис (как equityFilterCore)
@@ -135,20 +142,41 @@ describe('momentum parity: продакшн-сервисы == reference-ядро
   const signal = new MomentumSignalService();
   const portfolio = new PortfolioService();
   const filter = new CrashFilterService();
-  const { closesBySymbol, series, dates } = makeDataset(12, 500, Date.UTC(2024, 0, 1));
+  const { closesBySymbol, series, dates } = makeDataset(
+    12,
+    500,
+    Date.UTC(2024, 0, 1),
+  );
 
   it('ранг совпадает с сортировкой reference на дне ребаланса', () => {
     const asOf = dates[100];
     const ranked = signal.rank(closesBySymbol, asOf, LOOKBACK);
     for (let i = 1; i < ranked.length; i += 1) {
-      expect(ranked[i - 1].returnPct).toBeGreaterThanOrEqual(ranked[i].returnPct);
+      expect(ranked[i - 1].returnPct).toBeGreaterThanOrEqual(
+        ranked[i].returnPct,
+      );
     }
     expect(ranked.length).toBe(12);
   });
 
   it('дневные доходности продакшн-пути == simulateCore+equityFilterCore (|Δ|<1e-9)', () => {
-    const ref = equityFilterCore(simulateCore(series, dates, { lookback: LOOKBACK, rebalDays: REBAL, quantile: QUANTILE }, COST), MA_LEN, FLOOR);
-    const prod = productionDailyReturns(signal, portfolio, filter, closesBySymbol, dates);
+    const ref = equityFilterCore(
+      simulateCore(
+        series,
+        dates,
+        { lookback: LOOKBACK, rebalDays: REBAL, quantile: QUANTILE },
+        COST,
+      ),
+      MA_LEN,
+      FLOOR,
+    );
+    const prod = productionDailyReturns(
+      signal,
+      portfolio,
+      filter,
+      closesBySymbol,
+      dates,
+    );
     expect(prod.length).toBe(ref.length);
     let maxDelta = 0;
     for (let i = 0; i < ref.length; i += 1) {
@@ -160,9 +188,17 @@ describe('momentum parity: продакшн-сервисы == reference-ядро
 
   it('портфель долларно-нейтрален (Σ лонг == Σ шорт)', () => {
     const ranked = signal.rank(closesBySymbol, dates[200], LOOKBACK);
-    const t = portfolio.build(ranked, 1000, 1, { quantile: QUANTILE, grossExposure: 1, minLegNotionalUsdt: 0 });
-    const longUsdt = t.legs.filter((l) => l.side === 'long').reduce((s, l) => s + l.notionalUsdt, 0);
-    const shortUsdt = t.legs.filter((l) => l.side === 'short').reduce((s, l) => s + l.notionalUsdt, 0);
+    const t = portfolio.build(ranked, 1000, 1, {
+      quantile: QUANTILE,
+      grossExposure: 1,
+      minLegNotionalUsdt: 0,
+    });
+    const longUsdt = t.legs
+      .filter((l) => l.side === 'long')
+      .reduce((s, l) => s + l.notionalUsdt, 0);
+    const shortUsdt = t.legs
+      .filter((l) => l.side === 'short')
+      .reduce((s, l) => s + l.notionalUsdt, 0);
     expect(Math.abs(longUsdt - shortUsdt)).toBeLessThan(1e-9);
   });
 

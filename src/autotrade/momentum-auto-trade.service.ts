@@ -1,0 +1,302 @@
+import { Injectable, Logger } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { Cron, CronExpression } from '@nestjs/schedule';
+import axios from 'axios';
+import { desc, eq } from 'drizzle-orm';
+import { AuditService } from '../audit/audit.service';
+import { DrizzleService } from '../drizzle/drizzle.service';
+import {
+  botState,
+  futuresPosition,
+  strategyEquityDaily,
+} from '../drizzle/schema';
+import { RebalanceService } from '../order/rebalance.service';
+
+const BOT_STATE_ID = 'default';
+/** Kill-switch по просадке эквити — снимается только вручную. */
+const BLOCK_REASON_DRAWDOWN = 'equity_drawdown';
+
+export interface MomentumStatus {
+  autoTradeEnabled: boolean;
+  blockedReason: string | null;
+  inMarket: boolean;
+  equityUsdt: number | null;
+  equityMa: number | null;
+  peakEquityUsdt: number | null;
+  drawdownPercent: number | null;
+  openPositions: number;
+  nextRebalanceAt: Date | null;
+  lastTickAt: Date | null;
+}
+
+/**
+ * Планировщик momentum-стратегии. Заменяет тик-цикл спот-бота: у портфельной
+ * стратегии нет «поиска входа» каждые три минуты — есть ежедневный тик
+ * сопровождения и ребаланс раз в `MOM_REBALANCE_DAYS`.
+ *
+ * Разделение обязанностей (HR-4 — ключевое):
+ * - **ежедневный тик** (эквити, crash-фильтр, circuit breaker) работает ВСЕГДА,
+ *   пока есть открытые позиции — даже при выключенной автоторговле и при
+ *   сработавшем kill-switch. Предохранитель, который умеет только «не входить»,
+ *   бесполезен: закрывать позиции должен именно он.
+ * - **ребаланс** (новые входы) идёт только при включённой автоторговле и снятом
+ *   kill-switch.
+ */
+@Injectable()
+export class MomentumAutoTradeService {
+  private readonly log = new Logger(MomentumAutoTradeService.name);
+  /** Heartbeat: когда последний раз ЗАВЕРШИЛСЯ дневной тик. */
+  private lastTickAt: number | null = null;
+  private tickRunning = false;
+
+  constructor(
+    private readonly config: ConfigService,
+    private readonly drizzle: DrizzleService,
+    private readonly audit: AuditService,
+    private readonly rebalance: RebalanceService,
+  ) {}
+
+  /**
+   * 00:05 UTC — сразу после закрытия дневного бара: эквити за завершившийся
+   * день уже финальна, а сигнал считается по закрытым барам (без lookahead).
+   */
+  @Cron('5 0 * * *', { name: 'momentum-daily-tick', timeZone: 'UTC' })
+  async dailyTick(): Promise<void> {
+    if (this.tickRunning) {
+      this.log.warn('Предыдущий дневной тик ещё не завершён — пропуск');
+      return;
+    }
+    this.tickRunning = true;
+    try {
+      await this.runDailyTick();
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      this.log.error(`Дневной тик упал: ${msg}`);
+      await this.audit.log('error', 'momentum_tick_failed', { error: msg });
+    } finally {
+      this.tickRunning = false;
+      this.lastTickAt = Date.now();
+    }
+  }
+
+  /** Ручной запуск того же тика (кнопка в Telegram, отладка). */
+  async runDailyTickNow(): Promise<void> {
+    await this.dailyTick();
+  }
+
+  private async runDailyTick(): Promise<void> {
+    const state = await this.readState();
+    const openPositions = await this.countOpenPositions();
+
+    // Тик сопровождения нужен, пока есть что защищать, ИЛИ пока торговля
+    // разрешена (иначе кривая эквити рвётся и фильтру нечего сравнивать).
+    if (!state?.autoTradeEnabled && openPositions === 0) {
+      this.log.log('Автоторговля выключена и позиций нет — тик пропущен');
+      return;
+    }
+
+    const equity = await this.rebalance.dailyEquityUpdate();
+
+    const breaker = await this.checkCircuitBreaker(
+      equity.equityUsdt,
+      state?.blockedReason ?? null,
+    );
+    if (breaker.tripped) return;
+
+    if (!state?.autoTradeEnabled) {
+      this.log.log('Автоторговля выключена — ребаланс не выполняется');
+      return;
+    }
+    if (state.blockedReason) {
+      this.log.warn(
+        `Kill-switch активен (${state.blockedReason}) — ребаланс не выполняется`,
+      );
+      return;
+    }
+    // Флип в кэш уже закрыл позиции внутри dailyEquityUpdate; ребалансить в тот
+    // же тик нечего — целевой портфель всё равно пуст.
+    if (equity.flippedToCash) return;
+
+    if (!this.isRebalanceDue(state.nextRebalanceAt)) return;
+    const outcome = await this.rebalance.executeRebalance();
+    if (outcome.executed && outcome.plans.length > 0) {
+      await this.alert(
+        `🔁 Ребаланс: ${outcome.plans.length} ордеров, ` +
+          `лонгов ${outcome.targetLongs.length} / шортов ${outcome.targetShorts.length}, ` +
+          `гросс ${outcome.grossUsdt.toFixed(2)} USDT`,
+      );
+    }
+  }
+
+  /**
+   * Watchdog: раз в час проверяем, что дневной тик вообще происходит. Молчащий
+   * планировщик при открытых позициях — это портфель без crash-фильтра и без
+   * circuit breaker, то есть ровно та ситуация, от которой они защищают.
+   */
+  @Cron(CronExpression.EVERY_HOUR, { name: 'momentum-watchdog' })
+  async watchdog(): Promise<void> {
+    const openPositions = await this.countOpenPositions();
+    if (openPositions === 0) return;
+    const last = this.lastTickAt;
+    // 26 часов, а не 24: суточный тик плюс запас на рестарт/лаг планировщика.
+    const staleMs = 26 * 60 * 60 * 1000;
+    if (last != null && Date.now() - last < staleMs) return;
+    // После рестарта процесса lastTickAt пуст — сравниваем с последней точкой
+    // кривой эквити, она переживает перезапуск.
+    if (last == null) {
+      const lastRow = await this.drizzle.db
+        .select({ createdAt: strategyEquityDaily.createdAt })
+        .from(strategyEquityDaily)
+        .orderBy(desc(strategyEquityDaily.date))
+        .limit(1)
+        .then((r) => r[0] ?? null);
+      if (lastRow && Date.now() - lastRow.createdAt.getTime() < staleMs) return;
+    }
+    await this.audit.log('error', 'momentum_watchdog_stale', {
+      openPositions,
+      lastTickAt: last == null ? null : new Date(last).toISOString(),
+    });
+    await this.alert(
+      `⚠️ Дневной тик не выполнялся более 26 часов, а открыто позиций: ${openPositions}. ` +
+        'Портфель сейчас без crash-фильтра и circuit breaker — проверьте бота.',
+    );
+  }
+
+  /**
+   * Circuit breaker по просадке от пика собственной эквити. Отдельный от
+   * crash-фильтра предохранитель: фильтр — часть стратегии (её ждём обратно в
+   * рынок), breaker — аварийный стоп с ручным снятием.
+   */
+  private async checkCircuitBreaker(
+    equityUsdt: number | null,
+    blockedReason: string | null,
+  ): Promise<{ tripped: boolean }> {
+    const limitPercent =
+      this.config.get<number>('momentum.maxEquityDrawdownPercent') ?? 0;
+    if (limitPercent <= 0 || equityUsdt == null || equityUsdt <= 0) {
+      return { tripped: false };
+    }
+    if (blockedReason === BLOCK_REASON_DRAWDOWN) return { tripped: false };
+
+    const peak = await this.peakEquityUsdt();
+    if (peak == null || peak <= 0) return { tripped: false };
+    const drawdownPercent = ((peak - equityUsdt) / peak) * 100;
+    if (drawdownPercent < limitPercent) return { tripped: false };
+
+    await this.audit.log('error', 'circuit_breaker', {
+      drawdownPercent: Math.round(drawdownPercent * 100) / 100,
+      limitPercent,
+      peakEquityUsdt: peak,
+      equityUsdt,
+    });
+    // Порядок важен: сначала блокируем новые входы, потом закрываем. Иначе
+    // между закрытием и блокировкой мог бы проскочить ребаланс.
+    await this.block(BLOCK_REASON_DRAWDOWN);
+    await this.rebalance.closeAllPositions(BLOCK_REASON_DRAWDOWN);
+    await this.alert(
+      `🛑 Circuit breaker: просадка ${drawdownPercent.toFixed(1)}% от пика ` +
+        `(лимит ${limitPercent}%). Все позиции закрыты, новые входы заблокированы. ` +
+        'Снятие — только вручную.',
+    );
+    return { tripped: true };
+  }
+
+  async getStatus(): Promise<MomentumStatus> {
+    const [state, lastEquity, peak, openPositions] = await Promise.all([
+      this.readState(),
+      this.drizzle.db
+        .select()
+        .from(strategyEquityDaily)
+        .orderBy(desc(strategyEquityDaily.date))
+        .limit(1)
+        .then((r) => r[0] ?? null),
+      this.peakEquityUsdt(),
+      this.countOpenPositions(),
+    ]);
+    const equityUsdt = lastEquity?.equityUsdt ?? null;
+    const drawdownPercent =
+      peak != null && peak > 0 && equityUsdt != null
+        ? ((peak - equityUsdt) / peak) * 100
+        : null;
+    return {
+      autoTradeEnabled: state?.autoTradeEnabled ?? false,
+      blockedReason: state?.blockedReason ?? null,
+      inMarket: state?.filterInMarket ?? true,
+      equityUsdt,
+      equityMa: lastEquity?.equityMa ?? null,
+      peakEquityUsdt: peak,
+      drawdownPercent,
+      openPositions,
+      nextRebalanceAt: state?.nextRebalanceAt ?? null,
+      lastTickAt: this.lastTickAt == null ? null : new Date(this.lastTickAt),
+    };
+  }
+
+  // --------------------------------------------------------------------
+
+  /** null (стратегия ещё не ребалансировалась) означает «пора сейчас». */
+  private isRebalanceDue(nextRebalanceAt: Date | null): boolean {
+    if (nextRebalanceAt == null) return true;
+    return nextRebalanceAt.getTime() <= Date.now() + 60_000;
+  }
+
+  private async peakEquityUsdt(): Promise<number | null> {
+    const rows = await this.drizzle.db
+      .select({ equityUsdt: strategyEquityDaily.equityUsdt })
+      .from(strategyEquityDaily)
+      .orderBy(desc(strategyEquityDaily.equityUsdt))
+      .limit(1);
+    return rows[0]?.equityUsdt ?? null;
+  }
+
+  private async countOpenPositions(): Promise<number> {
+    const rows = await this.drizzle.db
+      .select({ id: futuresPosition.id })
+      .from(futuresPosition)
+      .where(eq(futuresPosition.status, 'open'));
+    return rows.length;
+  }
+
+  private async readState() {
+    return this.drizzle.db
+      .select()
+      .from(botState)
+      .where(eq(botState.id, BOT_STATE_ID))
+      .limit(1)
+      .then((r) => r[0] ?? null);
+  }
+
+  private async block(reason: string): Promise<void> {
+    await this.drizzle.db
+      .update(botState)
+      .set({
+        blockedReason: reason,
+        blockedAt: new Date(),
+        updatedAt: new Date(),
+      })
+      .where(eq(botState.id, BOT_STATE_ID));
+  }
+
+  /**
+   * Telegram-алерт. Свой минимальный отправитель, а не зависимость от
+   * TelegramService: тот импортирует автоторговлю, и обратная связь замкнула бы
+   * модули в цикл.
+   */
+  private async alert(text: string): Promise<void> {
+    const token = this.config.get<string>('telegramBotToken');
+    if (!token) return;
+    const state = await this.readState();
+    const chatId =
+      state?.notifyChatId ?? this.config.get<string>('telegramAlertChatId');
+    if (!chatId) return;
+    try {
+      await axios.post(
+        `https://api.telegram.org/bot${token}/sendMessage`,
+        { chat_id: chatId, text },
+        { timeout: 15_000 },
+      );
+    } catch (e) {
+      this.log.warn(`telegram send: ${e instanceof Error ? e.message : e}`);
+    }
+  }
+}

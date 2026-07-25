@@ -16,7 +16,11 @@ export class CrashFilterService {
    * @returns множитель экспозиции на сегодня: 1, если вчерашняя эквити > SMA(maLen);
    *   иначе floor. Пока истории меньше maLen — полная экспозиция (1).
    */
-  exposureForToday(equitySeries: number[], maLen: number, floor: number): number {
+  exposureForToday(
+    equitySeries: number[],
+    maLen: number,
+    floor: number,
+  ): number {
     const n = equitySeries.length;
     if (n < maLen || maLen <= 0) return 1;
     const window = equitySeries.slice(n - maLen, n);

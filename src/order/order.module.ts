@@ -7,6 +7,7 @@ import { MarketModule } from '../market/market.module';
 import { RiskModule } from '../risk/risk.module';
 import { StrategyModule } from '../strategy/strategy.module';
 import { OrderIntentService } from './order-intent.service';
+import { RebalanceService } from './rebalance.service';
 import { SimulationService } from './simulation.service';
 import { SpotPositionService } from './spot-position.service';
 import { TradeExportService } from './trade-export.service';
@@ -23,12 +24,14 @@ import { TradeExportService } from './trade-export.service';
   ],
   providers: [
     OrderIntentService,
+    RebalanceService,
     SimulationService,
     SpotPositionService,
     TradeExportService,
   ],
   exports: [
     OrderIntentService,
+    RebalanceService,
     SimulationService,
     SpotPositionService,
     TradeExportService,

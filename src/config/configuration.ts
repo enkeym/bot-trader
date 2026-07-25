@@ -1,4 +1,4 @@
-import { ExecutionMode } from './env.validation';
+import { ExecutionMode, FuturesExecutionMode } from './env.validation';
 
 export default () => ({
   port: parseInt(process.env.PORT ?? '3000', 10),
@@ -389,6 +389,85 @@ export default () => ({
      */
     buyByBaseQtyEnabled:
       (process.env.BUY_BY_BASE_QTY_ENABLED ?? 'false') === 'true',
+  },
+  /**
+   * Cross-sectional momentum (docs/STRATEGY.md) — целевая стратегия. Значения по
+   * умолчанию НЕ произвольные: это ровно та конфигурация, на которой прогнан
+   * бэктест (+27%/год, Sharpe 1.6, DD 12%) и с которой сверяются parity-тесты.
+   * Меняешь любое из них — синхронно правь docs/STRATEGY.md, backtest/momentum-core.ts
+   * и оба parity-теста (HR-M1), иначе задеплоится не то, что валидировали.
+   */
+  momentum: {
+    /**
+     * Универсум — 27 перпов MEXC (18 майоров + 9 ликвидных альтов), формат
+     * тикера {BASE}_USDT. Два имени на MEXC отличаются от Binance/бэктеста:
+     * FIL → FILECOIN_USDT, TRUMP → TRUMPOFFICIAL_USDT.
+     *
+     * Состав нагруженный, а не косметический (HR-M3): edge живёт в дисперсии
+     * волатильных альтов, на одних майорах стратегия убыточна OOS (−7%).
+     * Убирать альты «ради безопасности» нельзя — это убивает edge.
+     */
+    universe: (
+      process.env.MOM_UNIVERSE ??
+      'BTC_USDT,ETH_USDT,BNB_USDT,XRP_USDT,SOL_USDT,ADA_USDT,DOGE_USDT,' +
+        'LTC_USDT,LINK_USDT,BCH_USDT,ETC_USDT,DOT_USDT,ATOM_USDT,AVAX_USDT,' +
+        'NEAR_USDT,FILECOIN_USDT,UNI_USDT,AAVE_USDT,INJ_USDT,XMR_USDT,' +
+        'ZEC_USDT,APT_USDT,ARB_USDT,OP_USDT,SUI_USDT,TRUMPOFFICIAL_USDT,' +
+        'ETHFI_USDT'
+    )
+      .split(',')
+      .map((s) => s.trim().toUpperCase())
+      .filter(Boolean)
+      // Дубль символа в списке дал бы ему двойной вес в портфеле и сломал бы
+      // долларную нейтральность — чиним тут, а не в PortfolioService.
+      .filter((s, i, arr) => arr.indexOf(s) === i),
+    /** Окно доходности для ранга (дни). Робастен в 14–28, боевое — 21. */
+    lookbackDays: parseInt(process.env.MOM_LOOKBACK_DAYS ?? '21', 10),
+    /** Доля корзины в каждую ногу: k = floor(N × quantile). 0.33 = треть. */
+    quantile: parseFloat(process.env.MOM_QUANTILE ?? '0.33'),
+    /** Период ребаланса (дни). 14 — sweet spot валидации (оборот vs Sharpe). */
+    rebalanceDays: parseInt(process.env.MOM_REBALANCE_DAYS ?? '14', 10),
+    /** Длина SMA собственной эквити для crash-фильтра (дни). */
+    equityMaDays: parseInt(process.env.MOM_EQUITY_MA_DAYS ?? '30', 10),
+    /** Экспозиция ниже SMA: 0 = полный кэш, 0.25 = четверть позиции. */
+    filterFloor: parseFloat(process.env.MOM_FILTER_FLOOR ?? '0'),
+    /** Гросс-экспозиция как доля эквити (0.5 лонг + 0.5 шорт). */
+    grossExposure: parseFloat(process.env.MOM_GROSS_EXPOSURE ?? '1.0'),
+    /** Потолок плеча на позицию. Буфер до ликвидации при дельта-нейтральности. */
+    maxLeverage: parseFloat(process.env.MOM_MAX_LEVERAGE ?? '3'),
+    /** Комиссия taker на сторону (%) — модель издержек, как в бэктесте. */
+    takerFeePercent: parseFloat(process.env.MOM_TAKER_FEE_PCT ?? '0.06'),
+    /**
+     * Грубый порог ноги (USDT). НЕ произвольное число: худший реальный минимум
+     * по универсуму — ETH на MEXC futures (contractSize=0.01) ≈ $18.56 на
+     * 2026-07-25. Точная per-symbol проверка (minVol/volScale конкретного
+     * контракта) — в RebalanceService. Ставить порог НИЖЕ худшего случая нельзя:
+     * PortfolioService построит портфель, часть ног которого RebalanceService
+     * молча отбросит (leg_below_min), сломав долларную нейтральность.
+     */
+    minLegNotionalUsdt: parseFloat(
+      process.env.MOM_MIN_LEG_NOTIONAL_USDT ?? '20',
+    ),
+    /** Circuit breaker: просадка эквити (%) → закрыть всё и встать до ручного снятия. */
+    maxEquityDrawdownPercent: parseFloat(
+      process.env.MOM_MAX_EQUITY_DRAWDOWN_PCT ?? '20',
+    ),
+  },
+  futures: {
+    /** MEXC contract API — отдельный хост и подпись, это НЕ spot v3. */
+    baseUrl: (
+      process.env.MEXC_FUTURES_BASE_URL ?? 'https://contract.mexc.com'
+    ).trim(),
+    apiKey: (process.env.MEXC_FUTURES_API_KEY ?? '').trim(),
+    apiSecret: (process.env.MEXC_FUTURES_API_SECRET ?? '').trim(),
+    /**
+     * PAPER — ордера не уходят на биржу (только план в лог), публичные данные
+     * читаются по-настоящему; TESTNET/LIVE — реальные ордера. Дефолт PAPER:
+     * забытая переменная не должна оказаться живой торговлей.
+     */
+    executionMode: (
+      process.env.FUTURES_EXECUTION_MODE ?? FuturesExecutionMode.PAPER
+    ).trim() as FuturesExecutionMode,
   },
   ai: {
     provider: 'deepseek',

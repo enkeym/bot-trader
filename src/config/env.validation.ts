@@ -13,6 +13,17 @@ export enum ExecutionMode {
   REQUIRE_HUMAN_BANK_CONFIRM = 'REQUIRE_HUMAN_BANK_CONFIRM',
 }
 
+/**
+ * Режим исполнения на фьючерсе. PAPER — план строится и логируется, но
+ * ордера не уходят на биржу (Фазы 3 и 5 плана миграции); TESTNET и LIVE —
+ * реальные ордера, различаются только контуром биржи/ключами.
+ */
+export enum FuturesExecutionMode {
+  PAPER = 'PAPER',
+  TESTNET = 'TESTNET',
+  LIVE = 'LIVE',
+}
+
 class EnvironmentVariables {
   @IsOptional()
   @IsString()
@@ -257,6 +268,79 @@ class EnvironmentVariables {
   @IsNumber()
   @Min(0)
   SCANNER_MIN_SYMBOL_AGE_DAYS?: number;
+
+  // --- Cross-sectional momentum (docs/STRATEGY.md) ---
+
+  /** Список MEXC futures тикеров через запятую, формат {BASE}_USDT. */
+  @IsOptional()
+  @IsString()
+  MOM_UNIVERSE?: string;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(1)
+  MOM_LOOKBACK_DAYS?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  MOM_QUANTILE?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(1)
+  MOM_REBALANCE_DAYS?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(1)
+  MOM_EQUITY_MA_DAYS?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  MOM_FILTER_FLOOR?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  MOM_GROSS_EXPOSURE?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(1)
+  MOM_MAX_LEVERAGE?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  MOM_TAKER_FEE_PCT?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  MOM_MIN_LEG_NOTIONAL_USDT?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  MOM_MAX_EQUITY_DRAWDOWN_PCT?: number;
+
+  @IsOptional()
+  @IsEnum(FuturesExecutionMode)
+  FUTURES_EXECUTION_MODE?: FuturesExecutionMode;
+
+  @IsOptional()
+  @IsString()
+  MEXC_FUTURES_BASE_URL?: string;
+
+  @IsOptional()
+  @IsString()
+  MEXC_FUTURES_API_KEY?: string;
+
+  @IsOptional()
+  @IsString()
+  MEXC_FUTURES_API_SECRET?: string;
 }
 
 export function validateEnv(config: Record<string, unknown>) {
@@ -309,6 +393,16 @@ export function validateEnv(config: Record<string, unknown>) {
     'SCANNER_MAX_RETURN_PCT',
     'SCANNER_MAX_ATR_PERCENT',
     'SCANNER_MIN_SYMBOL_AGE_DAYS',
+    'MOM_LOOKBACK_DAYS',
+    'MOM_QUANTILE',
+    'MOM_REBALANCE_DAYS',
+    'MOM_EQUITY_MA_DAYS',
+    'MOM_FILTER_FLOOR',
+    'MOM_GROSS_EXPOSURE',
+    'MOM_MAX_LEVERAGE',
+    'MOM_TAKER_FEE_PCT',
+    'MOM_MIN_LEG_NOTIONAL_USDT',
+    'MOM_MAX_EQUITY_DRAWDOWN_PCT',
   ] as const;
   for (const k of numeric) {
     if (coerce[k] !== undefined) coerce[k] = Number(coerce[k]);
@@ -423,7 +517,72 @@ function assertCrossFieldConsistency(env: EnvironmentVariables): void {
     );
   }
 
+  assertMomentumConsistency(env, problems);
+
   if (problems.length > 0) {
     throw new Error(`Некорректный .env:\n- ${problems.join('\n- ')}`);
+  }
+}
+
+/**
+ * Инварианты momentum-стратегии. Отдельно от спот-проверок: эти значения
+ * задают сам профиль риска, и большинство поломок тут НЕ падают, а тихо
+ * меняют стратегию на другую (не ту, что валидировали — HR-M1).
+ */
+function assertMomentumConsistency(
+  env: EnvironmentVariables,
+  problems: string[],
+): void {
+  // quantile > 0.5 — лонговая и шортовая трети начали бы пересекаться: один
+  // символ в обеих ногах одновременно. На one-way режиме MEXC это не просто
+  // странно, а невозможно — вторая нога просто закроет первую.
+  if (
+    env.MOM_QUANTILE != null &&
+    (env.MOM_QUANTILE <= 0 || env.MOM_QUANTILE > 0.5)
+  ) {
+    problems.push(`MOM_QUANTILE (${env.MOM_QUANTILE}) должен быть в (0, 0.5]`);
+  }
+  // floor — множитель экспозиции, а не процент: 1 = фильтр ничего не делает.
+  if (env.MOM_FILTER_FLOOR != null && env.MOM_FILTER_FLOOR > 1) {
+    problems.push(
+      `MOM_FILTER_FLOOR (${env.MOM_FILTER_FLOOR}) должен быть в [0, 1] (множитель экспозиции, не процент)`,
+    );
+  }
+  if (env.MOM_GROSS_EXPOSURE != null && env.MOM_GROSS_EXPOSURE <= 0) {
+    problems.push(
+      `MOM_GROSS_EXPOSURE (${env.MOM_GROSS_EXPOSURE}) должен быть > 0`,
+    );
+  }
+  // Гросс выше плеча — маржи физически не хватит на весь портфель, часть
+  // ног отклонит биржа — и портфель перестанет быть долларно-нейтральным
+  // (HR-M3), а это источник низкой корреляции с рынком.
+  if (
+    env.MOM_GROSS_EXPOSURE != null &&
+    env.MOM_MAX_LEVERAGE != null &&
+    env.MOM_GROSS_EXPOSURE > env.MOM_MAX_LEVERAGE
+  ) {
+    problems.push(
+      `MOM_GROSS_EXPOSURE (${env.MOM_GROSS_EXPOSURE}) > MOM_MAX_LEVERAGE (${env.MOM_MAX_LEVERAGE}) — маржи не хватит на весь портфель`,
+    );
+  }
+  if (
+    env.MOM_MAX_EQUITY_DRAWDOWN_PCT != null &&
+    env.MOM_MAX_EQUITY_DRAWDOWN_PCT > 100
+  ) {
+    problems.push(
+      `MOM_MAX_EQUITY_DRAWDOWN_PCT (${env.MOM_MAX_EQUITY_DRAWDOWN_PCT}) не может быть больше 100`,
+    );
+  }
+  // Любой режим кроме PAPER требует ключей: иначе бот поднимется «боевым»,
+  // но каждый ордер будет падать на подписи — портфель останется наполовину
+  // собранным и ненейтральным.
+  if (
+    env.FUTURES_EXECUTION_MODE != null &&
+    env.FUTURES_EXECUTION_MODE !== FuturesExecutionMode.PAPER &&
+    (!env.MEXC_FUTURES_API_KEY || !env.MEXC_FUTURES_API_SECRET)
+  ) {
+    problems.push(
+      `FUTURES_EXECUTION_MODE=${env.FUTURES_EXECUTION_MODE} требует MEXC_FUTURES_API_KEY и MEXC_FUTURES_API_SECRET`,
+    );
   }
 }

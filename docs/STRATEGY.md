@@ -46,9 +46,13 @@ flowchart TD
 
 ## 1. Универсум
 
-~27 ликвидных USDT-перпов на MEXC: майоры (BTC, ETH, BNB, XRP, SOL, ADA, DOGE,
-LTC, LINK, BCH, ETC, DOT, ATOM, AVAX, NEAR, FIL, UNI, AAVE) + ликвидные альты
-(INJ, ZEC, APT, ARB, OP, SUI, TRUMP, ETHFI). Список — в `MOM_UNIVERSE`. Критерий
+27 ликвидных USDT-перпов на MEXC: 18 майоров (BTC, ETH, BNB, XRP, SOL, ADA,
+DOGE, LTC, LINK, BCH, ETC, DOT, ATOM, AVAX, NEAR, FIL, UNI, AAVE) + 9 ликвидных
+альтов (INJ, XMR, ZEC, APT, ARB, OP, SUI, TRUMP, ETHFI) — ровно тот же состав,
+что в `backtest/momentum-universe.ts::FULL` и в кэше parity-теста (XMR раньше
+отсутствовал в этом списке по описке — было перечислено 26 при заявленных 27).
+Боевой список с точными MEXC-тикерами — в `MOM_UNIVERSE` (дефолт зашит в
+`src/config/configuration.ts`). Критерий
 попадания: перп с достаточной ликвидностью и историей ≥ (lookback + буфер) дней.
 Символы без данных/ликвидности — исключаются на ранжировании.
 

@@ -89,8 +89,12 @@ function productionDailyReturns(
         minLegNotionalUsdt: 0,
       });
       if (target.legs.length > 0) {
-        const nL = target.legs.filter((l) => l.side === 'long').map((l) => l.symbol);
-        const nS = target.legs.filter((l) => l.side === 'short').map((l) => l.symbol);
+        const nL = target.legs
+          .filter((l) => l.side === 'long')
+          .map((l) => l.symbol);
+        const nS = target.legs
+          .filter((l) => l.side === 'short')
+          .map((l) => l.symbol);
         const changed =
           nL.filter((x) => !longs.includes(x)).length +
           nS.filter((x) => !shorts.includes(x)).length;
@@ -116,7 +120,10 @@ function productionDailyReturns(
       }
       return n > 0 ? s / n : 0;
     };
-    raw.push({ t: tNext, r: 0.5 * leg(longs, 1) + 0.5 * leg(shorts, -1) - rebalCost });
+    raw.push({
+      t: tNext,
+      r: 0.5 * leg(longs, 1) + 0.5 * leg(shorts, -1) - rebalCost,
+    });
   }
 
   const filtered: DailyRet[] = [];
@@ -132,10 +139,33 @@ function productionDailyReturns(
 }
 
 const UNIVERSE = [
-  'BTCUSDT', 'ETHUSDT', 'BNBUSDT', 'XRPUSDT', 'SOLUSDT', 'ADAUSDT', 'DOGEUSDT',
-  'LTCUSDT', 'LINKUSDT', 'BCHUSDT', 'ETCUSDT', 'DOTUSDT', 'ATOMUSDT', 'AVAXUSDT',
-  'NEARUSDT', 'FILUSDT', 'UNIUSDT', 'AAVEUSDT', 'INJUSDT', 'ZECUSDT', 'APTUSDT',
-  'ARBUSDT', 'OPUSDT', 'SUIUSDT', 'TRUMPUSDT', 'ETHFIUSDT', 'XMRUSDT',
+  'BTCUSDT',
+  'ETHUSDT',
+  'BNBUSDT',
+  'XRPUSDT',
+  'SOLUSDT',
+  'ADAUSDT',
+  'DOGEUSDT',
+  'LTCUSDT',
+  'LINKUSDT',
+  'BCHUSDT',
+  'ETCUSDT',
+  'DOTUSDT',
+  'ATOMUSDT',
+  'AVAXUSDT',
+  'NEARUSDT',
+  'FILUSDT',
+  'UNIUSDT',
+  'AAVEUSDT',
+  'INJUSDT',
+  'ZECUSDT',
+  'APTUSDT',
+  'ARBUSDT',
+  'OPUSDT',
+  'SUIUSDT',
+  'TRUMPUSDT',
+  'ETHFIUSDT',
+  'XMRUSDT',
 ];
 
 const series = loadRealSeries(UNIVERSE);
@@ -144,7 +174,9 @@ const d = hasCache
   ? (() => {
       // используем максимальное пересечение дат: сортированный union, затем фильтр
       // до диапазона, где есть хотя бы 6 символов (та же логика, что simulateCore).
-      const all = [...new Set(series.flatMap((s) => [...s.close.keys()]))].sort((a, b) => a - b);
+      const all = [...new Set(series.flatMap((s) => [...s.close.keys()]))].sort(
+        (a, b) => a - b,
+      );
       return all;
     })()
   : [];
@@ -165,11 +197,22 @@ const d = hasCache
     it('дневные доходности продакшн-пути == simulateCore+equityFilterCore на реальной истории (|Δ|<1e-9)', () => {
       const closesBySymbol = new Map(series.map((s) => [s.symbol, s.close]));
       const ref = equityFilterCore(
-        simulateCore(series, d, { lookback: LOOKBACK, rebalDays: REBAL, quantile: QUANTILE }, COST),
+        simulateCore(
+          series,
+          d,
+          { lookback: LOOKBACK, rebalDays: REBAL, quantile: QUANTILE },
+          COST,
+        ),
         MA_LEN,
         FLOOR,
       );
-      const prod = productionDailyReturns(signal, portfolio, filter, closesBySymbol, d);
+      const prod = productionDailyReturns(
+        signal,
+        portfolio,
+        filter,
+        closesBySymbol,
+        d,
+      );
       expect(prod.length).toBe(ref.length);
       let maxDelta = 0;
       for (let i = 0; i < ref.length; i += 1) {
@@ -182,9 +225,9 @@ const d = hasCache
       // на этом кэш-срезе — ожидаемо в районе валидированного профиля стратегии.
       const eq = prod.reduce((acc, x) => acc * (1 + x.r), 1);
       const years = prod.length / 365;
-      // eslint-disable-next-line no-console
+
       console.log(
-        `  [parity-real] символов=${series.length} дней=${prod.length} итог=${((eq - 1) * 100).toFixed(0)}% (~${(((eq ** (1 / years) - 1) * 100)).toFixed(0)}%/год)`,
+        `  [parity-real] символов=${series.length} дней=${prod.length} итог=${((eq - 1) * 100).toFixed(0)}% (~${((eq ** (1 / years) - 1) * 100).toFixed(0)}%/год)`,
       );
     });
   },
