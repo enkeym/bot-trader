@@ -6,11 +6,11 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { randomUUID } from 'crypto';
-import { and, asc, eq } from 'drizzle-orm';
+import { asc, eq } from 'drizzle-orm';
 import { AuditService } from '../audit/audit.service';
-import { MexcSpotService } from '../mexc/mexc-spot.service';
+import { MexcFuturesService } from '../mexc/mexc-futures.service';
 import { DrizzleService } from '../drizzle/drizzle.service';
-import { capitalLedger, orderIntent, spotPosition } from '../drizzle/schema';
+import { capitalLedger, futuresPosition } from '../drizzle/schema';
 import {
   CapitalClassification,
   CapitalEntryKind,
@@ -21,20 +21,17 @@ import {
   summarizeCapitalLedger,
 } from './capital-ledger.util';
 
-/** Только та часть payload ордера, которая нужна для PnL. */
-type SellPayloadPnl = {
-  spot?: { side?: string };
-  roundtrip?: { realizedPnlUsdtEstimate?: number | null };
-};
-
 /** Полная картина банка на текущий момент. */
 export interface CapitalSnapshot {
   summary: CapitalSummary;
-  /** Эквити всего Spot-счёта в USDT. null — нет ключей или биржа недоступна. */
+  /**
+   * Эквити фьючерс-счёта в USDT (маржа + нереализованный PnL).
+   * null — нет ключей или биржа недоступна.
+   */
   equityUsdt: number | null;
-  /** Заработано ботом по закрытым сделкам. */
+  /** Заработано ботом по закрытым позициям. */
   realizedPnlUsdt: number;
-  /** Бумажный PnL открытой позиции. */
+  /** Бумажный PnL открытого портфеля. */
   unrealizedPnlUsdt: number;
   /** Сколько должно быть на счёте, если деньги двигала только торговля. */
   expectedUsdt: number;
@@ -63,8 +60,7 @@ export class CapitalService implements OnModuleInit, OnModuleDestroy {
   constructor(
     private readonly config: ConfigService,
     private readonly drizzle: DrizzleService,
-    // Адаптер биржи MEXC (историческое имя поля сохранено ради минимального диффа).
-    private readonly binanceSpot: MexcSpotService,
+    private readonly futures: MexcFuturesService,
     private readonly audit: AuditService,
   ) {}
 
@@ -152,12 +148,13 @@ export class CapitalService implements OnModuleInit, OnModuleDestroy {
         this.getSummary(),
         this.getRealizedPnlUsdt(),
         this.getUnrealizedPnlUsdt(),
-        this.binanceSpot.spotExecutionAllowed()
-          ? this.binanceSpot.getSpotEquityUsdt()
-          : Promise.resolve({ ok: false as const, error: 'Нет ключей API' }),
+        // Эквити фьючерс-счёта уже включает нереализованный PnL позиций.
+        // Ключей нет — метод сам вернёт futures_keys_missing, отдельной
+        // проверки «разрешено ли исполнение» тут не нужно.
+        this.futures.getAssets(),
       ]);
 
-    const equityUsdt = equity.ok ? equity.equityUsdt : null;
+    const equityUsdt = equity.ok ? equity.assets.equityUsdt : null;
     if (!equity.ok) {
       this.log.warn(`Эквити недоступно: ${equity.error}`);
     }
@@ -240,53 +237,56 @@ export class CapitalService implements OnModuleInit, OnModuleDestroy {
     return summary;
   }
 
-  /** Суммарный реализованный PnL бота по закрытым сделкам (EXECUTED SELL). */
+  /**
+   * Реализованный PnL по закрытым перп-позициям. Источник — сама таблица
+   * позиций, а не payload ордеров: у фьючерса закрытая позиция — это и есть
+   * сделка, а один ордер может закрывать её лишь частично.
+   */
   private async getRealizedPnlUsdt(): Promise<number> {
     const rows = await this.drizzle.db
-      .select({ payload: orderIntent.payload })
-      .from(orderIntent)
-      .where(
-        and(
-          eq(orderIntent.provider, 'binance_spot'),
-          eq(orderIntent.status, 'EXECUTED'),
-        ),
-      );
+      .select({ realizedPnlUsdt: futuresPosition.realizedPnlUsdt })
+      .from(futuresPosition);
 
     let sum = 0;
     for (const r of rows) {
-      const p = r.payload as SellPayloadPnl | null;
-      if (p?.spot?.side !== 'SELL') continue;
-      const rp = p.roundtrip?.realizedPnlUsdtEstimate;
-      if (rp != null && Number.isFinite(rp)) sum += rp;
+      if (r.realizedPnlUsdt != null && Number.isFinite(r.realizedPnlUsdt)) {
+        sum += r.realizedPnlUsdt;
+      }
     }
     return Number(sum.toFixed(8));
   }
 
-  /** Бумажный PnL открытой позиции по текущей цене. */
   /**
-   * Нереализованный PnL по всем открытым позициям. Читаем таблицу напрямую, а
-   * не через SpotPositionService: OrderModule импортирует CapitalModule, и
-   * обратная зависимость замкнула бы цикл.
+   * Нереализованный PnL по открытому портфелю. Считается через нотионал,
+   * а не через контракты: `notional × (mark/entry − 1) × направление` даёт то
+   * же число, но не требует спек контракта (contractSize уже зашит в нотионал
+   * на момент входа) — на один сетевой запрос на символ меньше.
+   *
+   * Читаем таблицу напрямую, а не через RebalanceService: OrderModule
+   * импортирует CapitalModule, и обратная зависимость замкнула бы цикл.
    */
   private async getUnrealizedPnlUsdt(): Promise<number> {
     const rows = await this.drizzle.db
       .select({
-        symbol: spotPosition.symbol,
-        tracked: spotPosition.qtyBase,
-        avgEntry: spotPosition.avgEntryUsdt,
+        symbol: futuresPosition.symbol,
+        side: futuresPosition.side,
+        entryPrice: futuresPosition.entryPrice,
+        notionalUsdt: futuresPosition.notionalUsdt,
       })
-      .from(spotPosition);
+      .from(futuresPosition)
+      .where(eq(futuresPosition.status, 'open'));
 
     let total = 0;
     for (const r of rows) {
-      const tracked = Number(r.tracked ?? 0);
-      const avgEntry = Number(r.avgEntry ?? 0);
-      if (!(tracked > 0) || !(avgEntry > 0)) continue;
-      const tick = await this.binanceSpot.getTickerPrice(r.symbol);
+      if (!(r.entryPrice > 0) || !(r.notionalUsdt > 0)) continue;
+      const tick = await this.futures.getTicker(r.symbol);
       // Цена недоступна — считаем вклад позиции нулевым, а не роняем весь расчёт:
       // это оценка для отчёта, эквити берётся с биржи отдельно.
       if (!tick.ok) continue;
-      total += tracked * (tick.price - avgEntry);
+      const mark = tick.ticker.fairPrice || tick.ticker.lastPrice;
+      if (!(mark > 0)) continue;
+      const dir = r.side === 'short' ? -1 : 1;
+      total += r.notionalUsdt * (mark / r.entryPrice - 1) * dir;
     }
     return Number(total.toFixed(8));
   }

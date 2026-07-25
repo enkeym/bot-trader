@@ -3,7 +3,6 @@ import {
   boolean,
   doublePrecision,
   index,
-  integer,
   jsonb,
   numeric,
   pgTable,
@@ -45,105 +44,20 @@ export const telegramUser = pgTable(
   (t) => [unique('TelegramUser_telegramId_key').on(t.telegramId)],
 );
 
+/**
+ * Состояние бота — одна строка (id='default'). После миграции на momentum
+ * спотовые колонки-синглтоны (геометрия выхода SL/TP/трейл, cooldown'ы, активный
+ * символ, anti-martingale риск) удалены: портфель живёт в FuturesPosition, а
+ * сопровождения отдельных позиций здесь больше нет вовсе.
+ */
 export const botState = pgTable('BotState', {
   id: text('id').primaryKey().default('default'),
   autoTradeEnabled: boolean('autoTradeEnabled').notNull().default(false),
   notifyChatId: text('notifyChatId'),
-  spotTrackedBtc: numeric('spotTrackedBtc', { precision: 18, scale: 8 })
-    .notNull()
-    .default('0'),
-  spotAvgEntryUsdt: numeric('spotAvgEntryUsdt', { precision: 18, scale: 8 })
-    .notNull()
-    .default('0'),
   /**
-   * P0 (SELL_FIX_PLAN §2): фактическая средняя цена ИСПОЛНЕНИЯ входа
-   * (cumQuote / executedQty), без «размазанной» по цене пыли и комиссии base.
-   * ВСЯ геометрия выхода (SL/TP/активация трейла/initialStopDist) строится ОТ
-   * неё, а не от spotAvgEntryUsdt — тот завышен на списанную пыль и сдвигал
-   * уровни вверх по шкале реальной цены. spotAvgEntryUsdt остаётся cost basis
-   * для расчёта realized PnL. Legacy-позиции: 0 → сопровождение падает обратно
-   * на spotAvgEntryUsdt (поведение не хуже прежнего).
-   */
-  spotAvgFillPriceUsdt: numeric('spotAvgFillPriceUsdt', {
-    precision: 18,
-    scale: 8,
-  })
-    .notNull()
-    .default('0'),
-  spotRoundtripPeakMarkUsdt: numeric('spotRoundtripPeakMarkUsdt', {
-    precision: 18,
-    scale: 8,
-  })
-    .notNull()
-    .default('0'),
-  spotTrailingStopUsdt: numeric('spotTrailingStopUsdt', {
-    precision: 18,
-    scale: 8,
-  })
-    .notNull()
-    .default('0'),
-  spotTpPriceUsdt: numeric('spotTpPriceUsdt', { precision: 18, scale: 8 })
-    .notNull()
-    .default('0'),
-  spotSlPriceUsdt: numeric('spotSlPriceUsdt', { precision: 18, scale: 8 })
-    .notNull()
-    .default('0'),
-  spotTp1PriceUsdt: numeric('spotTp1PriceUsdt', { precision: 18, scale: 8 })
-    .notNull()
-    .default('0'),
-  spotTp2PriceUsdt: numeric('spotTp2PriceUsdt', { precision: 18, scale: 8 })
-    .notNull()
-    .default('0'),
-  spotTp1Done: boolean('spotTp1Done').notNull().default(false),
-  spotInitialStopDistUsdt: numeric('spotInitialStopDistUsdt', {
-    precision: 18,
-    scale: 8,
-  })
-    .notNull()
-    .default('0'),
-  spotRoundtripLastSellAt: timestamp('spotRoundtripLastSellAt', {
-    precision: 3,
-  }),
-  /**
-   * Момент открытия текущей позиции (UTC). Нужен для time-stop (§6.2) и
-   * минимального удержания перед мягкой ротацией (P2-4). null — позиции нет.
-   */
-  positionOpenedAt: timestamp('positionOpenedAt', { precision: 3 }),
-  /**
-   * P1 (SELL_FIX_PLAN §3.1): AI-гейт time_stop уже продлил дедлайн один раз для
-   * ТЕКУЩЕЙ позиции — «максимум одно продление». Сбрасывается в false при
-   * открытии новой позиции и при полном закрытии.
-   */
-  spotTimeStopExtensionUsed: boolean('spotTimeStopExtensionUsed')
-    .notNull()
-    .default(false),
-  lossStreakAckFingerprint: text('lossStreakAckFingerprint'),
-  lossStreakPauseUntilAt: timestamp('lossStreakPauseUntilAt', { precision: 3 }),
-  /** Символ активной/выбранной позиции (мультивалютная ротация). */
-  activeSymbol: text('activeSymbol'),
-  /** Пауза сканера, когда ни один кандидат не прошёл отбор. */
-  searchCooldownUntilAt: timestamp('searchCooldownUntilAt', { precision: 3 }),
-  /** Карта символ → epoch(ms) до окончания бана после убытка по нему. */
-  symbolCooldowns: jsonb('symbolCooldowns'),
-  /**
-   * §5.4.6: карта символ → epoch(ms) последней продажи по нему. Заменяет
-   * глобальный spotRoundtripLastSellAt при мультипозиционности — иначе продажа
-   * по одному символу блокировала бы вход по другому. spotRoundtripLastSellAt
-   * остаётся на один релиз для отката и как источник бэкфилла.
-   */
-  symbolLastSellAt: jsonb('symbolLastSellAt'),
-  /**
-   * Anti-martingale: текущий риск на сделку (% от эквити). Растёт после прибыли,
-   * откатывается после убытка. null = ещё не инициализирован → RISK_BASE_PERCENT.
-   */
-  currentRiskPercent: numeric('currentRiskPercent', {
-    precision: 6,
-    scale: 3,
-  }),
-  /**
-   * Kill-switch: причина жёсткой блокировки новых входов (equity_drawdown,
-   * unreconciled_fill). Не снимается сама — только вручную кнопкой «Включить».
-   * Открытая позиция при блокировке продолжает сопровождаться (SL/TP/трейлинг).
+   * Kill-switch: причина жёсткой блокировки новых входов (equity_drawdown).
+   * Не снимается сама — только вручную кнопкой «Включить». Открытые позиции при
+   * блокировке продолжают обслуживаться дневным тиком (HR-4).
    */
   blockedReason: text('blockedReason'),
   blockedAt: timestamp('blockedAt', { precision: 3 }),
@@ -160,96 +74,6 @@ export const botState = pgTable('BotState', {
   lastEquityMa: doublePrecision('lastEquityMa'),
   updatedAt: timestamp('updatedAt', { precision: 3 }).notNull(),
 });
-
-/**
- * Открытая спот-позиция. Заменяет колонки-синглтон в BotState: пока позиция была
- * одна на весь бот, они работали, но два слота (MAX_CONCURRENT_POSITIONS) в одну
- * строку не помещаются. Инвариант «один символ — одна позиция» (никакого
- * усреднения/пирамидинга) держит частичный уникальный индекс ниже, а не код.
- *
- * Строка живёт ровно столько, сколько позиция: закрытие (полный выход, пыль,
- * ротация) удаляет её. История сделок лежит в OrderIntent — здесь только
- * актуальное состояние сопровождения.
- */
-export const spotPosition = pgTable(
-  'SpotPosition',
-  {
-    id: text('id').primaryKey(),
-    symbol: text('symbol').notNull(),
-    /**
-     * open — обычное сопровождение; reconcile_pending — по этой позиции есть
-     * неподтверждённый fill (§5.4.1). Kill-switch новых входов глобальный, но
-     * остальные позиции продолжают сопровождаться (SL/TP/трейл).
-     */
-    status: text('status').notNull().default('open'),
-    qtyBase: numeric('qtyBase', { precision: 18, scale: 8 })
-      .notNull()
-      .default('0'),
-    /** Cost basis для realized PnL (включает списанную пыль и комиссию base). */
-    avgEntryUsdt: numeric('avgEntryUsdt', { precision: 18, scale: 8 })
-      .notNull()
-      .default('0'),
-    /**
-     * P0 (SELL_FIX_PLAN §2): фактическая цена ИСПОЛНЕНИЯ входа (cumQuote /
-     * executedQty). ВСЯ геометрия выхода строится от неё, а не от avgEntryUsdt.
-     * 0 у бэкфилленных legacy-позиций → fallback на avgEntryUsdt.
-     */
-    avgFillPriceUsdt: numeric('avgFillPriceUsdt', { precision: 18, scale: 8 })
-      .notNull()
-      .default('0'),
-    peakMarkUsdt: numeric('peakMarkUsdt', { precision: 18, scale: 8 })
-      .notNull()
-      .default('0'),
-    trailingStopUsdt: numeric('trailingStopUsdt', { precision: 18, scale: 8 })
-      .notNull()
-      .default('0'),
-    tpPriceUsdt: numeric('tpPriceUsdt', { precision: 18, scale: 8 })
-      .notNull()
-      .default('0'),
-    slPriceUsdt: numeric('slPriceUsdt', { precision: 18, scale: 8 })
-      .notNull()
-      .default('0'),
-    tp1PriceUsdt: numeric('tp1PriceUsdt', { precision: 18, scale: 8 })
-      .notNull()
-      .default('0'),
-    tp2PriceUsdt: numeric('tp2PriceUsdt', { precision: 18, scale: 8 })
-      .notNull()
-      .default('0'),
-    tp1Done: boolean('tp1Done').notNull().default(false),
-    initialStopDistUsdt: numeric('initialStopDistUsdt', {
-      precision: 18,
-      scale: 8,
-    })
-      .notNull()
-      .default('0'),
-    /** Момент открытия (UTC) — time-stop (§6.2) и минимальное удержание до ротации. */
-    openedAt: timestamp('openedAt', { precision: 3 }),
-    /**
-     * P1 (SELL_FIX_PLAN §3.1): AI-гейт time_stop уже продлил дедлайн один раз
-     * для ЭТОЙ позиции — «максимум одно продление».
-     */
-    timeStopExtensionUsed: boolean('timeStopExtensionUsed')
-      .notNull()
-      .default(false),
-    /**
-     * §5.4.5: снимок anti-martingale риска на момент входа. Глобальный
-     * currentRiskPercent меняется при закрытии ЧУЖОЙ сделки — открытые позиции
-     * это не пересчитывает.
-     */
-    riskPercentAtOpen: numeric('riskPercentAtOpen', { precision: 6, scale: 3 }),
-    createdAt: timestamp('createdAt', { precision: 3 }).notNull().defaultNow(),
-    updatedAt: timestamp('updatedAt', { precision: 3 }).notNull(),
-  },
-  (t) => [
-    // Инвариант «один символ — одна позиция» на уровне БД: гонка двух тиков не
-    // сможет открыть второй вход по той же монете. Условия по status здесь
-    // намеренно НЕТ: строка живёт ровно пока живёт позиция, а частичный индекс
-    // (WHERE status='open') пропустил бы вставку 'open' поверх
-    // 'reconcile_pending' — то есть две строки на одну монету.
-    uniqueIndex('SpotPosition_symbol_key').on(t.symbol),
-    index('SpotPosition_status_idx').on(t.status),
-  ],
-);
 
 /**
  * Журнал капитала: единственный источник правды по «банку». Прибыль считается как
@@ -281,56 +105,17 @@ export const capitalLedger = pgTable('CapitalLedger', {
 });
 
 /**
- * Журнал решений ИИ-фильтра входа. Хранится 30 дней (cron-очистка в
- * AiDecisionService) — этого хватает на пост-анализ «SKIP/BUY против факта»
- * и калибровку DEEPSEEK_MIN_CONFIDENCE, но не превращает БД в архив.
- * Отказы модели (consulted=false) пишутся тоже: по ним видно, как часто
- * fail-closed реально блокирует входы и по какой причине.
- */
-export const aiDecision = pgTable(
-  'AiDecision',
-  {
-    id: text('id').primaryKey(),
-    symbol: text('symbol').notNull(),
-    /** true — модель ответила; false — отказ (парсинг/429/таймаут), action=null. */
-    consulted: boolean('consulted').notNull(),
-    /** BUY | SKIP; null — модель не ответила. */
-    action: text('action'),
-    confidence: numeric('confidence', { precision: 6, scale: 2 }),
-    /** Текст решения либо код отказа (deepseek_parse_failed и т.п.). */
-    reason: text('reason'),
-    /** Номера сработавших флагов чеклиста — по ним видно, какой флаг чаще убивает входы. */
-    flags: jsonb('flags'),
-    news: text('news'),
-    sources: jsonb('sources'),
-    latencyMs: integer('latencyMs'),
-    model: text('model'),
-    promptTokens: integer('promptTokens'),
-    completionTokens: integer('completionTokens'),
-    totalTokens: integer('totalTokens'),
-    /** Заполняется, только если по этому решению реально был открыт вход. */
-    orderIntentId: text('orderIntentId'),
-    createdAt: timestamp('createdAt', { precision: 3 }).notNull().defaultNow(),
-  },
-  (t) => [
-    // Очистка по retention и выборки за период идут по createdAt.
-    index('AiDecision_createdAt_idx').on(t.createdAt),
-    index('AiDecision_symbol_idx').on(t.symbol),
-  ],
-);
-
-/**
- * Позиция на перпе MEXC (cross-sectional momentum). В отличие от SpotPosition
- * строка НЕ удаляется при закрытии: закрытая позиция остаётся историей сделки
- * (status='closed', closedAt, realizedPnlUsdt) — по ней считается статистика и
- * выгрузка, отдельного журнала сделок для фьючерса нет.
+ * Позиция на перпе MEXC (cross-sectional momentum). В отличие от прежней
+ * спот-таблицы строка НЕ удаляется при закрытии: закрытая позиция остаётся
+ * историей сделки (status='closed', closedAt, realizedPnlUsdt) — по ней считается
+ * статистика и выгрузка, отдельного журнала сделок по фьючерсу нет.
  *
  * Объём — в КОНТРАКТАХ MEXC, не в базовой монете (HR-M3): пересчёт
  * `contracts = нотионал / (price × contractSize)` живёт в RebalanceService,
  * здесь хранится уже готовое биржевое число, иначе сверка с getPositions()
  * пойдёт по разным единицам.
  *
- * Числа — doublePrecision, а не numeric(18,8) как в спот-таблицах: серия эквити
+ * Числа — doublePrecision, а не numeric(18,8) как в CapitalLedger: серия эквити
  * и нотионалы уходят прямо в чистые сервисы (CrashFilterService ждёт number[]),
  * а numeric в drizzle возвращается строкой. Каждое parseFloat на пути фильтра —
  * это риск рассинхрона с бэктестом (HR-M1/HR-M2), поэтому тип совпадает с тем,
@@ -365,8 +150,8 @@ export const futuresPosition = pgTable(
   (t) => [
     // Инвариант «один символ — максимум одна ОТКРЫТАЯ позиция» на уровне БД:
     // гонка двух ребалансов не откроет вторую ногу по той же монете. Индекс
-    // частичный (в отличие от SpotPosition), потому что закрытые строки здесь
-    // остаются жить как история — без WHERE вторая сделка по символу упала бы.
+    // частичный, потому что закрытые строки здесь остаются жить как история —
+    // без WHERE вторая сделка по символу упала бы на уникальности.
     uniqueIndex('FuturesPosition_symbol_open_key')
       .on(t.symbol)
       .where(sql`"status" = 'open'`),
@@ -436,9 +221,7 @@ export type OrderIntentRow = typeof orderIntent.$inferSelect;
 export type AuditLogRow = typeof auditLog.$inferSelect;
 export type TelegramUserRow = typeof telegramUser.$inferSelect;
 export type BotStateRow = typeof botState.$inferSelect;
-export type SpotPositionRow = typeof spotPosition.$inferSelect;
 export type CapitalLedgerRow = typeof capitalLedger.$inferSelect;
-export type AiDecisionRow = typeof aiDecision.$inferSelect;
 export type FuturesPositionRow = typeof futuresPosition.$inferSelect;
 export type StrategyEquityDailyRow = typeof strategyEquityDaily.$inferSelect;
 export type RebalanceLogRow = typeof rebalanceLog.$inferSelect;

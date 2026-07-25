@@ -6,29 +6,30 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Bot, Context, InlineKeyboard, InputFile, Keyboard } from 'grammy';
-import {
-  AutoTradeService,
-  statusMessage,
-} from '../autotrade/auto-trade.service';
+import { MomentumAutoTradeService } from '../autotrade/momentum-auto-trade.service';
 import { MarketStatsService } from '../market/market-stats.service';
 import { randomUUID } from 'crypto';
+import { desc, eq } from 'drizzle-orm';
 import { DrizzleService } from '../drizzle/drizzle.service';
-import { telegramUser } from '../drizzle/schema';
+import { futuresPosition, rebalanceLog, telegramUser } from '../drizzle/schema';
+import { MexcFuturesService } from '../mexc/mexc-futures.service';
+import {
+  formatHistoryReport,
+  formatPortfolioReport,
+  type ReportPosition,
+} from './momentum-report.format';
 import { CapitalService } from '../capital/capital.service';
 import {
   CapitalEntryKind,
   parseBankAmount,
 } from '../capital/capital-ledger.util';
 import { RedisService } from '../redis/redis.service';
-import { SimulationService } from '../order/simulation.service';
 import { TradeExportService } from '../order/trade-export.service';
 import { FxService } from '../fx/fx.service';
-import { RiskService } from '../risk/risk.service';
 
 import {
   BTN_AUTO_OFF,
   BTN_AUTO_ON,
-  BTN_AUTO_RESUME,
   BTN_AUTO_STOP,
   BTN_AUTO_UNBLOCK,
   BTN_CANCEL_BANK,
@@ -65,15 +66,14 @@ export class TelegramService
 
   constructor(
     private readonly config: ConfigService,
-    private readonly simulation: SimulationService,
     private readonly drizzle: DrizzleService,
-    private readonly autoTrade: AutoTradeService,
+    private readonly autoTrade: MomentumAutoTradeService,
     private readonly redis: RedisService,
     private readonly marketStats: MarketStatsService,
     private readonly tradeExport: TradeExportService,
     private readonly capital: CapitalService,
     private readonly fx: FxService,
-    private readonly risk: RiskService,
+    private readonly futures: MexcFuturesService,
   ) {}
 
   onApplicationBootstrap() {
@@ -117,14 +117,14 @@ export class TelegramService
 
     const statsHandler = async (ctx: Context) => {
       if (!this.isTelegramAdmin(ctx)) return;
-      const text = await this.simulation.buildTelegramTradingReport();
+      const text = await this.buildPortfolioReport();
       await ctx.reply(clip(text), {
         reply_markup: await this.mainKeyboardForUser(ctx),
       });
     };
     const historyHandler = async (ctx: Context) => {
       if (!this.isTelegramAdmin(ctx)) return;
-      const text = await this.simulation.buildTelegramTradingHistoryReport();
+      const text = await this.buildHistoryReport();
       await ctx.reply(clip(text), {
         reply_markup: await this.mainKeyboardForUser(ctx),
       });
@@ -134,7 +134,7 @@ export class TelegramService
       if (!this.isTelegramAdmin(ctx)) return;
       await this.upsertUser(ctx);
       await ctx.reply(
-        'Трейдер MEXC Spot · /stats /history /market /autotrade',
+        'Трейдер MEXC Futures (cross-sectional momentum) · /stats /history /market /autotrade',
         { reply_markup: await this.mainKeyboardForUser(ctx) },
       );
     });
@@ -214,20 +214,21 @@ export class TelegramService
       await this.autoTrade.setEnabled(false);
     });
 
-    // Снять авто-паузу (серия убытков), не выключая и не включая автоторговлю.
-    // Единственное подтверждение шлёт AutoTradeService.resumeFromPause → notifyStateChange,
-    // повторный ctx.reply тут дублировал сообщение (см. BTN_AUTO_ON/OFF выше).
-    this.bot.hears(BTN_AUTO_RESUME, async (ctx) => {
-      if (!this.isTelegramAdmin(ctx)) return;
-      await this.autoTrade.resumeFromPause();
-    });
-
     const autotradeStatusHandler = async (ctx: Context) => {
       if (!this.isTelegramAdmin(ctx)) return;
       const status = await this.autoTrade.getRuntimeStatus();
-      const hasKeys = Boolean(this.config.get<string>('mexc.apiKey')?.trim());
+      const hasKeys = Boolean(
+        this.config.get<string>('futures.apiKey')?.trim(),
+      );
+      const mode = this.config.get<string>('futures.executionMode') ?? 'PAPER';
+      const head =
+        status.state === 'BLOCKED'
+          ? `🛑 Заблокирован (${status.blockReason ?? 'причина не указана'})`
+          : status.state === 'ON'
+            ? `▶️ Работает · ${status.inMarket ? 'в рынке' : 'фильтр в кэше'}`
+            : '⏹ Автоторговля выключена';
       await ctx.reply(
-        `${statusMessage(status)} · ${hasKeys ? 'ключи ✓' : 'без ключей'}`,
+        `${head} · позиций ${status.openPositions} · ${mode} · ${hasKeys ? 'ключи ✓' : 'без ключей'}`,
         { reply_markup: await this.mainKeyboardForUser(ctx) },
       );
     };
@@ -303,10 +304,6 @@ export class TelegramService
           description: 'Автоторговля: on | off | status',
         },
         { command: 'cancel', description: 'Отменить ввод банка' },
-        {
-          command: 'reconcile',
-          description: 'Восстановить позицию вручную: <кол-во> <цена>',
-        },
       ])
       .catch(() => void 0);
 
@@ -336,7 +333,7 @@ export class TelegramService
     const isAdmin = this.isTelegramAdmin(ctx);
     const status = isAdmin
       ? await this.autoTrade.getRuntimeStatus()
-      : { state: 'OFF' as const, resumable: false };
+      : { state: 'OFF' as const };
     // Кнопка «Отмена ввода банка» — только пока для админа висит pending-диалог
     // банка (после «▶️» и до ввода суммы/отмены).
     const uid = ctx.from?.id;
@@ -344,7 +341,10 @@ export class TelegramService
       isAdmin && uid != null ? (await this.readBankPrompt(uid)) != null : false;
     const layout = mainKeyboardLayout({
       state: status.state,
-      resumable: status.resumable,
+      // Авто-паузы у портфельной стратегии нет: перерыв в торговле — это
+      // решение crash-фильтра внутри самой стратегии, а не режим бота,
+      // и возобновлять его руками нельзя.
+      resumable: false,
       isAdmin,
       awaitingBankInput,
     });
@@ -355,6 +355,92 @@ export class TelegramService
       for (const text of row) kb.text(text);
     });
     return kb.resized().persistent();
+  }
+
+  /**
+   * `/stats` — состояние портфеля. Марк-цены тянем только по ОТКРЫТЫМ позициям
+   * (обычно ≤16 символов): полный обход универсума ради отчёта упёрся бы в
+   * rate-limit биржи, а нога без цены честно показывается как «PnL н/д».
+   */
+  private async buildPortfolioReport(): Promise<string> {
+    const [status, momentum, snapshot, positions] = await Promise.all([
+      this.autoTrade.getRuntimeStatus(),
+      this.autoTrade.getStatus(),
+      this.capital.getSnapshot(),
+      this.drizzle.db
+        .select()
+        .from(futuresPosition)
+        .where(eq(futuresPosition.status, 'open')),
+    ]);
+
+    const reportPositions: ReportPosition[] = [];
+    for (const p of positions) {
+      const tick = await this.futures.getTicker(p.symbol);
+      reportPositions.push({
+        symbol: p.symbol,
+        side: p.side,
+        contracts: p.contracts,
+        entryPrice: p.entryPrice,
+        notionalUsdt: p.notionalUsdt,
+        markPrice: tick.ok
+          ? tick.ticker.fairPrice || tick.ticker.lastPrice
+          : null,
+      });
+    }
+
+    return formatPortfolioReport({
+      state: status.state,
+      blockReason: status.blockReason,
+      inMarket: status.inMarket,
+      // Эквити берём с биржи (она включает нереализованный PnL); если ключей
+      // нет — падаем на последнюю точку собственной кривой стратегии.
+      equityUsdt: snapshot.equityUsdt ?? momentum.equityUsdt,
+      equityMa: momentum.equityMa,
+      peakEquityUsdt: momentum.peakEquityUsdt,
+      drawdownPercent: momentum.drawdownPercent,
+      netContributedUsdt: snapshot.summary.netContributedUsdt,
+      realizedPnlUsdt: snapshot.realizedPnlUsdt,
+      nextRebalanceAt: momentum.nextRebalanceAt,
+      executionMode:
+        this.config.get<string>('futures.executionMode') ?? 'PAPER',
+      positions: reportPositions,
+    });
+  }
+
+  /** `/history` — закрытые позиции и журнал ребалансов. */
+  private async buildHistoryReport(): Promise<string> {
+    const [closed, rebalances] = await Promise.all([
+      this.drizzle.db
+        .select()
+        .from(futuresPosition)
+        .where(eq(futuresPosition.status, 'closed'))
+        .orderBy(desc(futuresPosition.closedAt))
+        .limit(50),
+      this.drizzle.db
+        .select()
+        .from(rebalanceLog)
+        .orderBy(desc(rebalanceLog.ts))
+        .limit(10),
+    ]);
+
+    return formatHistoryReport({
+      // Запросы отсортированы по убыванию (свежие первыми), а отчёт читается
+      // сверху вниз по времени — разворачиваем здесь, а не в форматтере.
+      closed: closed.reverse().map((c) => ({
+        symbol: c.symbol,
+        side: c.side,
+        closedAt: c.closedAt,
+        realizedPnlUsdt: c.realizedPnlUsdt,
+        notionalUsdt: c.notionalUsdt,
+      })),
+      rebalances: rebalances.reverse().map((r) => ({
+        ts: r.ts,
+        longs: Array.isArray(r.targetLongs) ? r.targetLongs.length : 0,
+        shorts: Array.isArray(r.targetShorts) ? r.targetShorts.length : 0,
+        orders: Array.isArray(r.ordersPlaced) ? r.ordersPlaced.length : 0,
+        executionMode: r.executionMode,
+      })),
+    });
   }
 
   /** Спросить банк. Автоторговля включится только после записи в журнал капитала. */
@@ -477,17 +563,16 @@ export class TelegramService
     const ndjson = this.tradeExport.buildNdjson(bundle);
     const buf = Buffer.from(ndjson, 'utf8');
     const name = `trades-export-${period}-${bundle.meta.generatedAt.slice(0, 10)}.ndjson`;
-    const tradesLine = bundle.meta.truncated
-      ? `сделки: усечено до ${maxRows}`
-      : `сделки: ${bundle.meta.rowCount}`;
-    const aiLine = bundle.meta.aiDecisionTruncated
-      ? `решения ИИ: усечено до ${bundle.meta.aiDecisionCount}`
-      : `решения ИИ: ${bundle.meta.aiDecisionCount}`;
+    const ordersLine = bundle.meta.orderTruncated
+      ? `ордера: усечено до ${maxRows}`
+      : `ордера: ${bundle.meta.orderCount}`;
+    const posLine = `позиции: ${bundle.meta.futuresPositionCount}`;
+    const equityLine = `дней эквити: ${bundle.meta.strategyEquityCount}`;
+    const rebalLine = `ребалансы: ${bundle.meta.rebalanceCount}`;
     const auditLine = bundle.meta.auditLogTruncated
       ? `аудит: усечено до ${bundle.meta.auditLogCount}`
       : `аудит: ${bundle.meta.auditLogCount}`;
-    const ledgerLine = `капитал: ${bundle.meta.capitalLedgerCount}`;
-    const cap = `${tradesLine}, ${aiLine}, ${auditLine}, ${ledgerLine}.`;
+    const cap = `${posLine}, ${rebalLine}, ${equityLine}, ${ordersLine}, ${auditLine}.`;
     await ctx.replyWithDocument(new InputFile(buf, name), {
       caption: cap,
       reply_markup: await this.mainKeyboardForUser(ctx),
@@ -557,8 +642,9 @@ export class TelegramService
       sync: `✅ Банк сверен: ${fmtUsd(p.declaredUsdt)} USDT`,
     };
 
-    // Ниже этого банка каждый вход упирается в notional_below_min — молча (§4.1).
-    const minBank = this.risk.minWorkingBankUsdt;
+    // Ниже этого банка портфель не строится: каждая нога ниже min notional
+    // и молча отбрасывается при конвертации в контракты (HR-M3).
+    const minBank = this.autoTrade.minWorkingBankUsdt;
     const belowMinBank = minBank > 0 && summary.netContributedUsdt < minBank;
 
     await ctx.reply(
@@ -568,8 +654,8 @@ export class TelegramService
         ...(belowMinBank
           ? [
               '',
-              `⚠️ С банком ${fmtUsd(summary.netContributedUsdt)} USDT входы будут невозможны или очень редки — ` +
-                `минимум ≈ ${fmtUsd(minBank)} USDT при текущих настройках риска.`,
+              `⚠️ С банком ${fmtUsd(summary.netContributedUsdt)} USDT портфель не соберётся целиком — ` +
+                `нужно ≈ ${fmtUsd(minBank)} USDT на все ноги при текущем универсуме и гроссе.`,
             ]
           : []),
         '',

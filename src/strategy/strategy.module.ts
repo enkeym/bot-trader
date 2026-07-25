@@ -4,24 +4,12 @@ import { MexcModule } from '../mexc/mexc.module';
 import { CrashFilterService } from './crash-filter.service';
 import { MomentumSignalService } from './momentum-signal.service';
 import { PortfolioService } from './portfolio.service';
-import { RegimeService } from './regime.service';
-import { SymbolScannerService } from './symbol-scanner.service';
 
+// `ta.service` — набор чистых функций (ema/rsi/atr/adx), а не провайдер: его
+// импортируют напрямую там, где нужно (сейчас — только из backtest/research.ts).
 @Module({
   imports: [ConfigModule, MexcModule],
-  providers: [
-    RegimeService,
-    SymbolScannerService,
-    MomentumSignalService,
-    PortfolioService,
-    CrashFilterService,
-  ],
-  exports: [
-    RegimeService,
-    SymbolScannerService,
-    MomentumSignalService,
-    PortfolioService,
-    CrashFilterService,
-  ],
+  providers: [MomentumSignalService, PortfolioService, CrashFilterService],
+  exports: [MomentumSignalService, PortfolioService, CrashFilterService],
 })
 export class StrategyModule {}

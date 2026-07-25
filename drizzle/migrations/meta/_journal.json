@@ -78,6 +78,13 @@
       "when": 1784961906527,
       "tag": "0010_momentum",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1784965045597,
+      "tag": "0011_drop_spot",
+      "breakpoints": true
     }
   ]
 }

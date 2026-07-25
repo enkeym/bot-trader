@@ -284,10 +284,37 @@ MEXC_FUTURES_API_KEY= / MEXC_FUTURES_API_SECRET=
 - ОСТАЛОСЬ для приёмки: реальный прогон по расписанию на живой БД — убедиться,
   что план корректен и что при флипе фильтра план = «закрыть всё».
 
-**Фаза 4 — TESTNET-исполнение.**
-- `FUTURES_EXECUTION_MODE=TESTNET`: реальные ордера на testnet, полный цикл diff→ордера,
-  сверка позиций, идемпотентность, обработка частичных филлов/ошибок.
-- Приёмка: неделя автономной работы на testnet без рассинхрона позиций.
+**Фаза 4 — TESTNET-исполнение. ПЕРЕСМОТРЕНА 2026-07-25: testnet есть, но узкий.**
+- **Факт: `https://futures.testnet.mexc.com` реально существует** — проверено curl'ом
+  без ключей: тот же Akamai CDN и тот же формат ответа (`{success,code,data}`), что и
+  боевой `contract.mexc.com`. `/api/v1/contract/detail` без `symbol` отдал 139
+  контрактов с теми же полями, что парсит `MexcFuturesService` (`contractSize`,
+  `priceUnit`, `volUnit`, `minVol`).
+- **Но список контрактов — НЕ зеркало боевого рынка.** Это песочница MEXC для
+  широкого набора инструментов (токенизированные акции вроде AAPLSTOCK/TSLASTOCK,
+  форекс EUR/GBP/JPY, товары, индексы) — из 27 символов `MOM_UNIVERSE`
+  присутствуют только **10**: `BTC_USDT, ETH_USDT, BNB_USDT, XRP_USDT, SOL_USDT,
+  DOGE_USDT, LINK_USDT, BCH_USDT, ARB_USDT, SUI_USDT`. Отсутствуют 17 символов
+  (ADA, LTC, ETC, DOT, ATOM, AVAX, NEAR, UNI, AAVE, INJ, XMR, ZEC, APT, OP,
+  ETHFI и оба переименованных — FILECOIN_USDT, TRUMPOFFICIAL_USDT).
+- **Следствие:** полноценный ребаланс на testnet невозможен — с 10 символами
+  `PortfolioService` при `MOM_QUANTILE=0.33` соберёт другой портфель —
+  фактически majors-only, а это именно та конфигурация, которая в тесте
+  `momentum-universe.ts` убыточна OOS (−7%). Фаза 4 в исходной форме
+  («неделя автономной работы со стратегией») невыполнима — тестнет годится
+  только для того, что ниже, не для проверки самой стратегии.
+- Пересмотренная приёмка — только механика (без денег, но и без проверки стратегии):
+  `FUTURES_EXECUTION_MODE=TESTNET`, на 1–2 общих символах (напр. `BTC_USDT`)
+  вручную прогнать submitOrder/setLeverage/getPositions через `MexcFuturesService`
+  и убедиться, что подпись/округление в контракты/сверка позиций работают.
+  Не гонять полный ребаланс на суженном универсуме — это не даёт сигнала о
+  поведении стратегии, только о механике исполнения.
+- Основная проверка стратегии целиком остаётся на PAPER (полный универсум через
+  публичные данные боевого хоста, они работают без ключей и покрывают все 27
+  символов) и Фазе 5 (форвард ≥ 4 недели).
+- Приёмка: submitOrder/setLeverage/getPositions на testnet для BTC_USDT (или
+  другого из общих 10) работают без ошибок подписи; полный недельный прогон
+  автономной стратегии на testnet БОЛЬШЕ НЕ требуется как критерий приёмки.
 
 **Фаза 5 — форвард на бумаге на LIVE-данных ≥ 4 недели.**
 - PAPER на живом потоке (реальные цены, виртуальный банк). Сверить фактические
@@ -311,17 +338,28 @@ MEXC_FUTURES_API_KEY= / MEXC_FUTURES_API_SECRET=
 
 ---
 
-## 11. Чек-лист удаления (cleanup, после Фазы 2)
+## 11. Чек-лист удаления — ✅ ВЫПОЛНЕН 2026-07-25
 
-- [ ] `src/ai/` целиком, DI из модулей, `aiDecision` таблица, `DEEPSEEK_*`/`AI_*` env.
-- [ ] `src/strategy/regime.service.ts`, спот-часть `symbol-scanner`.
-- [ ] `src/order/simulation.service.ts` (спот-петля), `spot-position.service.ts`,
-      `spotPosition` таблица.
-- [ ] `src/mexc/mexc-spot.service.ts` (после переноса переиспользуемых утилит).
-- [ ] Спот-env (`ATR_*`, `TP*`, `SL*`, `TRAIL*`, `GIVEBACK*`, `TIME_STOP*`,
-      `BTC_REGIME_*`, `ROTATION_*`, `SCANNER_*`).
-- [ ] Обновить `docs/STRATEGY.md` (сделано), `CLAUDE.md` HR-пункты (сделано),
-      `docs/trading-cycle.md` если есть.
+- [x] `src/ai/` целиком, DI из модулей, `aiDecision` таблица, `DEEPSEEK_*`/`AI_*` env.
+- [x] `src/strategy/regime.service.ts`, `symbol-scanner.service.ts`, `symbol-cooldown.util.ts`.
+      `ta.service.ts` ОСТАВЛЕН (чистые EMA/RSI/ATR/ADX, используются в `backtest/research.ts`);
+      из `StrategyModule` убран — это набор функций, а не провайдер.
+- [x] `src/order/simulation.service.ts`, `spot-position.service.ts`,
+      `balance-telegram.format.ts`, `telegram-trading-report.format.ts`,
+      `portfolio.util.ts` и все спот-спеки.
+- [x] `src/mexc/mexc-spot.service.ts`, `spot-roundtrip.util.ts` и их тесты.
+- [x] `src/autotrade/auto-trade.service.ts`, `src/risk/` целиком (circuit breaker
+      переехал в `MomentumAutoTradeService`, сайзинг — в `PortfolioService`).
+- [x] Таблицы `SpotPosition`/`AiDecision` и спот-колонки `BotState` — миграция
+      `0011_drop_spot.sql` (НЕОБРАТИМАЯ, применяется при деплое).
+- [x] Спот-env: из `.env` удалено 122 ключа (осталось 30), `.env.example`
+      переписан целиком, `configuration.ts` и `env.validation.ts` — только живые
+      ключи (HR-M5).
+- [x] `backtest/run.ts` (спотовый бэктест) — удалён, т.к. импортировал вырезанный
+      код. Momentum-часть `backtest/` — остаётся оракулом (HR-M1).
+- [x] `Makefile` TRUNCATE, `TradeExportService`, `CapitalService` (эквити и PnL —
+      теперь с фьючерс-счёта), Telegram `/stats` и `/history` под портфель.
+- [x] `docs/STRATEGY.md`, `CLAUDE.md` HR-пункты.
 
 ---
 
