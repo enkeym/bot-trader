@@ -142,11 +142,19 @@ clean-all: clean
 	@rm -rf node_modules
 
 
+# Список таблиц ЗАХАРДКОЖЕН (HR-2): новая stateful-таблица, не добавленная сюда,
+# переживает вайп и оставляет бота с призрачным состоянием.
 # SpotPosition обязана быть в списке: позиция живёт в ней, а не в колонках BotState
 # (миграция 0009). Без неё вайп оставлял бы бота с нулевым банком и призрачной позицией.
+# Momentum (миграция 0010): FuturesPosition — открытые перп-позиции, RebalanceLog —
+# история ребалансов, StrategyEquityDaily — кривая эквити, по которой crash-фильтр
+# решает «в рынке / в кэше». Последняя особенно критична: непочищенная эквити от
+# тестового прогона дала бы фильтру чужую SMA и он ушёл бы в кэш (или наоборот)
+# на данных, которых у боевого банка не было.
+# SpotPosition/AiDecision уйдут отсюда вместе с удалением спот-кода (Этап 6 миграции).
 clean-data:
-	@echo "Очистка PostgreSQL (таблицы OrderIntent, CapitalLedger, AuditLog, TelegramUser, BotState, SpotPosition)..."
-	@$(COMPOSE) exec -T postgres psql -U $(POSTGRES_USER) -d $(POSTGRES_DB) -v ON_ERROR_STOP=1 -c 'TRUNCATE TABLE "OrderIntent", "CapitalLedger", "AuditLog", "TelegramUser", "BotState", "SpotPosition" RESTART IDENTITY CASCADE;'
+	@echo "Очистка PostgreSQL (таблицы OrderIntent, CapitalLedger, AuditLog, TelegramUser, BotState, SpotPosition, FuturesPosition, StrategyEquityDaily, RebalanceLog)..."
+	@$(COMPOSE) exec -T postgres psql -U $(POSTGRES_USER) -d $(POSTGRES_DB) -v ON_ERROR_STOP=1 -c 'TRUNCATE TABLE "OrderIntent", "CapitalLedger", "AuditLog", "TelegramUser", "BotState", "SpotPosition", "FuturesPosition", "StrategyEquityDaily", "RebalanceLog" RESTART IDENTITY CASCADE;'
 	@echo "Очистка Redis (docker compose service redis)..."
 	@$(COMPOSE) exec -T redis redis-cli FLUSHALL
 

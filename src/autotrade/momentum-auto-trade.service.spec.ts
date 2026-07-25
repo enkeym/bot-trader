@@ -1,0 +1,320 @@
+import 'reflect-metadata';
+import type { ConfigService } from '@nestjs/config';
+import { MomentumAutoTradeService } from './momentum-auto-trade.service';
+import type { AuditService } from '../audit/audit.service';
+import type { DrizzleService } from '../drizzle/drizzle.service';
+import {
+  botState,
+  futuresPosition,
+  strategyEquityDaily,
+} from '../drizzle/schema';
+import type {
+  EquityUpdateOutcome,
+  RebalanceService,
+} from '../order/rebalance.service';
+
+jest.mock('axios', () => ({ post: jest.fn().mockResolvedValue({}) }));
+
+interface FakeState {
+  autoTradeEnabled: boolean;
+  blockedReason: string | null;
+  nextRebalanceAt: Date | null;
+  filterInMarket: boolean;
+  notifyChatId: string | null;
+}
+
+interface FakeData {
+  state: FakeState | null;
+  openPositions: number;
+  /** Строки эквити; первая — та, что вернётся как «пик»/«последняя». */
+  equity: Array<{
+    equityUsdt: number;
+    equityMa: number | null;
+    createdAt: Date;
+  }>;
+}
+
+/**
+ * Минимальный чейнинг drizzle: сервис делает только select/update, и нам важны
+ * не SQL-детали, а какие решения принял планировщик.
+ */
+function makeDrizzle(data: FakeData) {
+  const updates: Array<Record<string, unknown>> = [];
+  const builder = () => {
+    let table: unknown = null;
+    const b = {
+      from(t: unknown) {
+        table = t;
+        return b;
+      },
+      where: () => b,
+      orderBy: () => b,
+      limit: () => b,
+      then<T>(res: (rows: unknown[]) => T) {
+        if (table === botState)
+          return Promise.resolve(data.state ? [data.state] : []).then(res);
+        if (table === futuresPosition) {
+          return Promise.resolve(
+            Array.from({ length: data.openPositions }, (_, i) => ({
+              id: `p${i}`,
+            })),
+          ).then(res);
+        }
+        if (table === strategyEquityDaily)
+          return Promise.resolve(data.equity).then(res);
+        return Promise.resolve([]).then(res);
+      },
+    };
+    return b;
+  };
+  const db = {
+    select: () => builder(),
+    update: () => ({
+      set: (values: Record<string, unknown>) => ({
+        where: () => {
+          updates.push(values);
+          return Promise.resolve();
+        },
+      }),
+    }),
+  };
+  return { drizzle: { db } as unknown as DrizzleService, updates };
+}
+
+function makeConfig(limitPercent = 20): ConfigService {
+  const map: Record<string, unknown> = {
+    'momentum.maxEquityDrawdownPercent': limitPercent,
+    telegramBotToken: '',
+  };
+  return { get: <T>(k: string): T | undefined => map[k] as T } as ConfigService;
+}
+
+function makeAudit(): { audit: AuditService; log: jest.Mock } {
+  const log = jest.fn().mockResolvedValue(undefined);
+  return { audit: { log } as unknown as AuditService, log };
+}
+
+function makeRebalance(
+  equityOutcome: Partial<EquityUpdateOutcome> = {},
+): jest.Mocked<
+  Pick<
+    RebalanceService,
+    'dailyEquityUpdate' | 'executeRebalance' | 'closeAllPositions'
+  >
+> {
+  return {
+    dailyEquityUpdate: jest.fn().mockResolvedValue({
+      equityUsdt: 1000,
+      exposureMult: 1,
+      inMarket: true,
+      flippedToCash: false,
+      ...equityOutcome,
+    }),
+    executeRebalance: jest.fn().mockResolvedValue({
+      executed: true,
+      plans: [],
+      targetLongs: [],
+      targetShorts: [],
+      grossUsdt: 0,
+      inMarket: true,
+    }),
+    closeAllPositions: jest.fn().mockResolvedValue([]),
+  } as never;
+}
+
+function state(over: Partial<FakeState> = {}): FakeState {
+  return {
+    autoTradeEnabled: true,
+    blockedReason: null,
+    nextRebalanceAt: null,
+    filterInMarket: true,
+    notifyChatId: null,
+    ...over,
+  };
+}
+
+function build(
+  data: Partial<FakeData>,
+  rebalance = makeRebalance(),
+  limit = 20,
+) {
+  const full: FakeData = {
+    state: state(),
+    openPositions: 0,
+    equity: [],
+    ...data,
+  };
+  const { drizzle, updates } = makeDrizzle(full);
+  const { audit, log } = makeAudit();
+  const svc = new MomentumAutoTradeService(
+    makeConfig(limit),
+    drizzle,
+    audit,
+    rebalance as unknown as RebalanceService,
+  );
+  return { svc, rebalance, updates, auditLog: log };
+}
+
+describe('MomentumAutoTradeService — дневной тик', () => {
+  it('автоторговля выключена и позиций нет — тик не тратит запросы', async () => {
+    const { svc, rebalance } = build({
+      state: state({ autoTradeEnabled: false }),
+      openPositions: 0,
+    });
+    await svc.dailyTick();
+    expect(rebalance.dailyEquityUpdate).not.toHaveBeenCalled();
+    expect(rebalance.executeRebalance).not.toHaveBeenCalled();
+  });
+
+  it('автоторговля выключена, но позиции открыты — защита работает, входы нет (HR-4)', async () => {
+    const { svc, rebalance } = build({
+      state: state({ autoTradeEnabled: false }),
+      openPositions: 3,
+    });
+    await svc.dailyTick();
+    expect(rebalance.dailyEquityUpdate).toHaveBeenCalledTimes(1);
+    expect(rebalance.executeRebalance).not.toHaveBeenCalled();
+  });
+
+  it('kill-switch активен — эквити считаем, ребаланс не делаем', async () => {
+    const { svc, rebalance } = build({
+      state: state({ blockedReason: 'unreconciled_fill' }),
+      openPositions: 2,
+    });
+    await svc.dailyTick();
+    expect(rebalance.dailyEquityUpdate).toHaveBeenCalledTimes(1);
+    expect(rebalance.executeRebalance).not.toHaveBeenCalled();
+  });
+
+  it('флип фильтра в кэш — ребаланс в тот же тик не запускается', async () => {
+    const rebalance = makeRebalance({ inMarket: false, flippedToCash: true });
+    const { svc } = build({ openPositions: 2 }, rebalance);
+    await svc.dailyTick();
+    expect(rebalance.executeRebalance).not.toHaveBeenCalled();
+  });
+
+  it('срок ребаланса не наступил — портфель не трогаем', async () => {
+    const rebalance = makeRebalance();
+    const { svc } = build(
+      {
+        state: state({
+          nextRebalanceAt: new Date(Date.now() + 5 * 86_400_000),
+        }),
+        openPositions: 2,
+      },
+      rebalance,
+    );
+    await svc.dailyTick();
+    expect(rebalance.executeRebalance).not.toHaveBeenCalled();
+  });
+
+  it('первый запуск (nextRebalanceAt пуст) ребалансирует сразу', async () => {
+    const rebalance = makeRebalance();
+    const { svc } = build(
+      { state: state({ nextRebalanceAt: null }) },
+      rebalance,
+    );
+    await svc.dailyTick();
+    expect(rebalance.executeRebalance).toHaveBeenCalledTimes(1);
+  });
+
+  it('наступивший срок ребаланса запускает исполнение', async () => {
+    const rebalance = makeRebalance();
+    const { svc } = build(
+      { state: state({ nextRebalanceAt: new Date(Date.now() - 1000) }) },
+      rebalance,
+    );
+    await svc.dailyTick();
+    expect(rebalance.executeRebalance).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('MomentumAutoTradeService — circuit breaker', () => {
+  const peak = (equityUsdt: number) => [
+    { equityUsdt, equityMa: null, createdAt: new Date() },
+  ];
+
+  it('просадка выше лимита закрывает позиции и блокирует входы', async () => {
+    // Пик 1000, текущая 700 → просадка 30% при лимите 20%.
+    const rebalance = makeRebalance({ equityUsdt: 700 });
+    const { svc, updates } = build(
+      { openPositions: 4, equity: peak(1000) },
+      rebalance,
+    );
+    await svc.dailyTick();
+    expect(rebalance.closeAllPositions).toHaveBeenCalledWith('equity_drawdown');
+    expect(rebalance.executeRebalance).not.toHaveBeenCalled();
+    expect(updates.some((u) => u.blockedReason === 'equity_drawdown')).toBe(
+      true,
+    );
+  });
+
+  it('просадка в пределах лимита ничего не блокирует', async () => {
+    const rebalance = makeRebalance({ equityUsdt: 900 });
+    const { svc, updates } = build(
+      { openPositions: 4, equity: peak(1000) },
+      rebalance,
+    );
+    await svc.dailyTick();
+    expect(rebalance.closeAllPositions).not.toHaveBeenCalled();
+    expect(updates.some((u) => u.blockedReason === 'equity_drawdown')).toBe(
+      false,
+    );
+  });
+
+  it('breaker не срабатывает повторно, если уже заблокировано', async () => {
+    const rebalance = makeRebalance({ equityUsdt: 500 });
+    const { svc } = build(
+      {
+        state: state({ blockedReason: 'equity_drawdown' }),
+        openPositions: 4,
+        equity: peak(1000),
+      },
+      rebalance,
+    );
+    await svc.dailyTick();
+    expect(rebalance.closeAllPositions).not.toHaveBeenCalled();
+  });
+
+  it('лимит 0 = выключен', async () => {
+    const rebalance = makeRebalance({ equityUsdt: 100 });
+    const { svc } = build(
+      { openPositions: 4, equity: peak(1000) },
+      rebalance,
+      0,
+    );
+    await svc.dailyTick();
+    expect(rebalance.closeAllPositions).not.toHaveBeenCalled();
+  });
+});
+
+describe('MomentumAutoTradeService — watchdog', () => {
+  it('без открытых позиций молчит', async () => {
+    const { svc, auditLog } = build({ openPositions: 0, equity: [] });
+    await svc.watchdog();
+    expect(auditLog).not.toHaveBeenCalled();
+  });
+
+  it('позиции открыты, а тика не было — алертит', async () => {
+    const old = new Date(Date.now() - 48 * 60 * 60 * 1000);
+    const { svc, auditLog } = build({
+      openPositions: 3,
+      equity: [{ equityUsdt: 1000, equityMa: null, createdAt: old }],
+    });
+    await svc.watchdog();
+    expect(auditLog).toHaveBeenCalledWith(
+      'error',
+      'momentum_watchdog_stale',
+      expect.objectContaining({ openPositions: 3 }),
+    );
+  });
+
+  it('свежий тик — алерта нет', async () => {
+    const { svc, auditLog } = build({
+      openPositions: 3,
+      equity: [{ equityUsdt: 1000, equityMa: null, createdAt: new Date() }],
+    });
+    await svc.watchdog();
+    expect(auditLog).not.toHaveBeenCalled();
+  });
+});

@@ -1,20 +1,26 @@
 import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { and, asc, eq, gte, inArray } from 'drizzle-orm';
+import { and, asc, eq, gte, inArray, or } from 'drizzle-orm';
 import { DrizzleService } from '../drizzle/drizzle.service';
 import {
   aiDecision,
   auditLog,
   botState,
   capitalLedger,
+  futuresPosition,
   orderIntent,
+  rebalanceLog,
   spotPosition,
+  strategyEquityDaily,
 } from '../drizzle/schema';
 import type {
   AiDecisionRow,
   AuditLogRow,
   CapitalLedgerRow,
+  FuturesPositionRow,
+  RebalanceLogRow,
   SpotPositionRow,
+  StrategyEquityDailyRow,
 } from '../drizzle/schema';
 import { parseSpotExchangeFill } from './balance-telegram.format';
 import type { SpotLivePayload } from './simulation.service';
@@ -126,6 +132,46 @@ export type SpotPositionSnapshot = {
   riskPercentAtOpen: number | null;
 };
 
+/**
+ * Перп-позиция momentum-стратегии. В отличие от спота выгружаются и закрытые:
+ * журнала сделок по фьючерсу нет, история живёт в самой таблице.
+ */
+export type FuturesPositionExportRow = {
+  symbol: string;
+  side: string;
+  status: string;
+  contracts: number;
+  entryPrice: number;
+  leverage: number;
+  notionalUsdt: number;
+  marginUsdt: number;
+  liquidationPrice: number | null;
+  openedAt: string;
+  closedAt: string | null;
+  realizedPnlUsdt: number | null;
+  fundingCollectedUsdt: number;
+};
+
+/** День кривой эквити стратегии — вход crash-фильтра (HR-M2). */
+export type StrategyEquityExportRow = {
+  date: string;
+  equityUsdt: number;
+  equityMa: number | null;
+  inMarket: boolean;
+  exposureApplied: number;
+};
+
+/** Один ребаланс: что стратегия хотела и что реально отправила. */
+export type RebalanceExportRow = {
+  ts: string;
+  targetLongs: string[];
+  targetShorts: string[];
+  ordersPlaced: Record<string, unknown>[];
+  grossExposureUsdt: number;
+  filterInMarket: boolean;
+  executionMode: string;
+};
+
 export type TradeExportBundle = {
   meta: TradeExportMeta;
   trades: NormalizedTradeRow[];
@@ -134,6 +180,9 @@ export type TradeExportBundle = {
   capitalLedger: CapitalLedgerExportRow[];
   botState: BotStateSnapshot;
   positions: SpotPositionSnapshot[];
+  futuresPositions: FuturesPositionExportRow[];
+  strategyEquity: StrategyEquityExportRow[];
+  rebalances: RebalanceExportRow[];
 };
 
 const DEFAULT_MAX_ROWS = 5000;
@@ -147,6 +196,13 @@ const DEFAULT_MAX_AUDIT_LOG = 2000;
 const TICK_AUDIT_ACTIONS = ['tick_hold_position', 'tick_skip_regime'];
 const DEFAULT_MAX_TICK_AUDIT_LOG = 5000;
 const DEFAULT_MAX_CAPITAL_LEDGER = 1000;
+/**
+ * Кривая эквити — по строке на день, трёх лет с запасом хватает, чтобы
+ * восстановить решения фильтра за весь срок жизни бота.
+ */
+const DEFAULT_MAX_EQUITY_DAYS = 1200;
+const DEFAULT_MAX_REBALANCES = 500;
+const DEFAULT_MAX_FUTURES_POSITIONS = 2000;
 
 @Injectable()
 export class TradeExportService {
@@ -174,6 +230,9 @@ export class TradeExportService {
       ledgerRows,
       stateRows,
       positionRows,
+      futuresRows,
+      equityRows,
+      rebalanceRows,
     ] = await Promise.all([
       this.drizzle.db
         .select()
@@ -222,6 +281,34 @@ export class TradeExportService {
         .where(eq(botState.id, 'default'))
         .limit(1),
       this.drizzle.db.select().from(spotPosition),
+      // Закрытые позиции режем по периоду, ОТКРЫТЫЕ берём всегда: позиция,
+      // открытая до начала окна выгрузки, всё равно часть текущего портфеля — без
+      // неё выгрузка показала бы неполный и не долларно-нейтральный портфель.
+      this.drizzle.db
+        .select()
+        .from(futuresPosition)
+        .where(
+          or(
+            eq(futuresPosition.status, 'open'),
+            gte(futuresPosition.openedAt, since),
+          ),
+        )
+        .orderBy(asc(futuresPosition.openedAt))
+        .limit(DEFAULT_MAX_FUTURES_POSITIONS),
+      // Эквити берём ЦЕЛИКОМ, без since: решение crash-фильтра опирается на
+      // SMA за MOM_EQUITY_MA_DAYS — обрезанная серия делает его решения
+      // невоспроизводимыми по выгрузке.
+      this.drizzle.db
+        .select()
+        .from(strategyEquityDaily)
+        .orderBy(asc(strategyEquityDaily.date))
+        .limit(DEFAULT_MAX_EQUITY_DAYS),
+      this.drizzle.db
+        .select()
+        .from(rebalanceLog)
+        .where(gte(rebalanceLog.ts, since))
+        .orderBy(asc(rebalanceLog.ts))
+        .limit(DEFAULT_MAX_REBALANCES),
     ]);
 
     const truncated = rows.length > maxRows;
@@ -264,6 +351,11 @@ export class TradeExportService {
 
     const botStateSnapshot = this.normalizeBotState(stateRows[0]);
     const positions = positionRows.map((r) => this.normalizePosition(r));
+    const futuresPositions = futuresRows.map((r) =>
+      this.normalizeFuturesPosition(r),
+    );
+    const strategyEquity = equityRows.map((r) => this.normalizeEquityDay(r));
+    const rebalances = rebalanceRows.map((r) => this.normalizeRebalance(r));
 
     return {
       meta: {
@@ -286,7 +378,70 @@ export class TradeExportService {
       capitalLedger: capitalLedgerEntries,
       botState: botStateSnapshot,
       positions,
+      futuresPositions,
+      strategyEquity,
+      rebalances,
     };
+  }
+
+  private normalizeFuturesPosition(
+    r: FuturesPositionRow,
+  ): FuturesPositionExportRow {
+    return {
+      symbol: r.symbol,
+      side: r.side,
+      status: r.status,
+      contracts: r.contracts,
+      entryPrice: r.entryPrice,
+      leverage: r.leverage,
+      notionalUsdt: r.notionalUsdt,
+      marginUsdt: r.marginUsdt,
+      liquidationPrice: r.liquidationPrice,
+      openedAt: r.openedAt.toISOString(),
+      closedAt: r.closedAt?.toISOString() ?? null,
+      realizedPnlUsdt: r.realizedPnlUsdt,
+      fundingCollectedUsdt: r.fundingCollectedUsdt,
+    };
+  }
+
+  private normalizeEquityDay(
+    r: StrategyEquityDailyRow,
+  ): StrategyEquityExportRow {
+    return {
+      date: r.date.toISOString(),
+      equityUsdt: r.equityUsdt,
+      equityMa: r.equityMa,
+      inMarket: r.inMarket,
+      exposureApplied: r.exposureApplied,
+    };
+  }
+
+  private normalizeRebalance(r: RebalanceLogRow): RebalanceExportRow {
+    return {
+      ts: r.ts.toISOString(),
+      targetLongs: this.asStringArray(r.targetLongs),
+      targetShorts: this.asStringArray(r.targetShorts),
+      ordersPlaced: this.asRecordArray(r.ordersPlaced),
+      grossExposureUsdt: r.grossExposureUsdt,
+      filterInMarket: r.filterInMarket,
+      executionMode: r.executionMode,
+    };
+  }
+
+  /** jsonb типизирован как unknown — сужаем без any и без доверия к содержимому. */
+  private asStringArray(v: unknown): string[] {
+    return Array.isArray(v)
+      ? v.filter((x): x is string => typeof x === 'string')
+      : [];
+  }
+
+  private asRecordArray(v: unknown): Record<string, unknown>[] {
+    return Array.isArray(v)
+      ? v.filter(
+          (x): x is Record<string, unknown> =>
+            typeof x === 'object' && x !== null && !Array.isArray(x),
+        )
+      : [];
   }
 
   private normalizePosition(r: SpotPositionRow): SpotPositionSnapshot {

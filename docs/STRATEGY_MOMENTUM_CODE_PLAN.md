@@ -302,14 +302,29 @@ audit `leg_below_min`.
    (Разделы 4–6) + reference-ядро `backtest/momentum-core.ts` — СДЕЛАНО.
 2. ✅ **Parity-тест** (Раздел 9) — ГЕЙТ. **ПРОЙДЕН** (синтетика + реальный кэш, оба
    зелёные, Δ<1e-9). `backtest/` исключён из прод-сборки (`tsconfig.build.json`).
-3. **DB:** схема (Раздел 1) + drizzle-миграция; обновить Makefile TRUNCATE + buildBundle.
-   — СЛЕДУЮЩИЙ ШАГ.
-4. **Config:** namespace `momentum`/`futures` (Раздел 2) + validation + `.env`/`.env.example`;
-   удалить мёртвые спот-ключи.
-5. **`MexcFuturesService`** (Раздел 3) + unit; testnet smoke (klines/detail/assets/тест-ордер).
-   Требует ключи MEXC futures (testnet или боевые с execution-mode=PAPER на старте).
-6. **`RebalanceService`** (Раздел 7) в PAPER: строит план и логирует, ордера не шлёт.
-7. **`MomentumAutoTradeService`** (Раздел 8): расписание, circuit breaker, watchdog, kill-switch.
+3. ✅ **DB:** схема (Раздел 1) + миграция `0010_momentum.sql`; Makefile TRUNCATE +
+   `TradeExportService.buildBundle` обновлены — СДЕЛАНО 2026-07-25.
+   Отступление от плана (осознанное): миграция **аддитивная** — `SpotPosition`/
+   `AiDecision` не дропаются здесь, а в destructive-миграции шага 8 вместе с кодом,
+   который их читает: иначе между шагами 3 и 8 `nest build` красный, а это
+   критерий приёмки каждого шага. Типы: `doublePrecision` для денег (не `numeric`)
+   — серия эквити идёт прямо в `CrashFilterService` без parseFloat; `text` id с
+   `randomUUID()` вместо `uuid().defaultRandom()` — как во всех остальных таблицах;
+   `timestamp(precision:3)` без timezone — тоже по образцу схемы.
+4. ✅ **Config:** namespace `momentum`/`futures` (Раздел 2) + инварианты в
+   `env.validation.ts` (+ тесты) + `.env`/`.env.example` — СДЕЛАНО 2026-07-25.
+   Спот-ключи пока НЕ удалены — их читает живой спот-код (шаг 8).
+5. ✅ **`MexcFuturesService`** (Раздел 3) + 14 unit-тестов — СДЕЛАНО 2026-07-25.
+   Форматы сверены с живым публичным API: `contract/detail` (contractSize/volUnit/
+   minVol/maxLeverage), `contract/kline` (КОЛОНКИ, time в СЕКУНДАХ, интервал `Day1`),
+   `funding_rate`. Важное открытие: rate-limit приходит как **HTTP 200 с code=510**,
+   а не 429 — обработано отдельной веткой. Testnet smoke — впереди (Фаза 4).
+6. ✅ **`RebalanceService`** (Раздел 7) + 17 тестов на diff/сайзинг — СДЕЛАНО
+   2026-07-25. В PAPER ордера не уходят на биржу (заглушка в `MexcFuturesService`),
+   но план, позиции и эквити пишутся в БД — это и есть бумажный портфель Фазы 5.
+7. ✅ **`MomentumAutoTradeService`** (Раздел 8) + 14 тестов — СДЕЛАНО 2026-07-25:
+   cron 00:05 UTC, ребаланс по `nextRebalanceAt`, circuit breaker по просадке от пика,
+   часовой watchdog, kill-switch `blockedReason`.
 8. **Удаление спот-кода** (чек-лист Раздел 11 плана миграции): `ai/`, `regime`,
    `simulation`, `spot-position`, `mexc-spot`, спот-env, `aiDecision`/`spotPosition` таблицы.
 9. **Telegram/`/stats`** под портфель (позиции, эквити, DD, фильтр, next rebalance).

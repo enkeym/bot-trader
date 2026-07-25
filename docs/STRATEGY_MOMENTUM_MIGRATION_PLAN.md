@@ -220,16 +220,27 @@ MEXC_FUTURES_API_KEY= / MEXC_FUTURES_API_SECRET=
 
 ## 9. Фазы внедрения (порядок работ + критерии приёмки)
 
-**Фаза 0 — фундамент (без торговли).**
-- Config: новые env-ключи + validation; удалить мёртвые. DB: миграция схемы.
-- Приёмка: `nest build` зелёный, миграция применяется, старый спот-код ещё есть,
-  но выключен (autoTrade off).
+**Фаза 0 — фундамент (без торговли). ✅ ПРОЙДЕНА (2026-07-25).**
+- Config: `momentum.*`/`futures.*` в `configuration.ts`, инварианты в
+  `env.validation.ts` (quantile ∈ (0,0.5], floor ∈ [0,1], гросс ≤ плечо,
+  TESTNET/LIVE требуют ключей), `.env` + `.env.example`.
+- DB: миграция `0010_momentum.sql` — `FuturesPosition`, `StrategyEquityDaily`,
+  `RebalanceLog`, поля `botState.nextRebalanceAt/filterInMarket/lastEquityMa`.
+  Миграция аддитивная: дроп спот-таблиц — вместе с удалением спот-кода
+  (Раздел 11), иначе сборка ломается между шагами.
+- HR-2: `Makefile clean-data` и `TradeExportService.buildBundle` знают о новых таблицах.
+- Приёмка: `nest build` зелёный ✅, `npx jest` 263 теста зелёные ✅, старый
+  спот-код жив и выключен. Миграция НЕ применялась на живой БД — это шаг
+  деплоя (`make rebuild`/`migrate`).
 
-**Фаза 1 — `MexcFuturesService` + testnet smoke.**
-- Реализовать contract API (klines, contractDetail, submit/positions/assets/leverage,
-  funding), подпись, DTO.
-- Приёмка: интеграционный smoke на testnet (или dry-run подпись) — получить свечи,
-  спеки, баланс; тестовый ордер на testnet открывается/закрывается.
+**Фаза 1 — `MexcFuturesService`. КОД ГОТОВ (2026-07-25), testnet smoke — НЕТ.**
+- Реализовано: klines (колоночный формат, time в секундах), contractDetail,
+  ticker, funding, assets, positions, setLeverage, submitOrder; подпись contract API
+  (ApiKey/Request-Time/Signature в заголовках, HMAC по apiKey+reqTime+paramString),
+  PAPER-заглушка на запись, rate-limit (включая code 510 при HTTP 200). 14 unit-тестов.
+- Публичные форматы сверены с живой биржей (curl, без ключей).
+- ОСТАЛОСЬ для приёмки: подписанный запрос против реального аккаунта (assets/
+  positions) и тестовый ордер — требуют ключей MEXC futures.
 
 **Фаза 2 — сигнал/портфель/фильтр + PARITY-ТЕСТ (главный гейт). ✅ ПРОЙДЕНА (2026-07-25).**
 - `MomentumSignalService` + `PortfolioService` + `CrashFilterService` — реализованы,
@@ -257,11 +268,21 @@ MEXC_FUTURES_API_KEY= / MEXC_FUTURES_API_SECRET=
   Фаза 2 (чистая логика) не зависит от БД/конфига/биржи и была сделана первой,
   так как это самый быстрый путь к первому гейту без денег и без ключей биржи.
 
-**Фаза 3 — `RebalanceService` в PAPER-режиме.**
-- Оркестрация: строит целевой портфель, diff с (пустыми) позициями, но ордера НЕ
-  шлёт — только логирует план в `rebalanceLog` и `audit`.
-- Приёмка: по расписанию раз в 14 дней пишется корректный план; ежедневный тик
-  обновляет эквити/фильтр; при флипе фильтра план = «закрыть всё».
+**Фаза 3 — `RebalanceService` в PAPER-режиме. КОД ГОТОВ (2026-07-25), прогон — НЕТ.**
+- Реализовано: `diff` (чистая, 17 тестов), `executeRebalance`, `dailyEquityUpdate`,
+  `closeAllPositions`; запись `rebalanceLog`/`strategyEquityDaily`/`futuresPosition`,
+  события `rebalance_executed / position_opened / position_closed /
+  crash_filter_flip / equity_snapshot / circuit_breaker / leg_below_min`.
+  Идемпотентность — через `OrderIntent` с ключом `rebal:{день}:{символ}:{действие}:{сторона}`
+  (повтор тика в тот же день не удваивает ногу).
+  Планировщик `MomentumAutoTradeService` — тоже готов (14 тестов): cron 00:05 UTC,
+  circuit breaker по просадке от пика, часовой watchdog, kill-switch.
+- СЛЕДСТВИЕ для эквити в PAPER: без ключей биржа эквити не отдаёт, поэтому
+  берётся последняя точка собственной кривой, а при пустой кривой — введённый
+  банк из `CapitalLedger`. Отдельной env под «виртуальный банк» намеренно нет:
+  два источника правды по банку разъезжаются.
+- ОСТАЛОСЬ для приёмки: реальный прогон по расписанию на живой БД — убедиться,
+  что план корректен и что при флипе фильтра план = «закрыть всё».
 
 **Фаза 4 — TESTNET-исполнение.**
 - `FUTURES_EXECUTION_MODE=TESTNET`: реальные ордера на testnet, полный цикл diff→ордера,

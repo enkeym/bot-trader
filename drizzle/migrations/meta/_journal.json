@@ -71,6 +71,13 @@
       "when": 1784200277340,
       "tag": "0009_add_spot_positions",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1784961906527,
+      "tag": "0010_momentum",
+      "breakpoints": true
     }
   ]
 }
