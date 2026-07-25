@@ -7,13 +7,13 @@ import { FuturesExecutionMode } from '../config/env.validation';
 import { DrizzleService } from '../drizzle/drizzle.service';
 import {
   botState,
-  capitalLedger,
   futuresPosition,
   orderIntent,
   rebalanceLog,
   strategyEquityDaily,
 } from '../drizzle/schema';
 import type { FuturesPositionRow } from '../drizzle/schema';
+import { CapitalService } from '../capital/capital.service';
 import {
   MexcFuturesService,
   type ContractDetail,
@@ -109,6 +109,7 @@ export class RebalanceService {
     private readonly drizzle: DrizzleService,
     private readonly audit: AuditService,
     private readonly futures: MexcFuturesService,
+    private readonly capital: CapitalService,
     private readonly signal: MomentumSignalService,
     private readonly portfolio: PortfolioService,
     private readonly crashFilter: CrashFilterService,
@@ -648,10 +649,13 @@ export class RebalanceService {
 
   /**
    * Эквити стратегии. Приоритет — биржа (`equity` уже включает нереализованный
-   * PnL). В PAPER без ключей биржи эквити брать неоткуда, поэтому падаем на
-   * последнюю точку собственной кривой, а при пустой кривой — на введённый
-   * пользователем банк (CapitalLedger). Новой env-переменной для «виртуального
-   * банка» намеренно не заводим: два источника правды по банку разъезжаются.
+   * PnL). В PAPER без ключей биржи эквити брать неоткуда, поэтому пересчитываем
+   * её сами через `CapitalService.getSnapshot().expectedUsdt` — тот же расчёт,
+   * что честно показывает `/stats` (банк + реализованный P&L закрытых бумажных
+   * позиций + нереализованный P&L открытых). Важно: это ПЕРЕСЧИТЫВАЕТСЯ каждый
+   * раз заново — натурально растёт/падает вместе с бумажными сделками, а не
+   * замораживается на первом значении (именно это было причиной, почему
+   * crash-фильтр и circuit breaker были в PAPER мёртвы — исправлено 2026-07-25).
    */
   private async resolveEquityUsdt(): Promise<number | null> {
     const assets = await this.futures.getAssets();
@@ -664,21 +668,9 @@ export class RebalanceService {
       );
       return null;
     }
-    const last = await this.drizzle.db
-      .select({ equityUsdt: strategyEquityDaily.equityUsdt })
-      .from(strategyEquityDaily)
-      .orderBy(desc(strategyEquityDaily.date))
-      .limit(1)
-      .then((r) => r[0]?.equityUsdt ?? null);
-    if (last != null && last > 0) return last;
-
-    const declared = await this.drizzle.db
-      .select({ declaredEquityUsdt: capitalLedger.declaredEquityUsdt })
-      .from(capitalLedger)
-      .orderBy(desc(capitalLedger.createdAt))
-      .limit(1)
-      .then((r) => (r[0] ? Number(r[0].declaredEquityUsdt) : null));
-    return declared != null && declared > 0 ? declared : null;
+    const snap = await this.capital.getSnapshot();
+    if (snap.summary.entryCount === 0) return null;
+    return snap.expectedUsdt > 0 ? snap.expectedUsdt : null;
   }
 
   /** Серия дневной эквити (последние `maLen` точек, по возрастанию даты). */
