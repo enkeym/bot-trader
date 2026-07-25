@@ -84,7 +84,7 @@ momentum: {
   grossExposure: parseFloat(process.env.MOM_GROSS_EXPOSURE ?? '1.0'),
   maxLeverage: parseFloat(process.env.MOM_MAX_LEVERAGE ?? '3'),
   takerFeePercent: parseFloat(process.env.MOM_TAKER_FEE_PCT ?? '0.06'),
-  minLegNotionalUsdt: parseFloat(process.env.MOM_MIN_LEG_NOTIONAL_USDT ?? '10'),
+  minLegNotionalUsdt: parseFloat(process.env.MOM_MIN_LEG_NOTIONAL_USDT ?? '20'),
   maxEquityDrawdownPercent: parseFloat(process.env.MOM_MAX_EQUITY_DRAWDOWN_PCT ?? '20'),
   executionMode: process.env.FUTURES_EXECUTION_MODE ?? 'PAPER', // PAPER|TESTNET|LIVE
 },
@@ -99,6 +99,23 @@ futures: {
 `MOM_REBALANCE_DAYS > 0`, `MOM_EQUITY_MA_DAYS > 0`, `MOM_FILTER_FLOOR ∈ [0,1]`,
 `MOM_GROSS_EXPOSURE > 0`, `MOM_MAX_LEVERAGE ≥ 1`, `FUTURES_EXECUTION_MODE ∈
 {PAPER,TESTNET,LIVE}`. `.env` (голые) + `.env.example` (с комментарием) — HR-1.
+
+`MOM_MIN_LEG_NOTIONAL_USDT=20` — не произвольное число: реальный худший минимум по
+универсуму (ETH на MEXC futures, `contractSize=0.01`) ≈ $18.56 на 2026-07-25
+(проверено `contract.mexc.com/api/v1/contract/detail`+`ticker`, публично, без
+ключей). Это ГРУБЫЙ фильтр в `PortfolioService` (единое число на все символы) —
+точная per-symbol проверка (min/step контракта конкретного символа) делается в
+`RebalanceService` при конвертации в контракты (Раздел 7). Ставить глобальный
+порог ниже реального худшего случая нельзя — иначе `PortfolioService` построит
+портфель, часть плечей которого `RebalanceService` потом молча отбросит
+(`leg_below_min`), нарушив долларную нейтральность.
+
+**MEXC futures тикеры — формат `{BASE}_USDT`** (не `{BASE}USDT` как в остальном
+проекте/бэктесте): `BTC_USDT`, `ETH_USDT`. Два символа из `docs/STRATEGY.md`
+универсума на MEXC называются иначе: FIL → `FILECOIN_USDT`, TRUMP →
+`TRUMPOFFICIAL_USDT`. `MexcFuturesService` и `MOM_UNIVERSE` должны использовать
+именно эти MEXC-имена; конвертация в/из Binance-формата (используемого в
+`backtest/`) — на границе, не просачивать в конфиг.
 
 ---
 
@@ -155,7 +172,7 @@ submitOrder(p: SubmitOrderParams): Promise<{ ok: true; orderId: string } | { ok:
 
 ---
 
-## 4. `MomentumSignalService` (`src/strategy/momentum-signal.service.ts`) — чистый
+## 4. `MomentumSignalService` (`src/strategy/momentum-signal.service.ts`) — ✅ реализован
 
 ```ts
 export interface RankedSymbol { symbol: string; returnPct: number; }
@@ -169,12 +186,13 @@ rank(
 ): RankedSymbol[];
 ```
 
-Референс-логика — `backtest/momentum-validate.ts` (та же формула
-`close_asOf / close_{asOf−lookback} − 1`).
+Референс-логика — `backtest/momentum-core.ts::simulateCore` (та же формула
+`close_asOf / close_{asOf−lookback} − 1`). Parity подтверждён на синтетике и на
+реальном кэше — см. Раздел 9.
 
 ---
 
-## 5. `PortfolioService` (`src/strategy/portfolio.service.ts`) — чистый
+## 5. `PortfolioService` (`src/strategy/portfolio.service.ts`) — ✅ реализован
 
 ```ts
 export interface TargetLeg { symbol: string; side: 'long' | 'short'; notionalUsdt: number; }
@@ -195,7 +213,7 @@ build(
 
 ---
 
-## 6. `CrashFilterService` (`src/strategy/crash-filter.service.ts`) — чистый
+## 6. `CrashFilterService` (`src/strategy/crash-filter.service.ts`) — ✅ реализован
 
 ```ts
 // Экспозиция на СЕГОДНЯ по эквити-серии ДО вчера (без lookahead).
@@ -253,12 +271,17 @@ audit `leg_below_min`.
 
 ## 9. Тесты
 
-**Parity (критично, Фаза 2) — `momentum-parity.spec.ts`:**
-- Загрузить дневные бары из `backtest/.cache` (те же символы/окно).
-- Прогнать `MomentumSignalService` + `PortfolioService` + `CrashFilterService`
-  по walk-forward и собрать дневную серию доходностей.
-- Сверить с `backtest/momentum-protect.ts` (референс equity-MA30) — `|Δ дневного
-  ретёрна| < 1e-6`. Не сходится → чинить продакшн-логику, не тест.
+**Parity (критично, Фаза 2) — ✅ РЕАЛИЗОВАНО, два файла:**
+- `src/strategy/momentum-parity.spec.ts` — синтетический детерминированный датасет
+  (12 символов, 500 дней, mulberry32 seed), сверка с `backtest/momentum-core.ts`
+  (`simulateCore`+`equityFilterCore` — вынесенное reference-ядро, идентичное
+  `momentum-validate.ts`/`momentum-protect.ts`, но без сетевого `main()`).
+- `src/strategy/momentum-parity-real.spec.ts` — та же сверка на РЕАЛЬНЫХ дневных
+  барах из `backtest/.cache` (27 символов; берёт для каждого символа кэш-файл с
+  самым широким диапазоном по имени файла). Skip, если кэш не прогрет — не блокирует
+  CI на чистой машине, но обязателен к прогону локально перед следующей фазой.
+- Толеранс: `|Δ дневного ретёрна| < 1e-9` (жёстче исходного плана — оба слоя проходят
+  с этим порогом). Не сходится → чинить продакшн-логику, не тест (HR-M1).
 
 **Unit:**
 - `PortfolioService`: нейтральность (Σ лонг ≈ Σ шорт), исключение мелких ног.
@@ -275,13 +298,16 @@ audit `leg_below_min`.
 
 ## 10. Порядок задач (гранулярный чек-лист для модели)
 
-1. **DB:** схема (Раздел 1) + drizzle-миграция; обновить Makefile TRUNCATE + buildBundle.
-2. **Config:** namespace `momentum`/`futures` (Раздел 2) + validation + `.env`/`.env.example`;
+1. ✅ **Чистые сервисы:** `MomentumSignalService`, `PortfolioService`, `CrashFilterService`
+   (Разделы 4–6) + reference-ядро `backtest/momentum-core.ts` — СДЕЛАНО.
+2. ✅ **Parity-тест** (Раздел 9) — ГЕЙТ. **ПРОЙДЕН** (синтетика + реальный кэш, оба
+   зелёные, Δ<1e-9). `backtest/` исключён из прод-сборки (`tsconfig.build.json`).
+3. **DB:** схема (Раздел 1) + drizzle-миграция; обновить Makefile TRUNCATE + buildBundle.
+   — СЛЕДУЮЩИЙ ШАГ.
+4. **Config:** namespace `momentum`/`futures` (Раздел 2) + validation + `.env`/`.env.example`;
    удалить мёртвые спот-ключи.
-3. **Чистые сервисы:** `MomentumSignalService`, `PortfolioService`, `CrashFilterService`
-   (Разделы 4–6) + их unit-тесты.
-4. **Parity-тест** (Раздел 9) — ГЕЙТ. Пока красный — не дальше.
 5. **`MexcFuturesService`** (Раздел 3) + unit; testnet smoke (klines/detail/assets/тест-ордер).
+   Требует ключи MEXC futures (testnet или боевые с execution-mode=PAPER на старте).
 6. **`RebalanceService`** (Раздел 7) в PAPER: строит план и логирует, ордера не шлёт.
 7. **`MomentumAutoTradeService`** (Раздел 8): расписание, circuit breaker, watchdog, kill-switch.
 8. **Удаление спот-кода** (чек-лист Раздел 11 плана миграции): `ai/`, `regime`,
@@ -290,4 +316,4 @@ audit `leg_below_min`.
 10. **Фазы 4→6** (testnet → paper-forward ≥4 нед → live микро) по плану миграции.
 
 Каждый шаг — `nest build` зелёный + затронутые тесты. Не переходить к живым ордерам,
-пока не пройдены parity (шаг 4), testnet (шаг 5–7) и форвард (Фаза 5 плана).
+пока не пройдены parity (✅ пройден), testnet (шаг 5–7) и форвард (Фаза 5 плана).

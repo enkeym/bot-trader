@@ -62,15 +62,21 @@ stateful-таблица (состояние портфеля/эквити/реб
 который должен закрывать позиции, — в ежедневный тик сопровождения
 (`RebalanceService`/`MomentumAutoTradeService`), а не только в логику нового входа.
 
-## HR-M1. Стратегия деплоится ТОЛЬКО через parity с бэктестом [целевая]
+## HR-M1. Стратегия деплоится ТОЛЬКО через parity с бэктестом [целевая, ГЕЙТ ПРОЙДЕН]
 
-`backtest/` (`momentum-validate.ts`, `momentum-protect.ts`) — **оракул**. Продакшн
-`MomentumSignalService`/`PortfolioService`/`CrashFilterService` обязаны воспроизводить
-дневную серию доходностей бэктеста на тех же данных (parity-тест, Фаза 2 плана).
+`backtest/momentum-core.ts` (`simulateCore`, `equityFilterCore`) — вынесенное
+**reference-ядро**, идентичное `momentum-validate.ts`/`momentum-protect.ts`, но без
+сетевого `main()` — импортируется прямо в тесты. Продакшн
+`MomentumSignalService`/`PortfolioService`/`CrashFilterService`
+(`src/strategy/*.service.ts`) сверены с ним двумя parity-тестами:
+`momentum-parity.spec.ts` (синтетика) и `momentum-parity-real.spec.ts` (реальный
+кэш `backtest/.cache`, 27 символов) — оба зелёные, Δ<1e-9, реальный прогон ~30%/год
+(в диапазоне валидированного +27%/год). Статус: **пройден 2026-07-25**.
+
 Меняешь параметр стратегии (lookback, quantile, rebalanceDays, equityMaDays, gross)
-→ обнови синхронно: (1) `MOM_*` env (HR-1), (2) `docs/STRATEGY.md`, (3) бэктест-конфиг,
-(4) parity-тест. Иначе деплоится не то, что валидировали — та же ловушка, из-за
-которой спот-стратегия сливала вслепую.
+→ обнови синхронно: (1) `MOM_*` env (HR-1), (2) `docs/STRATEGY.md`, (3)
+`backtest/momentum-core.ts` + бэктест-скрипты, (4) оба parity-теста. Иначе деплоится
+не то, что валидировали — та же ловушка, из-за которой спот-стратегия сливала вслепую.
 
 ## HR-M2. Crash-фильтр читает собственную эквити стратегии [целевая]
 
@@ -88,6 +94,14 @@ stateful-таблица (состояние портфеля/эквити/реб
 (price × contractSize))`), не в базовой монете; `contractSize` берётся из
 `MexcFuturesService.getContractDetail`. Тронул сайзинг → проверь min/step контракта
 и что нога ниже `MOM_MIN_LEG_NOTIONAL_USDT` пропускается, а не шлёт битый ордер.
+
+**Минимальный депозит выведен из реальных MEXC-спек, не оценён на глаз** (проверено
+2026-07-25, публичный `contract.mexc.com/api/v1/contract/detail`+`ticker`): при
+k=8 позиций/сторону (16 плечей) и худшем случае ETH (~$18.56/плечо) — голый пол
+≈$297 при `grossExposure=1.0`, практический минимум **$500–600**. Поменял
+`MOM_UNIVERSE`/`MOM_QUANTILE` → худший минимум и k могли измениться → пересчитай
+(см. `docs/STRATEGY.md`). MEXC futures тикеры — формат `{BASE}_USDT`, два символа
+называются не как на споте: FIL→`FILECOIN_USDT`, TRUMP→`TRUMPOFFICIAL_USDT`.
 
 **Состав `MOM_UNIVERSE` — нагруженный (не косметика).** Edge живёт в дисперсии
 волатильных альтов; на одних майорах стратегия убыточна OOS (тест
