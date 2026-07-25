@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import axios from 'axios';
@@ -56,7 +56,7 @@ export interface MomentumStatus {
  *   kill-switch.
  */
 @Injectable()
-export class MomentumAutoTradeService {
+export class MomentumAutoTradeService implements OnModuleInit {
   private readonly log = new Logger(MomentumAutoTradeService.name);
   /** Heartbeat: когда последний раз ЗАВЕРШИЛСЯ дневной тик. */
   private lastTickAt: number | null = null;
@@ -68,6 +68,27 @@ export class MomentumAutoTradeService {
     private readonly audit: AuditService,
     private readonly rebalance: RebalanceService,
   ) {}
+
+  /**
+   * Гарантирует существование единственной строки `BotState`. Критично: все
+   * остальные места работают через `UPDATE ... WHERE id='default'`, а такой
+   * UPDATE по отсутствующей строке НЕ падает — он молча обновляет 0 записей.
+   * Без этого upsert после `make clean-data` (TRUNCATE сносит строку) бот
+   * выглядит работающим, но `autoTradeEnabled` никогда не становится true,
+   * а дневной тик каждый раз выходит на «автоторговля выключена» (баг 2026-07-25:
+   * паттерн был в удалённом спотовом `AutoTradeService.onModuleInit` и потерялся
+   * при миграции).
+   */
+  async onModuleInit(): Promise<void> {
+    await this.drizzle.db
+      .insert(botState)
+      .values({
+        id: BOT_STATE_ID,
+        autoTradeEnabled: false,
+        updatedAt: new Date(),
+      })
+      .onConflictDoNothing();
+  }
 
   /**
    * 00:05 UTC — сразу после закрытия дневного бара: эквити за завершившийся

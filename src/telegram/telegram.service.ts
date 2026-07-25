@@ -328,7 +328,8 @@ export class TelegramService
         { command: 'start', description: 'Меню' },
         { command: 'stats', description: 'Статистика' },
         { command: 'history', description: 'История' },
-        { command: 'bank', description: 'Банк и вложенный капитал' },
+        // `/bank` здесь не регистрируем: обработчика у него нет (не было и в
+        // спот-версии) — ввод банка идёт через кнопку «▶️ Включить автоторговлю».
         { command: 'market', description: 'Свечи 24h/7d/30d' },
         {
           command: 'autotrade',
