@@ -8,12 +8,12 @@ import { DrizzleService } from '../drizzle/drizzle.service';
 import {
   botState,
   futuresPosition,
-  orderIntent,
   rebalanceLog,
   strategyEquityDaily,
 } from '../drizzle/schema';
 import type { FuturesPositionRow } from '../drizzle/schema';
 import { CapitalService } from '../capital/capital.service';
+import { OrderIntentService } from './order-intent.service';
 import {
   MexcFuturesService,
   type ContractDetail,
@@ -110,6 +110,7 @@ export class RebalanceService {
     private readonly audit: AuditService,
     private readonly futures: MexcFuturesService,
     private readonly capital: CapitalService,
+    private readonly orderIntents: OrderIntentService,
     private readonly signal: MomentumSignalService,
     private readonly portfolio: PortfolioService,
     private readonly crashFilter: CrashFilterService,
@@ -319,6 +320,9 @@ export class RebalanceService {
 
   async dailyEquityUpdate(): Promise<EquityUpdateOutcome> {
     const cfg = this.momentumConfig();
+    // Сверка до расчёта эквити: и отчёты, и watchdog читают локальную таблицу,
+    // поэтому она должна отражать биржу ещё до того, как по ней что-то решается.
+    await this.reconcilePositionsWithExchange();
     const equityUsdt = await this.resolveEquityUsdt();
     if (equityUsdt == null || equityUsdt <= 0) {
       await this.audit.log('warn', 'equity_snapshot', {
@@ -440,8 +444,19 @@ export class RebalanceService {
   ): Promise<void> {
     // Идемпотентность по (день, символ, действие, сторона): повтор тика после
     // сбоя не пошлёт второй такой же ордер и не удвоит ногу.
+    //
+    // Через `OrderIntentService`, а не своей реализацией: там уже есть обработка
+    // PG_UNIQUE_VIOLATION — гонка двух потоков на одном ключе возвращает существующую
+    // запись, а не бросает исключение, которое оборвало бы ребаланс посередине
+    // и оставило портфель недособранным и ненейтральным (HR-M3).
     const idempotencyKey = `rebal:${dayKey}:${plan.symbol}:${plan.action}:${plan.side}`;
-    const intent = await this.createIntent(idempotencyKey, plan);
+    const intent = await this.orderIntents.createIdempotent({
+      idempotencyKey,
+      provider: PROVIDER,
+      side: `${plan.action}_${plan.side}`,
+      status: 'submitted',
+      payload: { ...plan },
+    });
     if (!intent.created) {
       await this.audit.log('warn', 'order_duplicate_skipped', {
         symbol: plan.symbol,
@@ -476,7 +491,10 @@ export class RebalanceService {
     });
 
     if (!res.ok) {
-      await this.updateIntent(idempotencyKey, 'failed', { error: res.error });
+      await this.orderIntents.updateById(intent.record.id, {
+        status: 'failed',
+        payload: { ...plan, error: res.error },
+      });
       await this.audit.log('error', 'order_failed', {
         symbol: plan.symbol,
         orderAction: plan.action,
@@ -486,7 +504,10 @@ export class RebalanceService {
       });
       return;
     }
-    await this.updateIntent(idempotencyKey, 'filled', { orderId: res.orderId });
+    await this.orderIntents.updateById(intent.record.id, {
+      status: 'filled',
+      payload: { ...plan, orderId: res.orderId },
+    });
 
     const price = marks.get(plan.symbol) ?? 0;
     const detail = details.get(plan.symbol);
@@ -872,47 +893,72 @@ export class RebalanceService {
       .where(eq(botState.id, 'default'));
   }
 
-  // --- OrderIntent (идемпотентность) -----------------------------------
-  //
-  // Не переиспользуем OrderIntentService напрямую: он типизирован под спотовые
-  // side BUY/SELL и провайдер binance. Таблица общая, ключ идемпотентности —
-  // тоже, поэтому дублей между спотом и фьючерсом быть не может.
-
-  private async createIntent(
-    idempotencyKey: string,
-    plan: OrderPlan,
-  ): Promise<{ created: boolean }> {
-    const existing = await this.drizzle.db
-      .select({ id: orderIntent.id })
-      .from(orderIntent)
-      .where(eq(orderIntent.idempotencyKey, idempotencyKey))
-      .limit(1)
-      .then((r) => r[0] ?? null);
-    if (existing) return { created: false };
-
+  /**
+   * Сверка локальной таблицы позиций с биржей (только TESTNET/LIVE). Нужна
+   * потому, что `submitOrder` может вернуть ошибку сети уже ПОСЛЕ того, как
+   * биржа приняла ордер: тогда позиция реально открыта, а локальной строки нет.
+   *
+   * Сам ребаланс от этого не ломается — `loadCurrentPositions()` в не-PAPER
+   * читает истину с биржи и `diff`自 выправляется. Но локальную таблицу читают
+   * отчёты и, что важнее, `countOpenPositions()` в watchdog: без сверки watchdog
+   * считал бы, что позиций нет, и молчал бы о зависшем тике при реально открытом
+   * портфеле. В старом спот-коде эту роль играла подсистема `unreconciled_fill`;
+   * здесь достаточно сверки, потому что источник правды — биржа, а не наша БД.
+   */
+  private async reconcilePositionsWithExchange(): Promise<void> {
+    if (this.isPaper()) return;
+    const res = await this.futures.getPositions();
+    if (!res.ok) {
+      this.log.warn(`reconcile: getPositions недоступен (${res.error})`);
+      return;
+    }
+    const onExchange = new Map(res.positions.map((p) => [p.symbol, p]));
+    const localRows = await this.drizzle.db
+      .select()
+      .from(futuresPosition)
+      .where(eq(futuresPosition.status, 'open'));
+    const localSymbols = new Set(localRows.map((r) => r.symbol));
     const now = new Date();
-    await this.drizzle.db.insert(orderIntent).values({
-      id: randomUUID(),
-      idempotencyKey,
-      provider: PROVIDER,
-      side: `${plan.action}_${plan.side}`,
-      status: 'submitted',
-      payload: { ...plan },
-      createdAt: now,
-      updatedAt: now,
-    });
-    return { created: true };
-  }
 
-  private async updateIntent(
-    idempotencyKey: string,
-    status: string,
-    payload: Record<string, unknown>,
-  ): Promise<void> {
-    await this.drizzle.db
-      .update(orderIntent)
-      .set({ status, payload, updatedAt: new Date() })
-      .where(eq(orderIntent.idempotencyKey, idempotencyKey));
+    // Локально «открыта», а на бирже её нет → позиция закрыта мимо нас.
+    for (const row of localRows) {
+      if (onExchange.has(row.symbol)) continue;
+      await this.drizzle.db
+        .update(futuresPosition)
+        .set({ status: 'closed', contracts: 0, closedAt: now, updatedAt: now })
+        .where(eq(futuresPosition.id, row.id));
+      await this.audit.log('warn', 'position_reconciled', {
+        symbol: row.symbol,
+        resolution: 'closed_on_exchange',
+      });
+    }
+
+    // На бирже есть, локально нет → ордер прошёл, а запись потерялась.
+    for (const [symbol, pos] of onExchange) {
+      if (localSymbols.has(symbol)) continue;
+      await this.drizzle.db.insert(futuresPosition).values({
+        id: randomUUID(),
+        symbol,
+        side: pos.side,
+        contracts: pos.contracts,
+        entryPrice: pos.entryPrice,
+        leverage: pos.leverage,
+        notionalUsdt: pos.entryPrice * pos.contracts,
+        marginUsdt:
+          pos.leverage > 0
+            ? (pos.entryPrice * pos.contracts) / pos.leverage
+            : pos.entryPrice * pos.contracts,
+        liquidationPrice: pos.liquidationPrice,
+        status: 'open',
+        openedAt: now,
+        updatedAt: now,
+      });
+      await this.audit.log('warn', 'position_reconciled', {
+        symbol,
+        resolution: 'restored_from_exchange',
+        contracts: pos.contracts,
+      });
+    }
   }
 }
 

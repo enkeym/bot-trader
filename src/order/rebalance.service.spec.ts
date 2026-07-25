@@ -18,7 +18,17 @@ import type { TargetLeg } from '../strategy/portfolio.service';
  */
 function makeService(): RebalanceService {
   const stub = {} as never;
-  return new RebalanceService(stub, stub, stub, stub, stub, stub, stub, stub);
+  return new RebalanceService(
+    stub,
+    stub,
+    stub,
+    stub,
+    stub,
+    stub,
+    stub,
+    stub,
+    stub,
+  );
 }
 
 function detail(over: Partial<ContractDetail> = {}): ContractDetail {

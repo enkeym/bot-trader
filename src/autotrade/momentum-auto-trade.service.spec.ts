@@ -40,6 +40,8 @@ interface FakeData {
  */
 function makeDrizzle(data: FakeData) {
   const updates: Array<Record<string, unknown>> = [];
+  const inserts: Array<{ table: unknown; values: Record<string, unknown> }> =
+    [];
   const builder = () => {
     let table: unknown = null;
     const b = {
@@ -77,8 +79,16 @@ function makeDrizzle(data: FakeData) {
         },
       }),
     }),
+    insert: (table: unknown) => ({
+      values: (values: Record<string, unknown>) => ({
+        onConflictDoNothing: () => {
+          inserts.push({ table, values });
+          return Promise.resolve();
+        },
+      }),
+    }),
   };
-  return { drizzle: { db } as unknown as DrizzleService, updates };
+  return { drizzle: { db } as unknown as DrizzleService, updates, inserts };
 }
 
 function makeConfig(limitPercent = 20): ConfigService {
@@ -144,7 +154,7 @@ function build(
     equity: [],
     ...data,
   };
-  const { drizzle, updates } = makeDrizzle(full);
+  const { drizzle, updates, inserts } = makeDrizzle(full);
   const { audit, log } = makeAudit();
   const svc = new MomentumAutoTradeService(
     makeConfig(limit),
@@ -152,8 +162,37 @@ function build(
     audit,
     rebalance as unknown as RebalanceService,
   );
-  return { svc, rebalance, updates, auditLog: log };
+  return { svc, rebalance, updates, inserts, auditLog: log };
 }
+
+describe('MomentumAutoTradeService — инициализация состояния', () => {
+  it('onModuleInit создаёт строку BotState, если её нет (после clean-data)', async () => {
+    // Регресс на баг 2026-07-25: TRUNCATE сносит строку целиком, а весь
+    // остальной код работает через UPDATE ... WHERE id='default'. Такой UPDATE
+    // по отсутствующей строке не падает — молча обновляет 0 записей, из-за чего
+    // autoTradeEnabled никогда не становился true и тик всегда выходил на
+    // «автоторговля выключена».
+    const { svc, inserts } = build({ state: null });
+    await svc.onModuleInit();
+    expect(inserts).toHaveLength(1);
+    expect(inserts[0].table).toBe(botState);
+    expect(inserts[0].values).toMatchObject({
+      id: 'default',
+      autoTradeEnabled: false,
+    });
+  });
+
+  it('повторный запуск не перетирает существующее состояние', async () => {
+    // onConflictDoNothing: уже включённая автоторговля переживает рестарт.
+    const { svc, inserts } = build({
+      state: state({ autoTradeEnabled: true }),
+    });
+    await svc.onModuleInit();
+    expect(inserts).toHaveLength(1);
+    const status = await svc.getRuntimeStatus();
+    expect(status.state).toBe('ON');
+  });
+});
 
 describe('MomentumAutoTradeService — дневной тик', () => {
   it('автоторговля выключена и позиций нет — тик не тратит запросы', async () => {
