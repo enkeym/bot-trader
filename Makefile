@@ -50,14 +50,16 @@ help:
 	@echo "    make test        — jest"
 	@echo ""
 	@echo "  Go-live (переход на реальные ключи MEXC):"
-	@echo "    make prepare-live — остановить bot-trader, очистить тестовые данные (в т.ч. банк),"
-	@echo "                        применить миграции, пересоздать bot-trader с текущим .env."
+	@echo "    make prepare-live — ПЕРЕСОБРАТЬ образ из текущего кода, остановить bot-trader,"
+	@echo "                        очистить тестовые данные (в т.ч. банк), применить миграции,"
+	@echo "                        пересоздать bot-trader с текущим .env."
 	@echo "                        Postgres/Redis и другие контейнеры на VPS не трогает."
 
 # --- Docker ---
 
 up:
 	@$(COMPOSE) up -d --build postgres redis
+	@$(COMPOSE) build bot-trader
 	@$(SLEEP_DB)
 	@$(COMPOSE) run --rm bot-trader node dist/src/migrate.js
 	@$(COMPOSE) up -d bot-trader
@@ -156,28 +158,33 @@ clean-data:
 	@echo "Очистка Redis (docker compose service redis)..."
 	@$(COMPOSE) exec -T redis redis-cli FLUSHALL
 
-# Полная подготовка к боевому запуску: стоп только bot-trader (postgres/redis не трогаем,
+# Полная подготовка к боевому запуску: ПЕРЕСБОРКА ОБРАЗА ИДЁТ ПЕРВОЙ и внутри самой
+# команды (инцидент F7 2026-07-25, §13 плана миграции: prepare-live без build поднимал
+# СТАРЫЙ образ — BotState после вайпа некому было создать, «включить автоторговлю»
+# молча не работало). Дальше: стоп только bot-trader (postgres/redis не трогаем,
 # другие проекты/контейнеры на VPS — тем более, docker compose скоуплен на этот стек),
 # очистка тестовых данных (включая банк CapitalLedger), миграции схемы, пересоздание
 # контейнера — чтобы подхватить новые ключи MEXC_API_KEY/SECRET из .env.
 prepare-live:
-	@echo "⚠️  НЕОБРАТИМО: удалит историю сделок, банк (CapitalLedger), состояние позиции,"
+	@echo "⚠️  НЕОБРАТИМО: удалит историю сделок, банк (CapitalLedger), состояние позиций,"
 	@echo "    пользователей Telegram и аудит-лог. Postgres/Redis продолжат работать,"
 	@echo "    другие контейнеры на VPS не затрагиваются."
 	@echo ""
-	@echo "⚠️  ТОЛЬКО ВНЕ РЫНКА. Монеты на MEXC вайп не трогает, но бот забудет о позиции:"
-	@echo "    стопы синтетические (живут в процессе), поэтому купленное останется на бирже"
-	@echo "    без SL/TP/трейла и не будет продано. Обновить код с сохранением банка и"
-	@echo "    открытой позиции — это 'make rebuild' (миграции применятся, данные уцелеют)."
+	@echo "⚠️  ТОЛЬКО ВНЕ РЫНКА. Вайп заставит бота забыть об открытых перп-позициях."
+	@echo "    В TESTNET/LIVE сверка с биржей подтянет их обратно на первом тике, но до"
+	@echo "    этого портфель живёт без crash-фильтра и circuit breaker — закройте позиции"
+	@echo "    заранее. Обновить код БЕЗ потери банка и позиций — это 'make rebuild'."
 	@printf 'Продолжить? [y/N] ' && read ans && [ "$$ans" = "y" ] || { echo "Отменено."; exit 1; }
-	@echo "1/4 Останавливаю bot-trader..."
+	@echo "1/5 Пересобираю образ bot-trader из текущего кода..."
+	@$(COMPOSE) build bot-trader
+	@echo "2/5 Останавливаю bot-trader..."
 	@$(COMPOSE) stop bot-trader
 	@$(COMPOSE) rm -f bot-trader
-	@echo "2/4 Очищаю тестовые данные (Postgres + Redis)..."
+	@echo "3/5 Очищаю тестовые данные (Postgres + Redis)..."
 	@$(MAKE) clean-data
-	@echo "3/4 Применяю миграции схемы..."
+	@echo "4/5 Применяю миграции схемы (уже свежим образом)..."
 	@$(COMPOSE) run --rm bot-trader node dist/src/migrate.js
-	@echo "4/4 Пересоздаю bot-trader (подхватит новые ключи из .env)..."
+	@echo "5/5 Поднимаю bot-trader из свежего образа (подхватит новые ключи из .env)..."
 	@$(COMPOSE) up -d --force-recreate bot-trader
 	@echo "Готово. В Telegram: /start → «▶️ Включить автоторговлю» → ввести банк заново."
 
