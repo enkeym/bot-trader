@@ -332,8 +332,13 @@ MEXC_FUTURES_API_KEY= / MEXC_FUTURES_API_SECRET=
 - **Parity (критично):** продакшн-логика == бэктест на тех же данных (Фаза 2).
 - **Unit:** нейтральность портфеля, отсутствие lookahead в фильтре, сайзинг в
   контрактах (min/step), diff-логика ребаланса (минимум ордеров).
-- **Integration (testnet):** полный цикл, идемпотентность, реконсиляция филлов,
-  circuit breaker закрывает позиции.
+- **Integration (testnet, 2026-07-25):** testnet (`futures.testnet.mexc.com`)
+  реально существует, но из 27 символов `MOM_UNIVERSE` на нём есть только 10 —
+  полный ребаланс там непоказателен (см. Фазу 4). Годится только для механики:
+  submitOrder/setLeverage/getPositions, подпись, округление в контракты — на
+  1-2 общих символах, без проверки поведения стратегии. Идемпотентность и
+  circuit breaker закрывают позиции — проверено unit-тестами
+  (`momentum-auto-trade.service.spec.ts`) и на PAPER, не на testnet.
 - Держать `backtest/` как оракул — не удалять после миграции.
 
 ---
@@ -365,8 +370,17 @@ MEXC_FUTURES_API_KEY= / MEXC_FUTURES_API_SECRET=
 
 ## 12. Открытые вопросы / риски
 
-- **MEXC contract API нюансы** — position mode (one-way vs hedge), точный формат
-  подписи, доступность testnet, contractSize по каждому символу. Уточнить на Фазе 1.
+- **MEXC contract API нюансы** — position mode (one-way vs hedge, предполагаем
+  one-way по коду в `MexcFuturesService`, живым аккаунтом не подтверждено),
+  точный формат подписи (проверен только публичными эндпоинтами, не подписанными
+  запросами), contractSize по каждому символу (проверено для ETH и BTC curl'ом на
+  боевом хосте, не для всего универсума). Уточнить на Фазе 1 (первый подписанный запрос).
+- **Доступность testnet — ЗАКРЫТ 2026-07-25.** `https://futures.testnet.mexc.com`
+  реально существует (тот же Akamai CDN и формат ответа, что и боевой хост), но
+  содержит широкую песочницу MEXC (токенизированные акции, форекс, товары) вместо
+  полного крипторынка — из 27 символов `MOM_UNIVERSE` там есть только 10
+  (`BTC_USDT, ETH_USDT, BNB_USDT, XRP_USDT, SOL_USDT, DOGE_USDT, LINK_USDT,
+  BCH_USDT, ARB_USDT, SUI_USDT`). Подробности и скорректированная приёмка — Фаза 4.
 - **Edge сосредоточен в альтах, не в майорах** (тест `momentum-universe.ts`:
   majors-only OOS −7%, full OOS +22%, alts-only OOS +105% но DD 34% и концентрация).
   Универсум ОБЯЗАН включать волатильные альты — иначе edge пропадает (HR-M3). Это
