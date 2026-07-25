@@ -37,6 +37,7 @@ import {
   BTN_HISTORY,
   BTN_MARKET,
   BTN_STATS,
+  BTN_TICK,
   mainKeyboardLayout,
 } from './telegram-buttons.const';
 
@@ -134,7 +135,7 @@ export class TelegramService
       if (!this.isTelegramAdmin(ctx)) return;
       await this.upsertUser(ctx);
       await ctx.reply(
-        'Трейдер MEXC Futures (cross-sectional momentum) · /stats /history /market /autotrade',
+        'Трейдер MEXC Futures (cross-sectional momentum) · /stats /history /market /autotrade /tick',
         { reply_markup: await this.mainKeyboardForUser(ctx) },
       );
     });
@@ -270,6 +271,36 @@ export class TelegramService
       .filter((ctx) => ctx.hasCommand('cancel') || ctx.hasText(BTN_CANCEL_BANK))
       .use(cancelHandler);
 
+    // Ручной запуск дневного тика вне расписания (00:05 UTC). `setEnabled` только
+    // переключает флаг в BotState и ничего не запускает сам по себе — без этой
+    // команды первый реальный тик пришлось бы ждать до следующего cron-запуска.
+    //
+    // УДАЛИТЬ ПЕРЕД LIVE (Фаза 6 плана миграции) — вместе с BTN_TICK и командой
+    // 'tick' в setMyCommands ниже. Только для PAPER-тестирования (см. telegram-buttons.const.ts).
+    const tickHandler = async (ctx: Context) => {
+      if (!this.isTelegramAdmin(ctx)) return;
+      await ctx.reply('⏳ Запускаю дневной тик вручную…');
+      // dailyTick() никогда не бросает наружу — он сам ловит ошибки в audit
+      // (`momentum_tick_failed`), поэтому здесь просто читаем состояние после.
+      await this.autoTrade.runDailyTickNow();
+      const status = await this.autoTrade.getStatus();
+      const equityLine =
+        status.equityUsdt != null
+          ? `эквити ${status.equityUsdt.toFixed(2)} USDT`
+          : 'эквити н/д (нет ключей и ещё нет точки кривой/банка)';
+      const nextLine = status.nextRebalanceAt
+        ? `следующий ребаланс ${status.nextRebalanceAt.toISOString().slice(0, 16).replace('T', ' ')} UTC`
+        : 'ребаланс ещё не планировался';
+      await ctx.reply(
+        `✅ Тик выполнен. ${equityLine} · фильтр: ${status.inMarket ? 'в рынке' : 'в кэше'} · ` +
+          `позиций ${status.openPositions} · ${nextLine}. Детали — в логах и audit log.`,
+        { reply_markup: await this.mainKeyboardForUser(ctx) },
+      );
+    };
+    this.bot
+      .filter((ctx) => ctx.hasCommand('tick') || ctx.hasText(BTN_TICK))
+      .use(tickHandler);
+
     this.bot.on('callback_query:data', async (ctx) => {
       if (!this.isTelegramAdmin(ctx)) {
         await ctx.answerCallbackQuery();
@@ -304,6 +335,11 @@ export class TelegramService
           description: 'Автоторговля: on | off | status',
         },
         { command: 'cancel', description: 'Отменить ввод банка' },
+        // УДАЛИТЬ ПЕРЕД LIVE (Фаза 6 плана миграции) — см. telegram-buttons.const.ts::BTN_TICK.
+        {
+          command: 'tick',
+          description: 'Запустить дневной тик вручную (эквити/фильтр/ребаланс)',
+        },
       ])
       .catch(() => void 0);
 
