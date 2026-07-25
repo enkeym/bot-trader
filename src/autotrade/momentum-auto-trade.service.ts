@@ -16,6 +16,19 @@ const BOT_STATE_ID = 'default';
 /** Kill-switch по просадке эквити — снимается только вручную. */
 const BLOCK_REASON_DRAWDOWN = 'equity_drawdown';
 
+/**
+ * Состояние для UI: три значения вместо четырёх спотовых — у портфельной
+ * стратегии нет «авто-паузы по серии убытков» (её роль играет crash-фильтр,
+ * а это часть самой стратегии, а не режим бота).
+ */
+export interface MomentumRuntimeStatus {
+  state: 'ON' | 'OFF' | 'BLOCKED';
+  blockReason: string | null;
+  /** Фильтр в рынке (true) или в кэше (false). */
+  inMarket: boolean;
+  openPositions: number;
+}
+
 export interface MomentumStatus {
   autoTradeEnabled: boolean;
   blockedReason: string | null;
@@ -82,6 +95,56 @@ export class MomentumAutoTradeService {
   /** Ручной запуск того же тика (кнопка в Telegram, отладка). */
   async runDailyTickNow(): Promise<void> {
     await this.dailyTick();
+  }
+
+  /**
+   * Вкл/выкл автоторговли. Включение вручную — единственный способ снять
+   * kill-switch: circuit breaker сам не разблокируется никогда, иначе просадка
+   * ниже лимита превратилась бы в цикл «закрыли — открыли снова».
+   */
+  async setEnabled(enabled: boolean, notifyChatId?: string): Promise<void> {
+    await this.drizzle.db
+      .update(botState)
+      .set({
+        autoTradeEnabled: enabled,
+        ...(enabled ? { blockedReason: null, blockedAt: null } : {}),
+        ...(notifyChatId != null ? { notifyChatId } : {}),
+        updatedAt: new Date(),
+      })
+      .where(eq(botState.id, BOT_STATE_ID));
+    await this.audit.log('info', enabled ? 'autotrade_on' : 'autotrade_off', {
+      source: 'manual',
+    });
+  }
+
+  async getRuntimeStatus(): Promise<MomentumRuntimeStatus> {
+    const [state, openPositions] = await Promise.all([
+      this.readState(),
+      this.countOpenPositions(),
+    ]);
+    const blockReason = state?.blockedReason ?? null;
+    return {
+      state: blockReason ? 'BLOCKED' : state?.autoTradeEnabled ? 'ON' : 'OFF',
+      blockReason,
+      inMarket: state?.filterInMarket ?? true,
+      openPositions,
+    };
+  }
+
+  /**
+   * Минимальный рабочий банк: ниже него портфель ФИЗИЧЕСКИ не строится —
+   * каждая нога оказывается ниже минимального нотионала и молча отбрасывается.
+   * Формула та же, что в docs/STRATEGY.md §1:
+   * `2 × k × минимальная_нога / grossExposure`, где `k = floor(N × quantile)`.
+   */
+  get minWorkingBankUsdt(): number {
+    const universe = this.config.get<string[]>('momentum.universe') ?? [];
+    const quantile = this.config.get<number>('momentum.quantile') ?? 0.33;
+    const minLeg = this.config.get<number>('momentum.minLegNotionalUsdt') ?? 20;
+    const gross = this.config.get<number>('momentum.grossExposure') ?? 1;
+    const k = Math.max(1, Math.floor(universe.length * quantile));
+    if (gross <= 0) return 0;
+    return (2 * k * minLeg) / gross;
   }
 
   private async runDailyTick(): Promise<void> {

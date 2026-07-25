@@ -325,9 +325,16 @@ audit `leg_below_min`.
 7. ✅ **`MomentumAutoTradeService`** (Раздел 8) + 14 тестов — СДЕЛАНО 2026-07-25:
    cron 00:05 UTC, ребаланс по `nextRebalanceAt`, circuit breaker по просадке от пика,
    часовой watchdog, kill-switch `blockedReason`.
-8. **Удаление спот-кода** (чек-лист Раздел 11 плана миграции): `ai/`, `regime`,
-   `simulation`, `spot-position`, `mexc-spot`, спот-env, `aiDecision`/`spotPosition` таблицы.
-9. **Telegram/`/stats`** под портфель (позиции, эквити, DD, фильтр, next rebalance).
+8. ✅ **Удаление спот-кода** — СДЕЛАНО 2026-07-25 (чек-лист Раздел 11 плана
+   миграции закрыт полностью). Вместе со спот-циклом ушли `risk.service`
+   (breaker → `MomentumAutoTradeService`, сайзинг → `PortfolioService`) и 122 env-ключа.
+   `CapitalService` переведён на фьючерс: эквити — `getAssets()`, реализованный
+   PnL — из `FuturesPosition`, нереализованный — через нотионал и марк-цену.
+9. ✅ **Telegram/`/stats`** — СДЕЛАНО 2026-07-25: `momentum-report.format.ts` (чистый
+   форматтер + 14 тестов) — состояние, банк, просадка от пика, crash-фильтр,
+   срок ребаланса, позиции с PnL и **предупреждение о перекосе ног** (>5%
+   нотионала — портфель больше не долларно-нейтрален). `/history` — закрытые
+   позиции и журнал ребалансов.
 10. **Фазы 4→6** (testnet → paper-forward ≥4 нед → live микро) по плану миграции.
 
 Каждый шаг — `nest build` зелёный + затронутые тесты. Не переходить к живым ордерам,

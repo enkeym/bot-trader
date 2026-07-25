@@ -4,8 +4,8 @@ import { AutoTradeModule } from '../autotrade/auto-trade.module';
 import { CapitalModule } from '../capital/capital.module';
 import { MarketModule } from '../market/market.module';
 import { FxModule } from '../fx/fx.module';
+import { MexcModule } from '../mexc/mexc.module';
 import { OrderModule } from '../order/order.module';
-import { RiskModule } from '../risk/risk.module';
 import { TelegramService } from './telegram.service';
 
 @Module({
@@ -16,7 +16,7 @@ import { TelegramService } from './telegram.service';
     MarketModule,
     CapitalModule,
     FxModule,
-    RiskModule,
+    MexcModule,
   ],
   providers: [TelegramService],
   exports: [TelegramService],
