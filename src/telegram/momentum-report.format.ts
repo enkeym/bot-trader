@@ -32,6 +32,20 @@ export interface PortfolioReportInput {
   now?: Date;
 }
 
+/** Вход для отчёта `/withdraw`: банк, пик, минимум и лимит просадки breaker'а. */
+export interface WithdrawalReportInput {
+  equityUsdt: number | null;
+  peakEquityUsdt: number | null;
+  /** `MomentumAutoTradeService.minWorkingBankUsdt` — ниже портфель не строится (docs/STRATEGY.md §1). */
+  minWorkingBankUsdt: number;
+  /** `MOM_MAX_EQUITY_DRAWDOWN_PCT`; 0 = гейт выключен (HR-1). */
+  maxDrawdownPercent: number;
+  /** Тот же % просадки, что видит circuit breaker (`autoTrade.getStatus().drawdownPercent`), не пересчитывается локально. */
+  drawdownPercent: number | null;
+  /** `CapitalSummary.withdrawalsUsdt` — сколько уже выведено с первой записи банка. */
+  totalWithdrawnUsdt: number;
+}
+
 /** Закрытая позиция для истории. */
 export interface ReportClosedPosition {
   symbol: string;
@@ -153,6 +167,61 @@ export function formatHistoryReport(p: HistoryReportInput): string {
       `  ${fmtDate(r.ts)} · ${r.longs}L/${r.shorts}S · ордеров ${r.orders} · ${r.executionMode}`,
     );
   }
+  return lines.join('\n');
+}
+
+/**
+ * `/withdraw`: буфер под ожидаемую просадку и остаток, который можно вывести
+ * без риска уронить банк ниже минимума, при котором портфель ещё физически
+ * строится. Telegram не умеет красить текст — жирный шрифт (HTML `<b>`) + 🟢
+ * это ближайший доступный аналог «выделено зелёным» (нужен parse_mode: 'HTML').
+ */
+export function formatWithdrawalReport(p: WithdrawalReportInput): string {
+  const lines: string[] = [];
+  lines.push('💵 <b>Доступно к выводу</b>');
+
+  if (p.equityUsdt == null) {
+    lines.push('');
+    lines.push('⚠️ Эквити сейчас недоступна — попробуйте позже.');
+    return lines.join('\n');
+  }
+
+  // 0 = лимит просадки выключен (HR-1) — делить на ноль нельзя, берём
+  // консервативную оценку из бэктеста (docs/STRATEGY.md §7.1: просадка может
+  // доходить до 30%), а не притворяемся, что просадок не бывает.
+  const drawdownLimitPercent =
+    p.maxDrawdownPercent > 0 ? p.maxDrawdownPercent : 30;
+  const buffer = p.minWorkingBankUsdt / (1 - drawdownLimitPercent / 100);
+  const safeWithdrawal = Math.max(0, p.equityUsdt - buffer);
+  // Банк ниже своего пика — сейчас идёт просадка, выводить не время, даже
+  // если формально буфер ещё не пробит и SafeWithdrawal больше нуля.
+  const inDrawdown = p.peakEquityUsdt != null && p.equityUsdt < p.peakEquityUsdt;
+
+  lines.push('');
+  lines.push(
+    `💰 Банк сейчас: ${fmt(p.equityUsdt)} USDT (Буфер ${fmt(buffer)} USDT)`,
+  );
+  if (p.peakEquityUsdt != null) {
+    lines.push(`🏔 Пик банка: ${fmt(p.peakEquityUsdt)} USDT`);
+  }
+  if (p.drawdownPercent != null) {
+    lines.push(
+      `📉 Процент просадки: ${fmtNum(p.drawdownPercent, 1)}%${inDrawdown ? ' (ВЫВОД НЕ РЕКОМЕНДУЕТСЯ)' : ''}`,
+    );
+  }
+  lines.push('');
+  // В просадке вывод не рекомендован — показывать конкретную сумму («можно
+  // вывести») и историю выводов здесь только вводило бы в соблазн вывести
+  // именно сейчас, поэтому блок скрывается целиком.
+  if (inDrawdown) {
+    lines.push('Вывод сейчас не рекомендуется — дождитесь нового максимума банка.');
+  } else {
+    lines.push(`🟢 <b>Можно вывести сейчас: ${fmt(safeWithdrawal)} USDT</b>`);
+    lines.push(`🧾 Выведено всего с начала торговли: ${fmt(p.totalWithdrawnUsdt)} USDT`);
+    lines.push('');
+    lines.push('Выводите только на новом максимуме банка, не во время просадки.');
+  }
+
   return lines.join('\n');
 }
 

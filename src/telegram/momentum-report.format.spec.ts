@@ -1,9 +1,11 @@
 import {
   formatHistoryReport,
   formatPortfolioReport,
+  formatWithdrawalReport,
   positionPnlUsdt,
   type PortfolioReportInput,
   type ReportPosition,
+  type WithdrawalReportInput,
 } from './momentum-report.format';
 
 function pos(over: Partial<ReportPosition> = {}): ReportPosition {
@@ -162,5 +164,79 @@ describe('formatHistoryReport', () => {
     expect(text).toContain('прибыльных 1');
     expect(text).toContain('+20,00 USDT');
     expect(text).toContain('8L/8S');
+  });
+});
+
+function withdrawalInput(
+  over: Partial<WithdrawalReportInput> = {},
+): WithdrawalReportInput {
+  return {
+    equityUsdt: 1300,
+    peakEquityUsdt: 1300,
+    minWorkingBankUsdt: 600,
+    maxDrawdownPercent: 25,
+    drawdownPercent: 0,
+    totalWithdrawnUsdt: 0,
+    ...over,
+  };
+}
+
+describe('formatWithdrawalReport', () => {
+  it('считает буферную сумму и доступный вывод, без формулы в тексте', () => {
+    // Buffer = 600 / (1 − 0.25) = 800; SafeWithdrawal = 1300 − 800 = 500.
+    const text = formatWithdrawalReport(withdrawalInput());
+    expect(text).toContain('Доступно к выводу');
+    expect(text).toContain('Банк сейчас:');
+    expect(text).toContain('(Буфер 800,00 USDT)');
+    expect(text).toContain('Можно вывести сейчас: 500,00 USDT');
+    expect(text).toContain('Процент просадки: 0,0%');
+    expect(text).not.toContain('(ВЫВОД НЕ РЕКОМЕНДУЕТСЯ)');
+    expect(text).not.toContain('÷');
+    expect(text).not.toContain('Формула');
+    expect(text).not.toContain('circuit breaker');
+  });
+
+  it('банк ниже пика — процент просадки помечен «ВЫВОД НЕ РЕКОМЕНДУЕТСЯ», сумма и история скрыты', () => {
+    const text = formatWithdrawalReport(
+      withdrawalInput({
+        equityUsdt: 1000,
+        peakEquityUsdt: 1300,
+        drawdownPercent: 23.1,
+        totalWithdrawnUsdt: 443,
+      }),
+    );
+    expect(text).toContain('Процент просадки: 23,1% (ВЫВОД НЕ РЕКОМЕНДУЕТСЯ)');
+    expect(text).not.toContain('Можно вывести сейчас');
+    expect(text).not.toContain('Выведено всего с начала торговли');
+  });
+
+  it('показывает сколько уже выведено с начала торговли', () => {
+    const text = formatWithdrawalReport(
+      withdrawalInput({ totalWithdrawnUsdt: 443 }),
+    );
+    expect(text).toContain('Выведено всего с начала торговли: 443,00 USDT');
+  });
+
+  it('выключенный лимит просадки (0) не делит на ноль — берёт 30% из бэктеста', () => {
+    // Buffer = 600 / (1 − 0.30) ≈ 857.14.
+    const text = formatWithdrawalReport(
+      withdrawalInput({ maxDrawdownPercent: 0 }),
+    );
+    expect(text).toContain('857,14 USDT');
+  });
+
+  it('банк на пике, но ниже буфера — вывод 0, а не отрицательное число', () => {
+    // equity == peak → не в просадке, строка суммы не скрывается.
+    const text = formatWithdrawalReport(
+      withdrawalInput({ equityUsdt: 700, peakEquityUsdt: 700 }),
+    );
+    expect(text).toContain('Можно вывести сейчас: 0,00 USDT');
+  });
+
+  it('недоступная эквити не превращается в 0', () => {
+    const text = formatWithdrawalReport(
+      withdrawalInput({ equityUsdt: null }),
+    );
+    expect(text).toContain('недоступна');
   });
 });
