@@ -64,6 +64,8 @@ export interface EquityUpdateOutcome {
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+/** Фандинг на MEXC списывается каждые 8 часов. */
+const FUNDING_INTERVAL_MS = 8 * 60 * 60 * 1000;
 /** Провайдер в OrderIntent — отделяет фьючерсные интенты от спотовых. */
 const PROVIDER = 'mexc_futures';
 /** Пауза между публичными запросами: 27 символов подряд ловят code 510. */
@@ -323,6 +325,9 @@ export class RebalanceService {
     // Сверка до расчёта эквити: и отчёты, и watchdog читают локальную таблицу,
     // поэтому она должна отражать биржу ещё до того, как по ней что-то решается.
     await this.reconcilePositionsWithExchange();
+    // Фандинг начисляем ДО снимка эквити: в PAPER он входит в бумажный P&L, и
+    // точка кривой должна его уже учитывать.
+    await this.accrueFunding();
     const equityUsdt = await this.resolveEquityUsdt();
     if (equityUsdt == null || equityUsdt <= 0) {
       await this.audit.log('warn', 'equity_snapshot', {
@@ -339,19 +344,37 @@ export class RebalanceService {
     // Точка кривой относится к ПОСЛЕДНЕМУ ЗАВЕРШЁННОМУ дню UTC, а не к «сейчас»:
     // иначе «вчера» у фильтра зависело бы от времени запуска тика (HR-M2).
     const date = new Date(lastCompletedUtcDay());
-    const series = await this.equitySeries(cfg.equityMaDays);
-    const withToday = [...series, equityUsdt];
+    // F6: повторный тик за тот же день (кнопка /tick) не должен добавлять
+    // точку ПОВЕРХ уже записанной — первая запись выигрывает через
+    // onConflictDoNothing, а добавление второй растягивает окно SMA на день и
+    // может флипнуть фильтр посреди дня, а не по его закрытию, как в бэктесте.
+    const alreadyRecordedToday = await this.hasEquityPointFor(date);
+
+    // F8: вход фильтра — СЫРАЯ кривая стратегии, а не эквити счёта. Считаем её
+    // здесь же, потому что дневные закрытия нужны и для неё, и для теневой
+    // корзины (см. updateShadowCurve).
+    const closes = await this.loadDailyCloses(cfg);
+    const shadow = await this.updateShadowCurve(
+      cfg,
+      closes,
+      date,
+      alreadyRecordedToday,
+    );
     const equityMa =
-      withToday.length >= cfg.equityMaDays
-        ? withToday.slice(-cfg.equityMaDays).reduce((s, x) => s + x, 0) /
+      shadow.series.length >= cfg.equityMaDays
+        ? shadow.series.slice(-cfg.equityMaDays).reduce((s, x) => s + x, 0) /
           cfg.equityMaDays
         : null;
     const exposureMult = this.crashFilter.exposureForToday(
-      withToday,
+      shadow.series,
       cfg.equityMaDays,
       cfg.filterFloor,
     );
     const inMarket = exposureMult > 0;
+
+    // F4: денежные потоки не должны выглядеть как прибыль/просадка — circuit
+    // breaker считается по TWR-индексу, очищенному от пополнений и выводов.
+    const twr = await this.computeTwrPoint(equityUsdt);
 
     await this.drizzle.db
       .insert(strategyEquityDaily)
@@ -362,6 +385,9 @@ export class RebalanceService {
         equityMa,
         inMarket,
         exposureApplied: exposureMult,
+        strategyIndex: shadow.index,
+        netContributedUsdt: twr.netContributedUsdt,
+        twrIndex: twr.index,
         createdAt: new Date(),
       })
       // Первая запись за день выигрывает: она ближе всего к закрытию дня.
@@ -399,7 +425,282 @@ export class RebalanceService {
       });
     }
 
+    // Проверка ликвидации — после возможного закрытия: если позиции уже
+    // закрыты флипом, проверять нечего, а лишний алерт только шумит.
+    if (!flippedToCash) await this.checkLiquidationDistance();
+
     return { equityUsdt, exposureMult, inMarket, flippedToCash };
+  }
+
+  /**
+   * F8 — сырая («теневая») кривая стратегии: та, что была бы, если бы мы всегда
+   * стояли в рынке. ИМЕННО она вход crash-фильтра, как в бэктесте
+   * (`backtest/momentum-core.ts::equityFilterCore` строит `eq` по СЫРЫМ
+   * ретёрнам и применяет экспозицию только к выходу).
+   *
+   * Почему нельзя по эквити счёта: как только фильтр уводит в кэш, позиций нет,
+   * реальная эквити становится константой, окно SMA заполняется одним и тем же
+   * числом — и условие «вчерашняя эквити > SMA» перестаёт выполняться НАВСЕГДА.
+   * Бот, однажды ушедший в кэш, больше никогда не вернулся бы в рынок.
+   *
+   * Поэтому теневая корзина обновляется по расписанию ребаланса ВСЕГДА, даже
+   * когда реальных позиций нет, а её дневной ретёрн двигает индекс.
+   */
+  private async updateShadowCurve(
+    cfg: MomentumConfig,
+    closes: Map<string, Map<number, number>>,
+    date: Date,
+    alreadyRecordedToday: boolean,
+  ): Promise<{ index: number; series: number[] }> {
+    const state = await this.readBotState();
+    const longs = asSymbolList(state?.shadowLongs);
+    const shorts = asSymbolList(state?.shadowShorts);
+    const pendingCost = state?.shadowPendingCost ?? 0;
+
+    const asOfMs = date.getTime();
+    const prevDayMs = asOfMs - DAY_MS;
+    const legReturn = (symbols: string[]): number | null => {
+      let sum = 0;
+      let n = 0;
+      for (const symbol of symbols) {
+        const byDay = closes.get(symbol);
+        const now = byDay?.get(asOfMs);
+        const past = byDay?.get(prevDayMs);
+        if (now == null || past == null || past <= 0) continue;
+        sum += now / past - 1;
+        n += 1;
+      }
+      return n > 0 ? sum / n : null;
+    };
+
+    // Долларно-нейтральный ретёрн корзины за прошедший день. Комиссия смены
+    // корзины была отложена с прошлого ребаланса (в оракуле она относится к
+    // отрезку, начинающемуся в день ребаланса).
+    const longRet = legReturn(longs);
+    const shortRet = legReturn(shorts);
+    const dailyRet =
+      longRet == null || shortRet == null
+        ? 0
+        : 0.5 * longRet - 0.5 * shortRet - pendingCost;
+
+    const prevIndex = await this.lastStrategyIndex();
+    const index = alreadyRecordedToday
+      ? ((await this.strategyIndexFor(date)) ?? prevIndex ?? 1)
+      : (prevIndex ?? 1) * (1 + dailyRet);
+
+    // Обновление корзины — ПОСЛЕ расчёта ретёрна: сегодняшний ретёрн относится
+    // к корзине, которую держали вчера (иначе появился бы lookahead).
+    const basketAt = state?.shadowBasketAt ?? null;
+    const dueMs =
+      basketAt == null
+        ? 0
+        : utcDayStart(basketAt.getTime()) + cfg.rebalanceDays * DAY_MS;
+    if (asOfMs >= dueMs) {
+      const ranked = this.signal.rank(closes, asOfMs, cfg.lookbackDays);
+      if (ranked.length >= 6) {
+        const k = Math.max(1, Math.floor(ranked.length * cfg.quantile));
+        const nextLongs = ranked.slice(0, k).map((r) => r.symbol);
+        const nextShorts = ranked.slice(-k).map((r) => r.symbol);
+        const changed =
+          nextLongs.filter((s) => !longs.includes(s)).length +
+          nextShorts.filter((s) => !shorts.includes(s)).length;
+        const denom = nextLongs.length + nextShorts.length;
+        const cost =
+          denom > 0 ? (changed / denom) * 2 * (cfg.takerFeePercent / 100) : 0;
+        await this.saveShadowBasket(nextLongs, nextShorts, date, cost);
+      }
+    } else if (pendingCost !== 0) {
+      // Комиссия уже вычтена из сегодняшнего ретёрна — второй раз не берём.
+      await this.saveShadowPendingCost(0);
+    }
+
+    const series = await this.strategyIndexSeries(cfg.equityMaDays);
+    const withToday = alreadyRecordedToday ? series : [...series, index];
+    return { index, series: withToday };
+  }
+
+  /**
+   * F4 — точка TWR-кривой: дневной ретёрн считается ПОСЛЕ вычета денежного
+   * потока за день (`(E_t − ΔC_t)/E_{t−1} − 1`). Без этого пополнение банка
+   * выглядит как скачок эквити (пик завышается, а фильтр/breaker врут), а
+   * вывод больше лимита просадки мгновенно дёргает circuit breaker.
+   */
+  private async computeTwrPoint(
+    equityUsdt: number,
+  ): Promise<{ index: number; netContributedUsdt: number }> {
+    const summary = await this.capital.getSummary();
+    const netContributedUsdt = summary.netContributedUsdt;
+    const prev = await this.drizzle.db
+      .select({
+        equityUsdt: strategyEquityDaily.equityUsdt,
+        netContributedUsdt: strategyEquityDaily.netContributedUsdt,
+        twrIndex: strategyEquityDaily.twrIndex,
+      })
+      .from(strategyEquityDaily)
+      .orderBy(desc(strategyEquityDaily.date))
+      .limit(1)
+      .then((r) => r[0] ?? null);
+
+    if (prev == null || prev.twrIndex == null || prev.equityUsdt <= 0) {
+      return { index: 1, netContributedUsdt };
+    }
+    const flow =
+      netContributedUsdt - (prev.netContributedUsdt ?? netContributedUsdt);
+    const ret = (equityUsdt - flow) / prev.equityUsdt - 1;
+    return { index: prev.twrIndex * (1 + ret), netContributedUsdt };
+  }
+
+  /**
+   * Фаза 6.1 — начисление фандинга по открытым позициям. MEXC отдаёт только
+   * ТЕКУЩУЮ ставку, поэтому за прошедшие 8-часовые периоды начисляем по ней:
+   * для отчётности и бумажного P&L этого достаточно (BT-1: суммарный эффект
+   * ~0.3 п.п./год), а в LIVE истина всё равно приходит с биржи в `getAssets()`.
+   *
+   * Знак: rate > 0 — ЛОНГ платит шорту.
+   */
+  private async accrueFunding(): Promise<void> {
+    const rows = await this.drizzle.db
+      .select()
+      .from(futuresPosition)
+      .where(eq(futuresPosition.status, 'open'));
+    if (rows.length === 0) return;
+
+    const now = Date.now();
+    for (const row of rows) {
+      const since = (row.lastFundingAt ?? row.openedAt).getTime();
+      const periods = Math.floor((now - since) / FUNDING_INTERVAL_MS);
+      if (periods <= 0) continue;
+      const res = await this.futures.getFundingRate(row.symbol);
+      await sleep(PUBLIC_REQUEST_GAP_MS);
+      if (!res.ok) {
+        this.log.warn(`funding rate ${row.symbol}: ${res.error}`);
+        continue;
+      }
+      const dir = row.side === 'long' ? -1 : 1;
+      const amount = dir * res.rate * row.notionalUsdt * periods;
+      await this.drizzle.db
+        .update(futuresPosition)
+        .set({
+          fundingCollectedUsdt: (row.fundingCollectedUsdt ?? 0) + amount,
+          lastFundingAt: new Date(since + periods * FUNDING_INTERVAL_MS),
+          updatedAt: new Date(),
+        })
+        .where(eq(futuresPosition.id, row.id));
+      await this.audit.log('info', 'funding_accrued', {
+        symbol: row.symbol,
+        side: row.side,
+        rate: res.rate,
+        periods,
+        amountUsdt: round2(amount),
+      });
+    }
+  }
+
+  /**
+   * Фаза 6.2 — алерт при приближении цены к ликвидации. При плече ≤3× и
+   * долларной нейтральности риск низкий, но «низкий» не значит «нулевой»:
+   * ликвидация одной ноги ломает нейтральность портфеля (HR-M3), поэтому о
+   * приближении надо узнавать до, а не после.
+   */
+  private async checkLiquidationDistance(): Promise<void> {
+    const alertPercent =
+      this.config.get<number>('momentum.liquidationAlertPercent') ?? 0;
+    if (alertPercent <= 0) return;
+    const rows = await this.drizzle.db
+      .select()
+      .from(futuresPosition)
+      .where(eq(futuresPosition.status, 'open'));
+    for (const row of rows) {
+      if (row.liquidationPrice == null || row.liquidationPrice <= 0) continue;
+      const res = await this.futures.getTicker(row.symbol);
+      await sleep(PUBLIC_REQUEST_GAP_MS);
+      if (!res.ok) continue;
+      const mark = res.ticker.fairPrice || res.ticker.lastPrice;
+      if (mark <= 0) continue;
+      const distancePercent =
+        (Math.abs(mark - row.liquidationPrice) / mark) * 100;
+      if (distancePercent > alertPercent) continue;
+      await this.audit.log('error', 'liquidation_warning', {
+        symbol: row.symbol,
+        side: row.side,
+        markPrice: mark,
+        liquidationPrice: row.liquidationPrice,
+        distancePercent: round2(distancePercent),
+        thresholdPercent: alertPercent,
+      });
+    }
+  }
+
+  /**
+   * F2 — ежедневная доводка недособранного портфеля. Упавший ордер оставляет
+   * интент в `failed`, идемпотентный ключ `rebal:{день}:…` блокирует повтор в
+   * тот же день, а `nextRebalanceAt` уже сдвинут — без доводки нога отсутствует
+   * до следующего ребаланса, и портфель две недели не долларно-нейтрален.
+   *
+   * Доводим к ПОСЛЕДНЕМУ целевому портфелю из `rebalanceLog`, а не к свежему
+   * рангу: пересчитывать корзину ежедневно — это уже другая стратегия (оборот
+   * выше валидированного, HR-M1). Открываем только полностью отсутствующие
+   * ноги; размеры существующих не трогаем, иначе каждый день шли бы ордера
+   * подравнивания на копейки.
+   */
+  async topUpPortfolio(): Promise<OrderPlan[]> {
+    const cfg = this.momentumConfig();
+    const last = await this.drizzle.db
+      .select()
+      .from(rebalanceLog)
+      .orderBy(desc(rebalanceLog.ts))
+      .limit(1)
+      .then((r) => r[0] ?? null);
+    if (last == null || !last.filterInMarket) return [];
+
+    const targetLongs = asSymbolList(last.targetLongs);
+    const targetShorts = asSymbolList(last.targetShorts);
+    const legCount = targetLongs.length + targetShorts.length;
+    if (legCount === 0 || last.grossExposureUsdt <= 0) return [];
+
+    const current = await this.loadCurrentPositions();
+    const held = new Set(
+      current.filter((p) => p.contracts > 0).map((p) => p.symbol),
+    );
+    const missing: Array<{ symbol: string; side: 'long' | 'short' }> = [
+      ...targetLongs.map((symbol) => ({ symbol, side: 'long' as const })),
+      ...targetShorts.map((symbol) => ({ symbol, side: 'short' as const })),
+    ].filter((leg) => !held.has(leg.symbol));
+    if (missing.length === 0) return [];
+
+    const symbols = missing.map((l) => l.symbol);
+    const details = await this.loadDetails(symbols);
+    const marks = await this.loadMarks(symbols);
+    // Нотионал ноги — из зафиксированного гросса того ребаланса, поделённого на
+    // число ног: так доводка не «переоценивает» портфель по текущей эквити.
+    const perLeg = last.grossExposureUsdt / legCount;
+
+    const plans: OrderPlan[] = [];
+    for (const leg of missing) {
+      const detail = details.get(leg.symbol);
+      const price = marks.get(leg.symbol);
+      if (!detail || !price || price <= 0) continue;
+      if (perLeg < cfg.minLegNotionalUsdt) continue;
+      const contracts = contractsFor(perLeg, price, detail);
+      if (contracts < detail.minVol) continue;
+      plans.push({
+        symbol: leg.symbol,
+        side: leg.side,
+        action: 'open',
+        contracts,
+      });
+    }
+    if (plans.length === 0) return [];
+
+    const dayKey = `topup:${new Date(lastCompletedUtcDay()).toISOString().slice(0, 10)}`;
+    for (const plan of plans) {
+      await this.executePlan(plan, cfg, details, marks, dayKey);
+    }
+    await this.audit.log('warn', 'portfolio_topped_up', {
+      legs: plans.length,
+      missing: missing.length,
+    });
+    return plans;
   }
 
   /**
@@ -509,12 +810,25 @@ export class RebalanceService {
       payload: { ...plan, orderId: res.orderId },
     });
 
-    const price = marks.get(plan.symbol) ?? 0;
+    let price = marks.get(plan.symbol) ?? 0;
+    // F5: символ мог выпасть из MOM_UNIVERSE или из ответа биржи между diff()
+    // и исполнением — тогда marks его не содержит. Без этой подстраховки
+    // recordClose получил бы price=0 и записал бы фиктивный PnL размером со
+    // весь нотионал позиции (лонг — «убыток», шорт — «прибыль»), исказив
+    // realized PnL и способный ложно дёрнуть circuit breaker.
+    if (plan.action === 'close' && price <= 0) {
+      const ticker = await this.futures.getTicker(plan.symbol);
+      if (ticker.ok) {
+        price = ticker.ticker.fairPrice || ticker.ticker.lastPrice;
+      }
+    }
     const detail = details.get(plan.symbol);
     if (plan.action === 'open') {
       await this.recordOpen(plan, price, detail, leverage);
-    } else {
+    } else if (price > 0) {
       await this.recordClose(plan, price, detail, cfg.takerFeePercent);
+    } else {
+      await this.closePositionWithoutMark(plan);
     }
   }
 
@@ -597,8 +911,10 @@ export class RebalanceService {
     const dir = row.side === 'long' ? 1 : -1;
     const grossPnl = (price - row.entryPrice) * closed * contractSize * dir;
     const notionalClosed = price * closed * contractSize;
-    // Комиссия обеих сторон round-trip — модель та же, что в бэктесте.
-    const fees = (notionalClosed * takerFeePercent) / 100;
+    // Комиссия обеих сторон round-trip: модель бэктеста берёт 2×cost на
+    // изменённую ногу (backtest/momentum-core.ts::simulateCore), а здесь она
+    // разнесена на открытие/закрытие — та же ставка удерживается дважды (F1).
+    const fees = (notionalClosed * takerFeePercent * 2) / 100;
     const pnl = grossPnl - fees;
     const remaining = row.contracts - closed;
     const now = new Date();
@@ -633,6 +949,41 @@ export class RebalanceService {
       price,
       realizedPnlUsdt: round2(pnl),
       partial: remaining > 0,
+    });
+  }
+
+  /**
+   * Закрытие без достоверной марк-цены (F5): фиксируем факт закрытия в
+   * локальной таблице, но НЕ трогаем realizedPnlUsdt — записать псевдо-PnL по
+   * price=0 хуже, чем не записать его вовсе. Аудит-событие отдельное от
+   * `position_closed`, чтобы такие случаи не терялись в общем потоке.
+   */
+  private async closePositionWithoutMark(plan: OrderPlan): Promise<void> {
+    const row = await this.openPositionRow(plan.symbol);
+    const now = new Date();
+    if (row) {
+      const remaining = row.contracts - Math.min(plan.contracts, row.contracts);
+      if (remaining > 0) {
+        await this.drizzle.db
+          .update(futuresPosition)
+          .set({ contracts: remaining, updatedAt: now })
+          .where(eq(futuresPosition.id, row.id));
+      } else {
+        await this.drizzle.db
+          .update(futuresPosition)
+          .set({
+            status: 'closed',
+            contracts: 0,
+            closedAt: now,
+            updatedAt: now,
+          })
+          .where(eq(futuresPosition.id, row.id));
+      }
+    }
+    await this.audit.log('error', 'position_closed_no_price', {
+      symbol: plan.symbol,
+      side: plan.side,
+      contracts: plan.contracts,
     });
   }
 
@@ -694,22 +1045,87 @@ export class RebalanceService {
     return snap.expectedUsdt > 0 ? snap.expectedUsdt : null;
   }
 
-  /** Серия дневной эквити (последние `maLen` точек, по возрастанию даты). */
-  private async equitySeries(maLen: number): Promise<number[]> {
+  /**
+   * Серия СЫРОЙ кривой стратегии (последние `maLen` точек, по возрастанию
+   * даты) — вход crash-фильтра (F8). Точки без индекса (записанные до введения
+   * теневой кривой) отбрасываются: смешивать индекс с USDT-эквити в одном окне
+   * SMA нельзя, а короткая серия штатно даёт полную экспозицию.
+   */
+  private async strategyIndexSeries(maLen: number): Promise<number[]> {
     const rows = await this.drizzle.db
-      .select({ equityUsdt: strategyEquityDaily.equityUsdt })
+      .select({ strategyIndex: strategyEquityDaily.strategyIndex })
       .from(strategyEquityDaily)
       .orderBy(desc(strategyEquityDaily.date))
       .limit(Math.max(1, maLen));
-    return rows.map((r) => r.equityUsdt).reverse();
+    return rows
+      .map((r) => r.strategyIndex)
+      .filter((x): x is number => x != null)
+      .reverse();
+  }
+
+  /** Последнее значение теневого индекса; null — кривой ещё нет. */
+  private async lastStrategyIndex(): Promise<number | null> {
+    const rows = await this.drizzle.db
+      .select({ strategyIndex: strategyEquityDaily.strategyIndex })
+      .from(strategyEquityDaily)
+      .orderBy(desc(strategyEquityDaily.date))
+      .limit(1);
+    return rows[0]?.strategyIndex ?? null;
+  }
+
+  /** Индекс за конкретный день (повторный тик читает уже записанное, F6). */
+  private async strategyIndexFor(date: Date): Promise<number | null> {
+    const row = await this.drizzle.db
+      .select({ strategyIndex: strategyEquityDaily.strategyIndex })
+      .from(strategyEquityDaily)
+      .where(eq(strategyEquityDaily.date, date))
+      .limit(1)
+      .then((r) => r[0] ?? null);
+    return row?.strategyIndex ?? null;
+  }
+
+  private async saveShadowBasket(
+    longs: string[],
+    shorts: string[],
+    at: Date,
+    pendingCost: number,
+  ): Promise<void> {
+    await this.drizzle.db
+      .update(botState)
+      .set({
+        shadowLongs: longs,
+        shadowShorts: shorts,
+        shadowBasketAt: at,
+        shadowPendingCost: pendingCost,
+        updatedAt: new Date(),
+      })
+      .where(eq(botState.id, 'default'));
+  }
+
+  private async saveShadowPendingCost(cost: number): Promise<void> {
+    await this.drizzle.db
+      .update(botState)
+      .set({ shadowPendingCost: cost, updatedAt: new Date() })
+      .where(eq(botState.id, 'default'));
+  }
+
+  /** Есть ли уже точка кривой за эту дату (F6: признак повторного тика). */
+  private async hasEquityPointFor(date: Date): Promise<boolean> {
+    const row = await this.drizzle.db
+      .select({ id: strategyEquityDaily.id })
+      .from(strategyEquityDaily)
+      .where(eq(strategyEquityDaily.date, date))
+      .limit(1)
+      .then((r) => r[0] ?? null);
+    return row != null;
   }
 
   /**
-   * Экспозиция на сегодня по УЖЕ записанной кривой (без сегодняшней точки) —
-   * ровно то, что делает бэктест: решение принимается по данным до вчера.
+   * Экспозиция на сегодня по УЖЕ записанной сырой кривой (без сегодняшней
+   * точки) — ровно то, что делает бэктест: решение по данным до вчера.
    */
   private async exposureForToday(cfg: MomentumConfig): Promise<number> {
-    const series = await this.equitySeries(cfg.equityMaDays);
+    const series = await this.strategyIndexSeries(cfg.equityMaDays);
     return this.crashFilter.exposureForToday(
       series,
       cfg.equityMaDays,
@@ -886,7 +1302,12 @@ export class RebalanceService {
   }
 
   private async scheduleNextRebalance(rebalanceDays: number): Promise<void> {
-    const next = new Date(Date.now() + rebalanceDays * DAY_MS);
+    // Якорим на границу суток UTC, а не на момент завершения тика (F3): если
+    // ребаланс однажды выполнится дольше минуты (rate-limit, пауза 60с при
+    // code 510), Date.now() уедет за окно isRebalanceDue и каденция расползётся
+    // 14 → 15 дней навсегда. utcDayStart всегда даёт полночь текущего дня —
+    // 00:05 UTC следующего расчётного дня гарантированно попадает в допуск.
+    const next = new Date(utcDayStart(Date.now()) + rebalanceDays * DAY_MS);
     await this.drizzle.db
       .update(botState)
       .set({ nextRebalanceAt: next, updatedAt: new Date() })
@@ -994,6 +1415,19 @@ export function lastCompletedUtcDay(now = Date.now()): number {
 
 function round2(x: number): number {
   return Math.round(x * 100) / 100;
+}
+
+/**
+ * jsonb-колонка приходит как `unknown`: и теневая корзина, и целевые списки
+ * ребаланса читаются из БД, где кто угодно мог записать что угодно. Сужаем до
+ * `string[]` явно, а не приведением типа — битая строка в списке символов
+ * превратилась бы в запрос klines по мусорному тикеру.
+ */
+function asSymbolList(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter(
+    (x): x is string => typeof x === 'string' && x.length > 0,
+  );
 }
 
 function sleep(ms: number): Promise<void> {

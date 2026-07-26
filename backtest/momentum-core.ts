@@ -74,7 +74,10 @@ export function simulateCore(
       }
       return n > 0 ? s / n : 0;
     };
-    out.push({ t: tNext, r: 0.5 * leg(longs, 1) + 0.5 * leg(shorts, -1) - rebalCost });
+    out.push({
+      t: tNext,
+      r: 0.5 * leg(longs, 1) + 0.5 * leg(shorts, -1) - rebalCost,
+    });
   }
   return out;
 }

@@ -111,9 +111,24 @@ export default () => ({
     minLegNotionalUsdt: parseFloat(
       process.env.MOM_MIN_LEG_NOTIONAL_USDT ?? '20',
     ),
-    /** Circuit breaker: просадка эквити (%) → закрыть всё и встать до ручного снятия. */
+    /**
+     * Circuit breaker: просадка эквити (%) → закрыть всё и встать до ручного
+     * снятия. 25, а не 20: BT-3 (`backtest/momentum-montecarlo.ts`) на
+     * фаза-агностичном block-bootstrap дал P(ложное срабатывание за 3 года)
+     * 30.5% при лимите 20% и 12.2% при 25% — при гейте ≤15%. Лимит 20%
+     * означал бы, что примерно каждый третий запуск бота заканчивается
+     * самоостановкой в минусе, хотя стратегия исторически восстанавливалась.
+     */
     maxEquityDrawdownPercent: parseFloat(
-      process.env.MOM_MAX_EQUITY_DRAWDOWN_PCT ?? '20',
+      process.env.MOM_MAX_EQUITY_DRAWDOWN_PCT ?? '25',
+    ),
+    /**
+     * Алерт, когда марк-цена подошла к цене ликвидации ближе, чем на N%.
+     * 0 = выключено. Ликвидация одной ноги ломает долларную нейтральность
+     * портфеля (HR-M3), поэтому важно узнать о приближении заранее.
+     */
+    liquidationAlertPercent: parseFloat(
+      process.env.MOM_LIQUIDATION_ALERT_PCT ?? '15',
     ),
   },
   futures: {

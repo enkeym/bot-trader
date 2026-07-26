@@ -72,6 +72,21 @@ export const botState = pgTable('BotState', {
   filterInMarket: boolean('filterInMarket').notNull().default(true),
   /** Momentum: последняя посчитанная SMA эквити; null — истории не хватает. */
   lastEquityMa: doublePrecision('lastEquityMa'),
+  /**
+   * Теневая корзина (string[]) — та, которую стратегия держала бы при полной
+   * экспозиции. Обновляется по расписанию ребаланса ВСЕГДА, даже когда фильтр
+   * держит нас в кэше: иначе сырую кривую стратегии не по чему считать (F8).
+   */
+  shadowLongs: jsonb('shadowLongs'),
+  shadowShorts: jsonb('shadowShorts'),
+  /** Когда теневая корзина обновлялась в последний раз (шаг MOM_REBALANCE_DAYS). */
+  shadowBasketAt: timestamp('shadowBasketAt', { precision: 3 }),
+  /**
+   * Комиссия смены теневой корзины, которая ещё не вычтена из кривой. В оракуле
+   * `rebalCost` уменьшает ретёрн ОТРЕЗКА, начинающегося в день ребаланса, а у нас
+   * корзина обновляется после расчёта ретёрна — поэтому переносим на следующий день.
+   */
+  shadowPendingCost: doublePrecision('shadowPendingCost').notNull().default(0),
   updatedAt: timestamp('updatedAt', { precision: 3 }).notNull(),
 });
 
@@ -145,6 +160,12 @@ export const futuresPosition = pgTable(
     fundingCollectedUsdt: doublePrecision('fundingCollectedUsdt')
       .notNull()
       .default(0),
+    /**
+     * До какого момента фандинг уже начислен. Без этой метки повторный тик
+     * за тот же день начислил бы фандинг второй раз. null — ещё не начислялся,
+     * отсчёт идёт от `openedAt`.
+     */
+    lastFundingAt: timestamp('lastFundingAt', { precision: 3 }),
     updatedAt: timestamp('updatedAt', { precision: 3 }).notNull(),
   },
   (t) => [
@@ -184,6 +205,22 @@ export const strategyEquityDaily = pgTable(
     inMarket: boolean('inMarket').notNull(),
     /** Применённый множитель экспозиции: 1 или MOM_FILTER_FLOOR. */
     exposureApplied: doublePrecision('exposureApplied').notNull(),
+    /**
+     * СЫРАЯ кривая стратегии (индекс, старт 1.0) — ИМЕННО она вход crash-фильтра,
+     * а не `equityUsdt`. Считается по дневному ретёрну теневой корзины и живёт
+     * даже когда позиций нет (F8): иначе в кэше кривая замирает, SMA сходится к ней,
+     * условие «эквити > SMA» навсегда ложно и возврата в рынок не происходит.
+     * null — точка записана до введения теневой кривой.
+     */
+    strategyIndex: doublePrecision('strategyIndex'),
+    /** Чистый внесённый капитал на эту дату (F4): по его изменению видны потоки. */
+    netContributedUsdt: doublePrecision('netContributedUsdt'),
+    /**
+     * TWR-индекс РЕАЛЬНОЙ эквити (старт 1.0), очищенный от пополнений/выводов —
+     * вход circuit breaker (F4). По сырой эквити депозит завышал бы пик, а вывод
+     * выглядел бы как просадка и ложно дёргал бы аварийный стоп.
+     */
+    twrIndex: doublePrecision('twrIndex'),
     createdAt: timestamp('createdAt', { precision: 3 }).notNull().defaultNow(),
   },
   (t) => [uniqueIndex('StrategyEquityDaily_date_key').on(t.date)],

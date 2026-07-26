@@ -201,7 +201,17 @@ export class MomentumAutoTradeService implements OnModuleInit {
     // же тик нечего — целевой портфель всё равно пуст.
     if (equity.flippedToCash) return;
 
-    if (!this.isRebalanceDue(state.nextRebalanceAt)) return;
+    // F2: если на прошлом ребалансе часть ордеров не прошла, портфель стоит
+    // ненейтральным до следующего — доводим его каждый день до той же цели.
+    if (!this.isRebalanceDue(state.nextRebalanceAt)) {
+      const topUp = await this.rebalance.topUpPortfolio();
+      if (topUp.length > 0) {
+        await this.alert(
+          `🧷 Доводка портфеля: добрано ${topUp.length} ног после неудачных ордеров прошлого ребаланса.`,
+        );
+      }
+      return;
+    }
     const outcome = await this.rebalance.executeRebalance();
     if (outcome.executed && outcome.plans.length > 0) {
       await this.alert(
@@ -262,15 +272,21 @@ export class MomentumAutoTradeService implements OnModuleInit {
     }
     if (blockedReason === BLOCK_REASON_DRAWDOWN) return { tripped: false };
 
-    const peak = await this.peakEquityUsdt();
-    if (peak == null || peak <= 0) return { tripped: false };
-    const drawdownPercent = ((peak - equityUsdt) / peak) * 100;
+    // F4: просадка считается по TWR-индексу, а не по сырой эквити в USDT.
+    // По сырой пополнение банка завышало бы пик, а вывод больше лимита сразу
+    // выглядел бы как провал и остановил бы бота на ровном месте.
+    const curve = await this.twrCurve();
+    if (curve.current == null || curve.peak == null || curve.peak <= 0) {
+      return { tripped: false };
+    }
+    const drawdownPercent = ((curve.peak - curve.current) / curve.peak) * 100;
     if (drawdownPercent < limitPercent) return { tripped: false };
 
     await this.audit.log('error', 'circuit_breaker', {
       drawdownPercent: Math.round(drawdownPercent * 100) / 100,
       limitPercent,
-      peakEquityUsdt: peak,
+      peakTwrIndex: curve.peak,
+      twrIndex: curve.current,
       equityUsdt,
     });
     // Порядок важен: сначала блокируем новые входы, потом закрываем. Иначе
@@ -331,6 +347,28 @@ export class MomentumAutoTradeService implements OnModuleInit {
       .orderBy(desc(strategyEquityDaily.equityUsdt))
       .limit(1);
     return rows[0]?.equityUsdt ?? null;
+  }
+
+  /**
+   * Пик и текущее значение TWR-индекса (F4). Нулевые/пустые точки
+   * отбрасываются: точки до введения колонки индекса не имеют.
+   */
+  private async twrCurve(): Promise<{
+    peak: number | null;
+    current: number | null;
+  }> {
+    const rows = await this.drizzle.db
+      .select({
+        date: strategyEquityDaily.date,
+        twrIndex: strategyEquityDaily.twrIndex,
+      })
+      .from(strategyEquityDaily)
+      .orderBy(desc(strategyEquityDaily.date));
+    const values = rows
+      .map((r) => r.twrIndex)
+      .filter((x): x is number => x != null && x > 0);
+    if (values.length === 0) return { peak: null, current: null };
+    return { peak: Math.max(...values), current: values[0] };
   }
 
   private async countOpenPositions(): Promise<number> {
