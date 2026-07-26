@@ -1,0 +1,275 @@
+{
+  "takenAt": "2026-07-26T05:57:23.292Z",
+  "specs": [
+    {
+      "symbol": "BTCUSDT",
+      "mexcSymbol": "BTC_USDT",
+      "contractSize": 0.0001,
+      "volUnit": 1,
+      "minVol": 1,
+      "maxVol": 400000,
+      "maxLeverage": 500,
+      "lastPrice": 64395.4
+    },
+    {
+      "symbol": "ETHUSDT",
+      "mexcSymbol": "ETH_USDT",
+      "contractSize": 0.01,
+      "volUnit": 1,
+      "minVol": 1,
+      "maxVol": 70000,
+      "maxLeverage": 500,
+      "lastPrice": 1882.96
+    },
+    {
+      "symbol": "BNBUSDT",
+      "mexcSymbol": "BNB_USDT",
+      "contractSize": 0.01,
+      "volUnit": 1,
+      "minVol": 1,
+      "maxVol": 285000,
+      "maxLeverage": 200,
+      "lastPrice": 572.3
+    },
+    {
+      "symbol": "XRPUSDT",
+      "mexcSymbol": "XRP_USDT",
+      "contractSize": 1,
+      "volUnit": 1,
+      "minVol": 1,
+      "maxVol": 840000,
+      "maxLeverage": 300,
+      "lastPrice": 1.0991
+    },
+    {
+      "symbol": "SOLUSDT",
+      "mexcSymbol": "SOL_USDT",
+      "contractSize": 0.1,
+      "volUnit": 1,
+      "minVol": 1,
+      "maxVol": 1600000,
+      "maxLeverage": 300,
+      "lastPrice": 74.98
+    },
+    {
+      "symbol": "ADAUSDT",
+      "mexcSymbol": "ADA_USDT",
+      "contractSize": 1,
+      "volUnit": 1,
+      "minVol": 1,
+      "maxVol": 11000000,
+      "maxLeverage": 300,
+      "lastPrice": 0.1655
+    },
+    {
+      "symbol": "DOGEUSDT",
+      "mexcSymbol": "DOGE_USDT",
+      "contractSize": 100,
+      "volUnit": 1,
+      "minVol": 1,
+      "maxVol": 445000,
+      "maxLeverage": 300,
+      "lastPrice": 0.07353
+    },
+    {
+      "symbol": "LTCUSDT",
+      "mexcSymbol": "LTC_USDT",
+      "contractSize": 0.01,
+      "volUnit": 1,
+      "minVol": 1,
+      "maxVol": 3200000,
+      "maxLeverage": 200,
+      "lastPrice": 46.74
+    },
+    {
+      "symbol": "LINKUSDT",
+      "mexcSymbol": "LINK_USDT",
+      "contractSize": 0.1,
+      "volUnit": 1,
+      "minVol": 1,
+      "maxVol": 850000,
+      "maxLeverage": 300,
+      "lastPrice": 8.435
+    },
+    {
+      "symbol": "BCHUSDT",
+      "mexcSymbol": "BCH_USDT",
+      "contractSize": 0.01,
+      "volUnit": 1,
+      "minVol": 1,
+      "maxVol": 850000,
+      "maxLeverage": 200,
+      "lastPrice": 210.65
+    },
+    {
+      "symbol": "ETCUSDT",
+      "mexcSymbol": "ETC_USDT",
+      "contractSize": 0.1,
+      "volUnit": 1,
+      "minVol": 1,
+      "maxVol": 895000,
+      "maxLeverage": 200,
+      "lastPrice": 6.933
+    },
+    {
+      "symbol": "DOTUSDT",
+      "mexcSymbol": "DOT_USDT",
+      "contractSize": 0.1,
+      "volUnit": 1,
+      "minVol": 1,
+      "maxVol": 2000000,
+      "maxLeverage": 300,
+      "lastPrice": 0.8251
+    },
+    {
+      "symbol": "ATOMUSDT",
+      "mexcSymbol": "ATOM_USDT",
+      "contractSize": 0.1,
+      "volUnit": 1,
+      "minVol": 1,
+      "maxVol": 5000000,
+      "maxLeverage": 200,
+      "lastPrice": 1.391
+    },
+    {
+      "symbol": "AVAXUSDT",
+      "mexcSymbol": "AVAX_USDT",
+      "contractSize": 0.1,
+      "volUnit": 1,
+      "minVol": 1,
+      "maxVol": 2800000,
+      "maxLeverage": 200,
+      "lastPrice": 6.775
+    },
+    {
+      "symbol": "NEARUSDT",
+      "mexcSymbol": "NEAR_USDT",
+      "contractSize": 1,
+      "volUnit": 1,
+      "minVol": 1,
+      "maxVol": 1050000,
+      "maxLeverage": 200,
+      "lastPrice": 1.792
+    },
+    {
+      "symbol": "FILUSDT",
+      "mexcSymbol": "FILECOIN_USDT",
+      "contractSize": 0.01,
+      "volUnit": 1,
+      "minVol": 1,
+      "maxVol": 130000000,
+      "maxLeverage": 50,
+      "lastPrice": 0.7419
+    },
+    {
+      "symbol": "UNIUSDT",
+      "mexcSymbol": "UNI_USDT",
+      "contractSize": 0.1,
+      "volUnit": 1,
+      "minVol": 1,
+      "maxVol": 3400000,
+      "maxLeverage": 200,
+      "lastPrice": 3.662
+    },
+    {
+      "symbol": "AAVEUSDT",
+      "mexcSymbol": "AAVE_USDT",
+      "contractSize": 0.01,
+      "volUnit": 1,
+      "minVol": 1,
+      "maxVol": 1450000,
+      "maxLeverage": 200,
+      "lastPrice": 92.15
+    },
+    {
+      "symbol": "INJUSDT",
+      "mexcSymbol": "INJ_USDT",
+      "contractSize": 1,
+      "volUnit": 1,
+      "minVol": 1,
+      "maxVol": 50000,
+      "maxLeverage": 300,
+      "lastPrice": 5.052
+    },
+    {
+      "symbol": "XMRUSDT",
+      "mexcSymbol": "XMR_USDT",
+      "contractSize": 0.01,
+      "volUnit": 1,
+      "minVol": 1,
+      "maxVol": 13000,
+      "maxLeverage": 100,
+      "lastPrice": 364.17
+    },
+    {
+      "symbol": "ZECUSDT",
+      "mexcSymbol": "ZEC_USDT",
+      "contractSize": 0.01,
+      "volUnit": 1,
+      "minVol": 1,
+      "maxVol": 98000,
+      "maxLeverage": 100,
+      "lastPrice": 488.36
+    },
+    {
+      "symbol": "APTUSDT",
+      "mexcSymbol": "APT_USDT",
+      "contractSize": 0.1,
+      "volUnit": 1,
+      "minVol": 1,
+      "maxVol": 6300000,
+      "maxLeverage": 200,
+      "lastPrice": 0.6142
+    },
+    {
+      "symbol": "ARBUSDT",
+      "mexcSymbol": "ARB_USDT",
+      "contractSize": 1,
+      "volUnit": 1,
+      "minVol": 1,
+      "maxVol": 6000000,
+      "maxLeverage": 200,
+      "lastPrice": 0.08273
+    },
+    {
+      "symbol": "OPUSDT",
+      "mexcSymbol": "OP_USDT",
+      "contractSize": 1,
+      "volUnit": 1,
+      "minVol": 1,
+      "maxVol": 4000000,
+      "maxLeverage": 300,
+      "lastPrice": 0.0928
+    },
+    {
+      "symbol": "SUIUSDT",
+      "mexcSymbol": "SUI_USDT",
+      "contractSize": 1,
+      "volUnit": 1,
+      "minVol": 1,
+      "maxVol": 600000,
+      "maxLeverage": 300,
+      "lastPrice": 0.7208
+    },
+    {
+      "symbol": "TRUMPUSDT",
+      "mexcSymbol": "TRUMPOFFICIAL_USDT",
+      "contractSize": 0.1,
+      "volUnit": 1,
+      "minVol": 1,
+      "maxVol": 3600000,
+      "maxLeverage": 50,
+      "lastPrice": 1.593
+    },
+    {
+      "symbol": "ETHFIUSDT",
+      "mexcSymbol": "ETHFI_USDT",
+      "contractSize": 1,
+      "volUnit": 1,
+      "minVol": 1,
+      "maxVol": 280000,
+      "maxLeverage": 125,
+      "lastPrice": 0.406
+    }
+  ]
+}

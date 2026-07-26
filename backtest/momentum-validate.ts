@@ -22,14 +22,32 @@ const VOL_TARGET_ANN = Number(process.env.MOM_VOLTGT ?? 0.4); // целевая 
 const LEV_CAP = 3;
 
 // Расширенный ликвидный универсум (перпы с многолетней историей + текущая корзина).
-const EXTRA = ['BNBUSDT', 'XRPUSDT', 'BCHUSDT', 'ETCUSDT', 'FILUSDT', 'UNIUSDT', 'AAVEUSDT'];
+const EXTRA = [
+  'BNBUSDT',
+  'XRPUSDT',
+  'BCHUSDT',
+  'ETCUSDT',
+  'FILUSDT',
+  'UNIUSDT',
+  'AAVEUSDT',
+];
 const UNIVERSE = [...new Set(['BTCUSDT', 'ETHUSDT', ...SYMBOLS, ...EXTRA])];
 const DAY = 24 * 3_600_000;
 
-interface Series { symbol: string; close: Map<number, number>; }
-interface DailyRet { t: number; r: number; }
+interface Series {
+  symbol: string;
+  close: Map<number, number>;
+}
+interface DailyRet {
+  t: number;
+  r: number;
+}
 
-interface Cfg { lookback: number; rebalDays: number; quantile: number; }
+interface Cfg {
+  lookback: number;
+  rebalDays: number;
+  quantile: number;
+}
 
 function simulate(series: Series[], dates: number[], cfg: Cfg): DailyRet[] {
   const out: DailyRet[] = [];
@@ -66,14 +84,20 @@ function simulate(series: Series[], dates: number[], cfg: Cfg): DailyRet[] {
       }
     }
 
-    if (longs.length === 0 || shorts.length === 0) { out.push({ t: tNext, r: 0 }); continue; }
+    if (longs.length === 0 || shorts.length === 0) {
+      out.push({ t: tNext, r: 0 });
+      continue;
+    }
     const leg = (arr: string[], dir: number) => {
-      let s = 0, n = 0;
+      let s = 0,
+        n = 0;
       for (const sym of arr) {
         const m = byName.get(sym)!;
-        const a = m.get(t), b = m.get(tNext);
+        const a = m.get(t),
+          b = m.get(tNext);
         if (a == null || b == null || a <= 0) continue;
-        s += dir * (b / a - 1); n += 1;
+        s += dir * (b / a - 1);
+        n += 1;
       }
       return n > 0 ? s / n : 0;
     };
@@ -101,15 +125,31 @@ function volTarget(rets: DailyRet[], win = 20): DailyRet[] {
   return out;
 }
 
-interface M { ann: number; sharpe: number; maxDd: number; n: number; }
+interface M {
+  ann: number;
+  sharpe: number;
+  maxDd: number;
+  n: number;
+}
 function metrics(rets: DailyRet[]): M {
   const a = rets.map((x) => x.r);
   if (a.length === 0) return { ann: 0, sharpe: 0, maxDd: 0, n: 0 };
-  let eq = 1, peak = 1, dd = 0;
-  for (const r of a) { eq *= 1 + r; peak = Math.max(peak, eq); dd = Math.max(dd, (peak - eq) / peak); }
+  let eq = 1,
+    peak = 1,
+    dd = 0;
+  for (const r of a) {
+    eq *= 1 + r;
+    peak = Math.max(peak, eq);
+    dd = Math.max(dd, (peak - eq) / peak);
+  }
   const m = a.reduce((s, x) => s + x, 0) / a.length;
   const sd = Math.sqrt(a.reduce((s, x) => s + (x - m) ** 2, 0) / a.length);
-  return { ann: m * 365 * 100, sharpe: sd > 0 ? (m / sd) * Math.sqrt(365) : 0, maxDd: dd * 100, n: a.length };
+  return {
+    ann: m * 365 * 100,
+    sharpe: sd > 0 ? (m / sd) * Math.sqrt(365) : 0,
+    maxDd: dd * 100,
+    n: a.length,
+  };
 }
 
 function fmtM(m: M): string {
@@ -125,26 +165,49 @@ async function main(): Promise<void> {
   for (const symbol of UNIVERSE) {
     try {
       const c = await fetchHistory(symbol, '1d', fromMs - 50 * DAY, toMs);
-      if (c.length < 200) { console.log(`  ${symbol}: мало истории (${c.length}д) — пропуск`); continue; }
-      series.push({ symbol, close: new Map(c.map((x: KlineCandle) => [x.openTime, x.close])) });
+      if (c.length < 200) {
+        console.log(`  ${symbol}: мало истории (${c.length}д) — пропуск`);
+        continue;
+      }
+      series.push({
+        symbol,
+        close: new Map(c.map((x: KlineCandle) => [x.openTime, x.close])),
+      });
     } catch (e) {
-      console.log(`  ${symbol}: ошибка — ${e instanceof Error ? e.message : String(e)}`);
+      console.log(
+        `  ${symbol}: ошибка — ${e instanceof Error ? e.message : String(e)}`,
+      );
     }
   }
-  const dates = [...new Set(series.flatMap((s) => [...s.close.keys()]))].sort((a, b) => a - b);
-  console.log(`\nСимволов: ${series.length}, дней: ${dates.length}, история ~${DAYS}д, OOS=${TEST_DAYS}д\n`);
+  const dates = [...new Set(series.flatMap((s) => [...s.close.keys()]))].sort(
+    (a, b) => a - b,
+  );
+  console.log(
+    `\nСимволов: ${series.length}, дней: ${dates.length}, история ~${DAYS}д, OOS=${TEST_DAYS}д\n`,
+  );
 
   // ── 1. Сетка робастности ────────────────────────────────────────────────
   console.log('='.repeat(84));
-  console.log('1) РОБАСТНОСТЬ (ячейка = конфиг). Edge должен держаться на большинстве, не в одной.');
+  console.log(
+    '1) РОБАСТНОСТЬ (ячейка = конфиг). Edge должен держаться на большинстве, не в одной.',
+  );
   console.log('='.repeat(84));
-  console.log(`${'lb / rebal / q'.padEnd(20)} ${'ВЕСЬ ПЕРИОД'.padEnd(26)} OOS (последние ${TEST_DAYS}д)`);
+  console.log(
+    `${'lb / rebal / q'.padEnd(20)} ${'ВЕСЬ ПЕРИОД'.padEnd(26)} OOS (последние ${TEST_DAYS}д)`,
+  );
   console.log('-'.repeat(84));
-  let posFull = 0, posOos = 0, total = 0;
+  let posFull = 0,
+    posOos = 0,
+    total = 0;
   const grid: Cfg[] = [];
+  // BT-9: сетка расширена вокруг боевой точки (lb21/rebal14/q0.33). rebalDays=15
+  // — из-за дрейфа каденции (находка F3), 21 — верхняя граница здравого смысла,
+  // quantile 0.4 — более широкая корзина. Это КАРТА УСТОЙЧИВОСТИ, а не повод
+  // перевыбрать конфиг: параметры зафиксированы валидацией (см. §0 плана BT).
   for (const lookback of [14, 21, 28, 42]) {
-    for (const rebalDays of [7, 14]) {
-      for (const quantile of [0.33, 0.25]) grid.push({ lookback, rebalDays, quantile });
+    for (const rebalDays of [7, 14, 15, 21]) {
+      for (const quantile of [0.4, 0.33, 0.25])
+        grid.push({ lookback, rebalDays, quantile });
     }
   }
   for (const cfg of grid) {
@@ -156,10 +219,14 @@ async function main(): Promise<void> {
     if (oos.ann > 0 && oos.sharpe > 0.5) posOos += 1;
     const tag = `lb${cfg.lookback} r${cfg.rebalDays} q${cfg.quantile}`;
     const mark = oos.ann > 0 && oos.sharpe > 0.5 && full.ann > 0 ? ' ✅' : '';
-    console.log(`${tag.padEnd(20)} ${fmtM(full).padEnd(26)} ${fmtM(oos)}${mark}`);
+    console.log(
+      `${tag.padEnd(20)} ${fmtM(full).padEnd(26)} ${fmtM(oos)}${mark}`,
+    );
   }
   console.log('-'.repeat(84));
-  console.log(`Положительных: весь период ${posFull}/${total}, OOS(Sharpe>0.5) ${posOos}/${total}`);
+  console.log(
+    `Положительных: весь период ${posFull}/${total}, OOS(Sharpe>0.5) ${posOos}/${total}`,
+  );
 
   // ── 2. Разбивка по годам (walk-forward стабильность) референс-конфига ──────
   const ref: Cfg = { lookback: 28, rebalDays: 7, quantile: 0.33 };
@@ -179,12 +246,20 @@ async function main(): Promise<void> {
 
   // ── 3. Vol-таргетинг vs без ───────────────────────────────────────────────
   console.log('\n' + '='.repeat(84));
-  console.log(`3) VOL-ТАРГЕТИНГ против крахов (референс-конфиг, цель ${(VOL_TARGET_ANN * 100).toFixed(0)}% год. vol, плечо ≤${LEV_CAP})`);
+  console.log(
+    `3) VOL-ТАРГЕТИНГ против крахов (референс-конфиг, цель ${(VOL_TARGET_ANN * 100).toFixed(0)}% год. vol, плечо ≤${LEV_CAP})`,
+  );
   console.log('='.repeat(84));
   const vt = volTarget(refRets);
-  console.log(`  без таргетинга:  весь ${fmtM(metrics(refRets))}   OOS ${fmtM(metrics(refRets.filter((x) => x.t >= splitMs)))}`);
-  console.log(`  с таргетингом:   весь ${fmtM(metrics(vt))}   OOS ${fmtM(metrics(vt.filter((x) => x.t >= splitMs)))}`);
-  console.log('\nВердикт печатается выше: смотри долю ✅ в сетке и знак по каждому году.');
+  console.log(
+    `  без таргетинга:  весь ${fmtM(metrics(refRets))}   OOS ${fmtM(metrics(refRets.filter((x) => x.t >= splitMs)))}`,
+  );
+  console.log(
+    `  с таргетингом:   весь ${fmtM(metrics(vt))}   OOS ${fmtM(metrics(vt.filter((x) => x.t >= splitMs)))}`,
+  );
+  console.log(
+    '\nВердикт печатается выше: смотри долю ✅ в сетке и знак по каждому году.',
+  );
 }
 
 void main();

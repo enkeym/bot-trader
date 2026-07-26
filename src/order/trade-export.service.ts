@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { asc, desc, eq, gte, or } from 'drizzle-orm';
+import { asc, eq, gte, or } from 'drizzle-orm';
 import { DrizzleService } from '../drizzle/drizzle.service';
 import {
   auditLog,
@@ -60,6 +60,11 @@ export type BotStateSnapshot = {
   filterInMarket: boolean;
   lastEquityMa: number | null;
   nextRebalanceAt: string | null;
+  /** Теневая корзина — вход crash-фильтра (HR-M6): без неё не сверить кривую strategyIndex. */
+  shadowLongs: string[];
+  shadowShorts: string[];
+  shadowBasketAt: string | null;
+  shadowPendingCost: number;
 } | null;
 
 /** Отправленный ордер (интент) — по нему видно, что и когда ушло на биржу. */
@@ -93,11 +98,19 @@ export type FuturesPositionExportRow = {
   fundingCollectedUsdt: number;
 };
 
-/** День кривой эквити стратегии — вход crash-фильтра (HR-M2). */
+/**
+ * День кривой эквити. Внимание на три разные величины (их нельзя путать в
+ * пост-анализе): `equityUsdt` — сырой счёт в USDT; `strategyIndex` — вход
+ * crash-фильтра (HR-M2, F8); `twrIndex` — вход circuit breaker, очищенный от
+ * пополнений/выводов (F4). `equityMa` — SMA ИМЕННО `strategyIndex`.
+ */
 export type StrategyEquityExportRow = {
   date: string;
   equityUsdt: number;
   equityMa: number | null;
+  strategyIndex: number | null;
+  twrIndex: number | null;
+  netContributedUsdt: number | null;
   inMarket: boolean;
   exposureApplied: number;
 };
@@ -294,16 +307,6 @@ export class TradeExportService {
     return lines.join('\n');
   }
 
-  /** Последние N дней кривой эквити — для /stats, без полной выгрузки. */
-  async recentEquity(days: number): Promise<StrategyEquityExportRow[]> {
-    const rows = await this.drizzle.db
-      .select()
-      .from(strategyEquityDaily)
-      .orderBy(desc(strategyEquityDaily.date))
-      .limit(Math.max(1, days));
-    return rows.reverse().map((r) => this.normalizeEquityDay(r));
-  }
-
   private normalizeOrder(r: {
     id: string;
     idempotencyKey: string;
@@ -356,6 +359,9 @@ export class TradeExportService {
       date: r.date.toISOString(),
       equityUsdt: r.equityUsdt,
       equityMa: r.equityMa,
+      strategyIndex: r.strategyIndex,
+      twrIndex: r.twrIndex,
+      netContributedUsdt: r.netContributedUsdt,
       inMarket: r.inMarket,
       exposureApplied: r.exposureApplied,
     };
@@ -405,6 +411,10 @@ export class TradeExportService {
           filterInMarket: boolean;
           lastEquityMa: number | null;
           nextRebalanceAt: Date | null;
+          shadowLongs: unknown;
+          shadowShorts: unknown;
+          shadowBasketAt: Date | null;
+          shadowPendingCost: number;
         }
       | undefined,
   ): BotStateSnapshot {
@@ -416,6 +426,10 @@ export class TradeExportService {
       filterInMarket: s.filterInMarket,
       lastEquityMa: s.lastEquityMa,
       nextRebalanceAt: s.nextRebalanceAt?.toISOString() ?? null,
+      shadowLongs: this.asStringArray(s.shadowLongs),
+      shadowShorts: this.asStringArray(s.shadowShorts),
+      shadowBasketAt: s.shadowBasketAt?.toISOString() ?? null,
+      shadowPendingCost: s.shadowPendingCost,
     };
   }
 

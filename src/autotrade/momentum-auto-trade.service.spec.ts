@@ -26,10 +26,14 @@ interface FakeState {
 interface FakeData {
   state: FakeState | null;
   openPositions: number;
-  /** Строки эквити; первая — та, что вернётся как «пик»/«последняя». */
+  /**
+   * Строки эквити; первая — та, что вернётся как «последняя». `twrIndex` —
+   * вход circuit breaker (F4): просадка считается по нему, а не по USDT.
+   */
   equity: Array<{
     equityUsdt: number;
     equityMa: number | null;
+    twrIndex?: number | null;
     createdAt: Date;
   }>;
 }
@@ -109,7 +113,10 @@ function makeRebalance(
 ): jest.Mocked<
   Pick<
     RebalanceService,
-    'dailyEquityUpdate' | 'executeRebalance' | 'closeAllPositions'
+    | 'dailyEquityUpdate'
+    | 'executeRebalance'
+    | 'closeAllPositions'
+    | 'topUpPortfolio'
   >
 > {
   return {
@@ -129,6 +136,7 @@ function makeRebalance(
       inMarket: true,
     }),
     closeAllPositions: jest.fn().mockResolvedValue([]),
+    topUpPortfolio: jest.fn().mockResolvedValue([]),
   } as never;
 }
 
@@ -232,7 +240,7 @@ describe('MomentumAutoTradeService — дневной тик', () => {
     expect(rebalance.executeRebalance).not.toHaveBeenCalled();
   });
 
-  it('срок ребаланса не наступил — портфель не трогаем', async () => {
+  it('срок ребаланса не наступил — корзину не пересчитываем, но доводим портфель (F2)', async () => {
     const rebalance = makeRebalance();
     const { svc } = build(
       {
@@ -245,6 +253,9 @@ describe('MomentumAutoTradeService — дневной тик', () => {
     );
     await svc.dailyTick();
     expect(rebalance.executeRebalance).not.toHaveBeenCalled();
+    // Доводка — это не новая корзина, а добор ног прежнего ребаланса,
+    // упавших при исполнении: без неё портфель две недели ненейтрален.
+    expect(rebalance.topUpPortfolio).toHaveBeenCalledTimes(1);
   });
 
   it('первый запуск (nextRebalanceAt пуст) ребалансирует сразу', async () => {
@@ -269,15 +280,23 @@ describe('MomentumAutoTradeService — дневной тик', () => {
 });
 
 describe('MomentumAutoTradeService — circuit breaker', () => {
-  const peak = (equityUsdt: number) => [
-    { equityUsdt, equityMa: null, createdAt: new Date() },
-  ];
+  /**
+   * Кривая для breaker — именно TWR-индекс (F4). Порядок как у запроса:
+   * первый элемент — самая свежая точка.
+   */
+  const curve = (indices: number[], equityUsdt = 1000) =>
+    indices.map((twrIndex) => ({
+      equityUsdt,
+      equityMa: null,
+      twrIndex,
+      createdAt: new Date(),
+    }));
 
   it('просадка выше лимита закрывает позиции и блокирует входы', async () => {
-    // Пик 1000, текущая 700 → просадка 30% при лимите 20%.
+    // Пик индекса 1.0, текущий 0.7 → просадка 30% при лимите 20%.
     const rebalance = makeRebalance({ equityUsdt: 700 });
     const { svc, updates } = build(
-      { openPositions: 4, equity: peak(1000) },
+      { openPositions: 4, equity: curve([0.7, 1.0]) },
       rebalance,
     );
     await svc.dailyTick();
@@ -291,7 +310,21 @@ describe('MomentumAutoTradeService — circuit breaker', () => {
   it('просадка в пределах лимита ничего не блокирует', async () => {
     const rebalance = makeRebalance({ equityUsdt: 900 });
     const { svc, updates } = build(
-      { openPositions: 4, equity: peak(1000) },
+      { openPositions: 4, equity: curve([0.9, 1.0]) },
+      rebalance,
+    );
+    await svc.dailyTick();
+    expect(rebalance.closeAllPositions).not.toHaveBeenCalled();
+    expect(updates.some((u) => u.blockedReason === 'equity_drawdown')).toBe(
+      false,
+    );
+  });
+
+  it('вывод денег не дёргает breaker: смотрим на TWR, а не на USDT (F4)', async () => {
+    // Эквити упала с 1000 до 400 — но из-за вывода, а не убытка: TWR не упал.
+    const rebalance = makeRebalance({ equityUsdt: 400 });
+    const { svc, updates } = build(
+      { openPositions: 4, equity: curve([1.01, 1.0], 400) },
       rebalance,
     );
     await svc.dailyTick();
@@ -307,7 +340,7 @@ describe('MomentumAutoTradeService — circuit breaker', () => {
       {
         state: state({ blockedReason: 'equity_drawdown' }),
         openPositions: 4,
-        equity: peak(1000),
+        equity: curve([0.5, 1.0]),
       },
       rebalance,
     );
@@ -318,7 +351,7 @@ describe('MomentumAutoTradeService — circuit breaker', () => {
   it('лимит 0 = выключен', async () => {
     const rebalance = makeRebalance({ equityUsdt: 100 });
     const { svc } = build(
-      { openPositions: 4, equity: peak(1000) },
+      { openPositions: 4, equity: curve([0.1, 1.0]) },
       rebalance,
       0,
     );

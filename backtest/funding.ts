@@ -1,7 +1,5 @@
-import axios from 'axios';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { SYMBOLS } from './bt-config';
+import { fetchFunding, type Funding } from './funding-history';
 
 /**
  * Бэктест funding-rate arbitrage (дельта-нейтральный carry).
@@ -20,51 +18,6 @@ import { SYMBOLS } from './bt-config';
 
 const DAYS = Number(process.env.BT_DAYS ?? 365);
 const ROUNDTRIP_COST = Number(process.env.FA_ROUNDTRIP_COST ?? 0.003); // 0.30% обе ноги in+out
-const CACHE_DIR = join(__dirname, '.cache');
-const FAPI = 'https://fapi.binance.com';
-
-interface Funding {
-  t: number;
-  rate: number;
-}
-
-async function fetchFunding(symbol: string, fromMs: number, toMs: number): Promise<Funding[] | null> {
-  if (!existsSync(CACHE_DIR)) mkdirSync(CACHE_DIR, { recursive: true });
-  const cacheFile = join(CACHE_DIR, `funding-${symbol}-${fromMs}-${toMs}.json`);
-  if (existsSync(cacheFile)) return JSON.parse(readFileSync(cacheFile, 'utf8')) as Funding[];
-
-  const out: Funding[] = [];
-  let cursor = fromMs;
-  let guard = 0;
-  try {
-    while (cursor < toMs && guard < 60) {
-      guard += 1;
-      const res = await axios.get(`${FAPI}/fapi/v1/fundingRate`, {
-        params: { symbol, startTime: cursor, limit: 1000 },
-        timeout: 20_000,
-        validateStatus: () => true,
-      });
-      if (res.status !== 200 || !Array.isArray(res.data)) return null;
-      const page = res.data as Array<{ fundingTime: number; fundingRate: string }>;
-      if (page.length === 0) break;
-      for (const r of page) {
-        if (r.fundingTime <= toMs) out.push({ t: r.fundingTime, rate: Number(r.fundingRate) });
-      }
-      const last = page[page.length - 1].fundingTime;
-      if (last <= cursor) break;
-      cursor = last + 1;
-      await new Promise((r) => setTimeout(r, 200));
-    }
-  } catch {
-    return null;
-  }
-  if (out.length === 0) return null;
-  const byT = new Map<number, Funding>();
-  for (const f of out) byT.set(f.t, f);
-  const sorted = [...byT.values()].sort((a, b) => a.t - b.t);
-  writeFileSync(cacheFile, JSON.stringify(sorted));
-  return sorted;
-}
 
 interface PolicyResult {
   netOnCapitalPct: number; // за весь период, на капитал (÷2)
@@ -93,7 +46,9 @@ function policyRegime(fund: Funding[]): PolicyResult {
   let flips = 0;
   for (let i = 0; i < fund.length; i += 1) {
     const from = Math.max(0, i - win);
-    const avg = fund.slice(from, i).reduce((s, f) => s + f.rate, 0) / Math.max(1, i - from);
+    const avg =
+      fund.slice(from, i).reduce((s, f) => s + f.rate, 0) /
+      Math.max(1, i - from);
     const want: boolean = inPos ? avg > -0.00002 : avg > 0.00003; // гистерезис
     if (want !== inPos) {
       flips += 1;
@@ -104,7 +59,12 @@ function policyRegime(fund: Funding[]): PolicyResult {
   return summarize(rets, ROUNDTRIP_COST * flips, flips, fund.length);
 }
 
-function summarize(rets: number[], totalCost: number, flips: number, periods: number): PolicyResult {
+function summarize(
+  rets: number[],
+  totalCost: number,
+  flips: number,
+  periods: number,
+): PolicyResult {
   // доход на нотионал за период (в долях), минус издержки; на капитал = ÷2
   const gross = rets.reduce((s, x) => s + x, 0);
   const netNotional = gross - totalCost;
@@ -114,13 +74,16 @@ function summarize(rets: number[], totalCost: number, flips: number, periods: nu
   // Sharpe по 8ч-доходностям на капитал
   const perCap = rets.map((x) => x / 2);
   const mean = perCap.reduce((s, x) => s + x, 0) / (perCap.length || 1);
-  const varr = perCap.reduce((s, x) => s + (x - mean) ** 2, 0) / (perCap.length || 1);
+  const varr =
+    perCap.reduce((s, x) => s + (x - mean) ** 2, 0) / (perCap.length || 1);
   const sd = Math.sqrt(varr);
   const periodsPerYear = (365 * 24) / 8;
   const sharpe = sd > 0 ? (mean / sd) * Math.sqrt(periodsPerYear) : 0;
 
   // эквити-кривая на капитал для max DD
-  let eq = 1, peak = 1, dd = 0;
+  let eq = 1,
+    peak = 1,
+    dd = 0;
   for (const x of perCap) {
     eq *= 1 + x;
     peak = Math.max(peak, eq);
@@ -143,8 +106,12 @@ async function main(): Promise<void> {
   const universe = ['BTCUSDT', 'ETHUSDT', ...SYMBOLS];
   const seen = new Set<string>();
 
-  console.log(`Funding-arb бэктест: ${DAYS}д, комиссия роундтрип ${(ROUNDTRIP_COST * 100).toFixed(2)}% (обе ноги in+out)\n`);
-  console.log(`${'символ'.padEnd(11)} ${'ALWAYS-ON: год%   Sharpe  maxDD  %fund>0'.padEnd(42)} REGIME: год%   Sharpe  maxDD  flips`);
+  console.log(
+    `Funding-arb бэктест: ${DAYS}д, комиссия роундтрип ${(ROUNDTRIP_COST * 100).toFixed(2)}% (обе ноги in+out)\n`,
+  );
+  console.log(
+    `${'символ'.padEnd(11)} ${'ALWAYS-ON: год%   Sharpe  maxDD  %fund>0'.padEnd(42)} REGIME: год%   Sharpe  maxDD  flips`,
+  );
   console.log('-'.repeat(96));
 
   const rowsAlways: number[] = [];
@@ -168,10 +135,15 @@ async function main(): Promise<void> {
         `${(fmt(r.annualizedPct) + '%').padStart(8)}  ${r.sharpe.toFixed(2).padStart(5)}  ${r.maxDdPct.toFixed(1).padStart(5)}%  ${String(r.flips).padStart(4)}`,
     );
   }
-  const avg = (a: number[]) => (a.length ? a.reduce((s, x) => s + x, 0) / a.length : 0);
+  const avg = (a: number[]) =>
+    a.length ? a.reduce((s, x) => s + x, 0) / a.length : 0;
   console.log('-'.repeat(96));
-  console.log(`СРЕДНЕЕ по портфелю:  always-on ${avg(rowsAlways).toFixed(1)}%/год   regime ${avg(rowsRegime).toFixed(1)}%/год  (доход на капитал, net комиссий)`);
-  console.log('\nПримечание: доход на капитал = 2× нотионала (спот+маржа). Реальный базис-дрейф на входе/выходе не учтён.');
+  console.log(
+    `СРЕДНЕЕ по портфелю:  always-on ${avg(rowsAlways).toFixed(1)}%/год   regime ${avg(rowsRegime).toFixed(1)}%/год  (доход на капитал, net комиссий)`,
+  );
+  console.log(
+    '\nПримечание: доход на капитал = 2× нотионала (спот+маржа). Реальный базис-дрейф на входе/выходе не учтён.',
+  );
 }
 
 void main();

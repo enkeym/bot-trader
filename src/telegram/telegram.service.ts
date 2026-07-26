@@ -172,7 +172,11 @@ export class TelegramService
         .row()
         .text('🗓 Неделя', 'export:week')
         .row()
-        .text('🗓 Месяц', 'export:month');
+        .text('🗓 Месяц', 'export:month')
+        .row()
+        // Форвард-тест длится дольше месяца — для итогового анализа нужна
+        // выгрузка без нижней границы, иначе первые недели теста отрежутся.
+        .text('🗄 Всё время', 'export:all');
       await ctx.reply('Период выгрузки:', { reply_markup: kb });
     };
 
@@ -590,10 +594,10 @@ export class TelegramService
       month: 30 * 24 * 60 * 60 * 1000,
     };
     const ms = periodMs[period];
-    if (ms == null) return;
+    if (ms == null && period !== 'all') return;
     // Меню выбора периода больше не нужно — убираем, чтобы не копилось в чате.
     await ctx.deleteMessage().catch(() => {});
-    const since = new Date(Date.now() - ms);
+    const since = ms == null ? undefined : new Date(Date.now() - ms);
 
     const maxRows = 5000;
     const bundle = await this.tradeExport.buildBundle({ maxRows, since });
@@ -782,12 +786,6 @@ export class TelegramService
     this.claimedUpdateIdsLocal.add(updateId);
     setTimeout(() => this.claimedUpdateIdsLocal.delete(updateId), 600_000);
     return true;
-  }
-
-  async sendAlert(text: string) {
-    const chatId = this.config.get<string>('telegramAlertChatId');
-    if (!this.bot || !chatId) return;
-    await this.bot.api.sendMessage(chatId, clip(text));
   }
 
   private async upsertUser(ctx: Context) {

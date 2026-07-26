@@ -168,7 +168,8 @@ make prepare-live
 | `MOM_EQUITY_MA_DAYS`, `MOM_FILTER_FLOOR` | crash-фильтр: длина SMA и экспозиция ниже неё |
 | `MOM_GROSS_EXPOSURE`, `MOM_MAX_LEVERAGE` | гросс как доля эквити и потолок плеча |
 | `MOM_MIN_LEG_NOTIONAL_USDT` | порог ноги; ниже реального минимума биржи ставить нельзя |
-| `MOM_MAX_EQUITY_DRAWDOWN_PCT` | circuit breaker по просадке от пика |
+| `MOM_MAX_EQUITY_DRAWDOWN_PCT` | circuit breaker по просадке от пика TWR-кривой (25) |
+| `MOM_LIQUIDATION_ALERT_PCT` | алерт при сближении марк-цены с ликвидацией (15; 0 = выкл) |
 | `FUTURES_EXECUTION_MODE` | `PAPER` / `TESTNET` / `LIVE` |
 | `MEXC_FUTURES_API_KEY`, `MEXC_FUTURES_API_SECRET` | ключи contract API |
 

@@ -335,7 +335,22 @@ audit `leg_below_min`.
    срок ребаланса, позиции с PnL и **предупреждение о перекосе ног** (>5%
    нотионала — портфель больше не долларно-нейтрален). `/history` — закрытые
    позиции и журнал ребалансов.
-10. **Фазы 4→6** (testnet → paper-forward ≥4 нед → live микро) по плану миграции.
+10. ✅ **Закрытие пробелов бэктеста BT-1…BT-9** — СДЕЛАНО 2026-07-26
+    (`docs/STRATEGY_BACKTEST_GAPS_PLAN.md`). Новые файлы: `momentum-detailed.ts`
+    (общий движок с holdings и опциями исполнения + `assertParityWithCore`),
+    `funding-history.ts`, `mexc-specs.ts` + снапшот `mexc-contract-specs.json`,
+    скрипты `momentum-funding/execution/montecarlo/phase/discrete/venue-check/
+    longhistory.ts`. Один гейт (BT-3) провален → `MOM_MAX_EQUITY_DRAWDOWN_PCT`
+    20 → 25.
+11. ✅ **Долги аудита закрыты** — СДЕЛАНО 2026-07-26: F2 (`topUpPortfolio`),
+    F4 (TWR-кривая для breaker), **F8** (теневая кривая стратегии как вход
+    crash-фильтра — фильтр запирал бота в кэше навсегда), фандинг
+    (`accrueFunding`), алерт ликвидации (`checkLiquidationDistance`).
+    Миграция `0012_shadow_equity.sql`: `StrategyEquityDaily.strategyIndex/
+    twrIndex/netContributedUsdt`, `BotState.shadowLongs/shadowShorts/
+    shadowBasketAt/shadowPendingCost`, `FuturesPosition.lastFundingAt`.
+    Тесты дневного тика — `src/order/rebalance-tick.spec.ts` (12 тестов).
+12. **Фазы 4→6** (testnet → paper-forward ≥4 нед → live микро) по плану миграции.
 
 Каждый шаг — `nest build` зелёный + затронутые тесты. Не переходить к живым ордерам,
 пока не пройдены parity (✅ пройден), testnet (шаг 5–7) и форвард (Фаза 5 плана).

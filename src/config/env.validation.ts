@@ -80,6 +80,16 @@ class EnvironmentVariables {
   @Min(0)
   FX_CACHE_TTL_SEC?: number;
 
+  /** URL публичного JSON-эндпоинта курса USDT/RUB (пусто = статический курс). */
+  @IsOptional()
+  @IsString()
+  FX_USDT_RUB_URL?: string;
+
+  /** Имя числового поля курса в ответе эндпоинта выше. */
+  @IsOptional()
+  @IsString()
+  FX_USDT_RUB_FIELD?: string;
+
   @IsOptional()
   @IsNumber()
   @Min(0)
@@ -157,6 +167,12 @@ class EnvironmentVariables {
   @Min(0)
   MOM_MIN_LEG_NOTIONAL_USDT?: number;
 
+  /** Дистанция до ликвидации (%), ниже которой пишется алерт. 0 = выкл. */
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  MOM_LIQUIDATION_ALERT_PCT?: number;
+
   @IsOptional()
   @IsNumber()
   @Min(0)
@@ -202,6 +218,7 @@ export function validateEnv(config: Record<string, unknown>) {
     'MOM_TAKER_FEE_PCT',
     'MOM_MIN_LEG_NOTIONAL_USDT',
     'MOM_MAX_EQUITY_DRAWDOWN_PCT',
+    'MOM_LIQUIDATION_ALERT_PCT',
   ] as const;
   for (const k of numeric) {
     // Пустое значение (`KEY=` в .env) — это «не задано», а не 0 и не NaN.
