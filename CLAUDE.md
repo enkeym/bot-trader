@@ -11,6 +11,8 @@
 доказано бэктестом) на **cross-sectional momentum на фьючерсе** (полная замена,
 биржа MEXC futures). Целевая стратегия — `docs/STRATEGY.md`. Пошаговый план,
 карта keep/cut/replace, фазы и гейты — `docs/STRATEGY_MOMENTUM_MIGRATION_PLAN.md`.
+**Единый актуальный список ОСТАВШИХСЯ работ до прода — `docs/PROD_LAUNCH_PLAN.md`**
+(итог аудита 2026-07-26; три прежних плана выполнены и остаются историей решений).
 Референс-числа и оракул — `backtest/`. Память проекта —
 `~/.claude/projects/-home-enkeym-main-trader/memory/` (см.
 `trader-backtest-harness-and-negative-edge`).
@@ -57,8 +59,10 @@
 
 `make clean-data`/`prepare-live` делают `TRUNCATE` по **явному списку**. Новые
 momentum-таблицы уже добавлены и в `Makefile`, и в `TradeExportService.buildBundle`
-(2026-07-25): `FuturesPosition, StrategyEquityDaily, RebalanceLog`. `SpotPosition`
-и `AiDecision` уйдут оттуда вместе с удалением спот-кода. Новая
+(2026-07-25): `FuturesPosition, StrategyEquityDaily, RebalanceLog`; `SpotPosition`/
+`AiDecision` удалены вместе со спот-кодом (миграция `0011_drop_spot.sql`).
+Сверка 2026-07-26: TRUNCATE-список совпадает со схемой один в один — все 8 таблиц
+`schema.ts`; служебная `__drizzle_migrations` не чистится намеренно. Новая
 stateful-таблица (состояние портфеля/эквити/ребалансов) → добавь в оба места, иначе
 вайп перед go-live оставит призрачные данные (прецедент: `SpotPosition`).
 Особо опасна `StrategyEquityDaily`: непочищенная кривая от тестового прогона
