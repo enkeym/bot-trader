@@ -173,7 +173,9 @@ function withdrawalInput(
   return {
     equityUsdt: 1300,
     peakEquityUsdt: 1300,
-    minWorkingBankUsdt: 600,
+    // «Голый» математический пол (как возвращает autoTrade.minWorkingBankUsdt) —
+    // отчёт сам удваивает его до практического минимума (docs/STRATEGY.md §1).
+    minWorkingBankUsdt: 300,
     maxDrawdownPercent: 25,
     drawdownPercent: 0,
     totalWithdrawnUsdt: 0,
@@ -223,6 +225,15 @@ describe('formatWithdrawalReport', () => {
       withdrawalInput({ maxDrawdownPercent: 0 }),
     );
     expect(text).toContain('857,14 USDT');
+  });
+
+  it('буфер считается от практического минимума (×2 от голого пола), а не от голого пола', () => {
+    // bare=300 → practical=600 → buffer = 600/0.75 = 800, а не 300/0.75=400.
+    const text = formatWithdrawalReport(
+      withdrawalInput({ minWorkingBankUsdt: 300 }),
+    );
+    expect(text).toContain('(Буфер 800,00 USDT)');
+    expect(text).not.toContain('(Буфер 400,00 USDT)');
   });
 
   it('банк на пике, но ниже буфера — вывод 0, а не отрицательное число', () => {

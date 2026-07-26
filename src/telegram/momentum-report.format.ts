@@ -191,7 +191,18 @@ export function formatWithdrawalReport(p: WithdrawalReportInput): string {
   // доходить до 30%), а не притворяемся, что просадок не бывает.
   const drawdownLimitPercent =
     p.maxDrawdownPercent > 0 ? p.maxDrawdownPercent : 30;
-  const buffer = p.minWorkingBankUsdt / (1 - drawdownLimitPercent / 100);
+  // `minWorkingBankUsdt` — голый математический пол (2×k×минНога/гросс), на
+  // котором каждая нога сидит РОВНО на минимуме и держится только пока цена
+  // не шевельнётся. docs/STRATEGY.md §1 сам называет его «без запаса» и
+  // выводит практический минимум как тот же пол при вдвое консервативном
+  // grossExposure (0.5 вместо 1.0) — то есть ×2 от голого пола ($297 → $594,
+  // это и есть заявленные «практические $500–600»). Буфер вывода обязан
+  // защищать именно этот практический минимум, а не голый пол — иначе вывод
+  // может оставить банк ровно на грани, где округление контрактов или
+  // движение цены между ребалансами уронит ногу ниже min notional ещё до
+  // всякой просадки.
+  const practicalMinBankUsdt = p.minWorkingBankUsdt * 2;
+  const buffer = practicalMinBankUsdt / (1 - drawdownLimitPercent / 100);
   const safeWithdrawal = Math.max(0, p.equityUsdt - buffer);
   // Банк ниже своего пика — сейчас идёт просадка, выводить не время, даже
   // если формально буфер ещё не пробит и SafeWithdrawal больше нуля.
