@@ -16,6 +16,7 @@ import { MexcFuturesService } from '../mexc/mexc-futures.service';
 import {
   formatHistoryReport,
   formatPortfolioReport,
+  formatWithdrawalReport,
   type ReportPosition,
 } from './momentum-report.format';
 import { CapitalService } from '../capital/capital.service';
@@ -38,6 +39,7 @@ import {
   BTN_MARKET,
   BTN_STATS,
   BTN_TICK,
+  BTN_WITHDRAW,
   mainKeyboardLayout,
 } from './telegram-buttons.const';
 
@@ -130,6 +132,16 @@ export class TelegramService
         reply_markup: await this.mainKeyboardForUser(ctx),
       });
     };
+    const withdrawHandler = async (ctx: Context) => {
+      if (!this.isTelegramAdmin(ctx)) return;
+      const text = await this.buildWithdrawalReport();
+      // parse_mode: 'HTML' — только для этого отчёта: Telegram не красит текст,
+      // жирный шрифт + 🟢 в formatWithdrawalReport требуют HTML-разметки.
+      await ctx.reply(clip(text), {
+        parse_mode: 'HTML',
+        reply_markup: await this.mainKeyboardForUser(ctx),
+      });
+    };
 
     this.bot.command('start', async (ctx) => {
       if (!this.isTelegramAdmin(ctx)) return;
@@ -164,6 +176,15 @@ export class TelegramService
           ctx.hasText(BTN_HISTORY),
       )
       .use(historyHandler);
+
+    this.bot
+      .filter(
+        (ctx) =>
+          ctx.hasCommand('withdraw') ||
+          ctx.hasCommand('вывод') ||
+          ctx.hasText(BTN_WITHDRAW),
+      )
+      .use(withdrawHandler);
 
     const exportHandler = async (ctx: Context) => {
       if (!this.isTelegramAdmin(ctx)) return;
@@ -445,6 +466,25 @@ export class TelegramService
       executionMode:
         this.config.get<string>('futures.executionMode') ?? 'PAPER',
       positions: reportPositions,
+    });
+  }
+
+  /** `/withdraw` — буфер под просадку и сумма, доступная к безопасному выводу. */
+  private async buildWithdrawalReport(): Promise<string> {
+    const [momentum, snapshot] = await Promise.all([
+      this.autoTrade.getStatus(),
+      this.capital.getSnapshot(),
+    ]);
+    return formatWithdrawalReport({
+      // Тот же приоритет источника эквити, что в /stats: биржа (с нереализованным
+      // PnL), иначе последняя точка собственной кривой стратегии.
+      equityUsdt: snapshot.equityUsdt ?? momentum.equityUsdt,
+      peakEquityUsdt: momentum.peakEquityUsdt,
+      minWorkingBankUsdt: this.autoTrade.minWorkingBankUsdt,
+      maxDrawdownPercent:
+        this.config.get<number>('momentum.maxEquityDrawdownPercent') ?? 0,
+      drawdownPercent: momentum.drawdownPercent,
+      totalWithdrawnUsdt: snapshot.summary.withdrawalsUsdt,
     });
   }
 

@@ -14,6 +14,7 @@ export const BTN_AUTO_UNBLOCK = '🔓 Разблокировать (ввести
 /** Полная остановка без разблокировки: тот же setEnabled(false), другая подпись для BLOCKED. */
 export const BTN_AUTO_STOP = '⛔ Остановить полностью';
 export const BTN_MARKET = '📈 Рынок';
+export const BTN_WITHDRAW = '💵 Буфер и вывод';
 /**
  * Ручной запуск дневного тика вне расписания (00:05 UTC) — не ждать до следующего cron.
  *
@@ -43,6 +44,7 @@ export function mainKeyboardLayout(p: {
   if (!p.isAdmin) return rows;
 
   rows.push([BTN_EXPORT, BTN_MARKET]);
+  rows.push([BTN_WITHDRAW]);
   if (p.state === 'OFF') {
     rows.push([BTN_AUTO_ON]);
     // Кнопка отмены — только пока реально идёт диалог ввода банка (после «▶️»),
