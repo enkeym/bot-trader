@@ -37,6 +37,7 @@ import {
   BTN_EXPORT,
   BTN_HISTORY,
   BTN_MARKET,
+  BTN_RECONCILE_BANK,
   BTN_STATS,
   BTN_TICK,
   BTN_WITHDRAW,
@@ -185,6 +186,23 @@ export class TelegramService
           ctx.hasText(BTN_WITHDRAW),
       )
       .use(withdrawHandler);
+
+    // Пересверка банка без переключения автоторговли (BTN_RECONCILE_BANK) —
+    // тот же диалог, что и «Включить автоторговлю», но доступен, пока бот уже
+    // работает: иначе крупный вывод посреди работы стратегии некуда
+    // задекларировать без остановки бота (setEnabled внутри commitBank всё
+    // равно безопасен — если автоторговля уже ON, он просто подтверждает это).
+    this.bot
+      .filter(
+        (ctx) =>
+          ctx.hasCommand('bank') ||
+          ctx.hasCommand('банк') ||
+          ctx.hasText(BTN_RECONCILE_BANK),
+      )
+      .use(async (ctx) => {
+        if (!this.isTelegramAdmin(ctx)) return;
+        await this.startBankPrompt(ctx);
+      });
 
     const exportHandler = async (ctx: Context) => {
       if (!this.isTelegramAdmin(ctx)) return;
@@ -485,6 +503,7 @@ export class TelegramService
         this.config.get<number>('momentum.maxEquityDrawdownPercent') ?? 0,
       drawdownPercent: momentum.drawdownPercent,
       totalWithdrawnUsdt: snapshot.summary.withdrawalsUsdt,
+      netContributedUsdt: snapshot.summary.netContributedUsdt,
     });
   }
 

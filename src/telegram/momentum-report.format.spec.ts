@@ -179,23 +179,55 @@ function withdrawalInput(
     maxDrawdownPercent: 25,
     drawdownPercent: 0,
     totalWithdrawnUsdt: 0,
+    netContributedUsdt: 1000,
     ...over,
   };
 }
 
 describe('formatWithdrawalReport', () => {
   it('считает буферную сумму и доступный вывод, без формулы в тексте', () => {
-    // Buffer = 600 / (1 − 0.25) = 800; SafeWithdrawal = 1300 − 800 = 500.
+    // Buffer = 600 / (1 − 0.25) = 800; SafeWithdrawal = 1300 − 800 = 500;
+    // netContributed = 1000 → profit = 300; recommended = min(500, 300) = 300.
     const text = formatWithdrawalReport(withdrawalInput());
-    expect(text).toContain('Доступно к выводу');
+    expect(text).toContain('Доступный вывод');
     expect(text).toContain('Банк сейчас:');
     expect(text).toContain('(Буфер 800,00 USDT)');
-    expect(text).toContain('Можно вывести сейчас: 500,00 USDT');
+    expect(text).toContain('Безопасно от просадки: 500,00 USDT');
+    expect(text).toContain('Чистая прибыль (без тела депозита): 300,00 USDT');
+    expect(text).toContain('Рекомендуется к выводу: 300,00 USDT');
     expect(text).toContain('Процент просадки: 0,0%');
     expect(text).not.toContain('(ВЫВОД НЕ РЕКОМЕНДУЕТСЯ)');
     expect(text).not.toContain('÷');
     expect(text).not.toContain('Формула');
     expect(text).not.toContain('circuit breaker');
+  });
+
+  it('рекомендация не превышает буфер, даже если прибыль больше', () => {
+    // netContributed = 600 → profit = 900; SafeWithdrawal = 1500 − 800 = 700.
+    // Буфер защищает от просадки сильнее, чем позволяет чистая прибыль.
+    const text = formatWithdrawalReport(
+      withdrawalInput({
+        equityUsdt: 1500,
+        peakEquityUsdt: 1500,
+        netContributedUsdt: 600,
+      }),
+    );
+    expect(text).toContain('Чистая прибыль (без тела депозита): 900,00 USDT');
+    expect(text).toContain('Рекомендуется к выводу: 700,00 USDT');
+  });
+
+  it('рекомендация не превышает чистую прибыль, даже если буфер позволяет больше', () => {
+    // netContributed = 1400 → profit = 100; SafeWithdrawal = 1500 − 800 = 700.
+    // Прибыль меньше буфера — вывод не должен трогать вложенное тело депозита.
+    const text = formatWithdrawalReport(
+      withdrawalInput({
+        equityUsdt: 1500,
+        peakEquityUsdt: 1500,
+        netContributedUsdt: 1400,
+      }),
+    );
+    expect(text).toContain('Безопасно от просадки: 700,00 USDT');
+    expect(text).toContain('Рекомендуется к выводу: 100,00 USDT');
   });
 
   it('банк ниже пика — процент просадки помечен «ВЫВОД НЕ РЕКОМЕНДУЕТСЯ», сумма и история скрыты', () => {
@@ -241,13 +273,11 @@ describe('formatWithdrawalReport', () => {
     const text = formatWithdrawalReport(
       withdrawalInput({ equityUsdt: 700, peakEquityUsdt: 700 }),
     );
-    expect(text).toContain('Можно вывести сейчас: 0,00 USDT');
+    expect(text).toContain('Рекомендуется к выводу: 0,00 USDT');
   });
 
   it('недоступная эквити не превращается в 0', () => {
-    const text = formatWithdrawalReport(
-      withdrawalInput({ equityUsdt: null }),
-    );
+    const text = formatWithdrawalReport(withdrawalInput({ equityUsdt: null }));
     expect(text).toContain('недоступна');
   });
 });

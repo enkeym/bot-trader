@@ -44,6 +44,8 @@ export interface WithdrawalReportInput {
   drawdownPercent: number | null;
   /** `CapitalSummary.withdrawalsUsdt` — сколько уже выведено с первой записи банка. */
   totalWithdrawnUsdt: number;
+  /** `CapitalSummary.netContributedUsdt` — вложено − выведено; база для расчёта чистой прибыли (capitalPnl). */
+  netContributedUsdt: number;
 }
 
 /** Закрытая позиция для истории. */
@@ -102,7 +104,7 @@ export function formatPortfolioReport(p: PortfolioReportInput): string {
       ? (pnl / p.netContributedUsdt) * 100
       : null;
   lines.push(
-    `📈 Прибыль: ${signed(pnl)} USDT${pnlPct != null ? ` (${signed(pnlPct)}%)` : ''} · реализовано ${signed(p.realizedPnlUsdt)}`,
+    `📈 Прибыль: ${pnlDot(pnl)}${signed(pnl)} USDT${pnlPct != null ? ` (${signed(pnlPct)}%)` : ''} · реализовано ${signed(p.realizedPnlUsdt)}`,
   );
   if (p.peakEquityUsdt != null && p.drawdownPercent != null) {
     lines.push(
@@ -132,7 +134,7 @@ export function formatPortfolioReport(p: PortfolioReportInput): string {
     const pnlPos = positionPnlUsdt(pos);
     lines.push(
       `  ${pos.side === 'short' ? '🔻' : '🔺'} ${pos.symbol} · ${fmtNum(pos.contracts, 0)} конт. · ` +
-        `${fmt(pos.notionalUsdt)} USDT · ${pnlPos == null ? 'PnL н/д' : `${signed(pnlPos)} USDT`}`,
+        `${fmt(pos.notionalUsdt)} USDT · ${pnlPos == null ? 'PnL н/д' : `${pnlDot(pnlPos)}${signed(pnlPos)} USDT`}`,
     );
   }
   return lines.join('\n');
@@ -178,7 +180,7 @@ export function formatHistoryReport(p: HistoryReportInput): string {
  */
 export function formatWithdrawalReport(p: WithdrawalReportInput): string {
   const lines: string[] = [];
-  lines.push('💵 <b>Доступно к выводу</b>');
+  lines.push('💸 <b>Доступный вывод</b>');
 
   if (p.equityUsdt == null) {
     lines.push('');
@@ -204,9 +206,17 @@ export function formatWithdrawalReport(p: WithdrawalReportInput): string {
   const practicalMinBankUsdt = p.minWorkingBankUsdt * 2;
   const buffer = practicalMinBankUsdt / (1 - drawdownLimitPercent / 100);
   const safeWithdrawal = Math.max(0, p.equityUsdt - buffer);
+  // Заработок сверх вложенного (netContributed, тот же расчёт что capitalPnl):
+  // вывод именно этой суммы не трогает тело депозита — рабочий капитал
+  // стратегии остаётся на уровне довнесённого, а не сокращается.
+  const profitUsdt = Math.max(0, p.equityUsdt - p.netContributedUsdt);
+  // Рекомендация — меньшее из двух: нельзя вывести больше, чем позволяет буфер
+  // под будущую просадку, и нельзя вывести больше, чем реально заработано.
+  const recommendedWithdrawal = Math.min(safeWithdrawal, profitUsdt);
   // Банк ниже своего пика — сейчас идёт просадка, выводить не время, даже
   // если формально буфер ещё не пробит и SafeWithdrawal больше нуля.
-  const inDrawdown = p.peakEquityUsdt != null && p.equityUsdt < p.peakEquityUsdt;
+  const inDrawdown =
+    p.peakEquityUsdt != null && p.equityUsdt < p.peakEquityUsdt;
 
   lines.push('');
   lines.push(
@@ -225,12 +235,25 @@ export function formatWithdrawalReport(p: WithdrawalReportInput): string {
   // вывести») и историю выводов здесь только вводило бы в соблазн вывести
   // именно сейчас, поэтому блок скрывается целиком.
   if (inDrawdown) {
-    lines.push('Вывод сейчас не рекомендуется — дождитесь нового максимума банка.');
+    lines.push(
+      'Вывод сейчас не рекомендуется — дождитесь нового максимума банка.',
+    );
   } else {
-    lines.push(`🟢 <b>Можно вывести сейчас: ${fmt(safeWithdrawal)} USDT</b>`);
-    lines.push(`🧾 Выведено всего с начала торговли: ${fmt(p.totalWithdrawnUsdt)} USDT`);
+    lines.push(`🛡 Безопасно от просадки: ${fmt(safeWithdrawal)} USDT`);
+    lines.push(
+      `🌱 Чистая прибыль (без тела депозита): ${fmt(profitUsdt)} USDT`,
+    );
+    lines.push(
+      `🟢 <b>Рекомендуется к выводу: ${fmt(recommendedWithdrawal)} USDT</b>`,
+    );
+    lines.push(
+      `🧾 Выведено всего с начала торговли: ${fmt(p.totalWithdrawnUsdt)} USDT`,
+    );
     lines.push('');
-    lines.push('Выводите только на новом максимуме банка, не во время просадки.');
+    lines.push(
+      'Выводите только на новом максимуме банка, не во время просадки. ' +
+        'Рекомендованная сумма не трогает вложенное тело депозита.',
+    );
   }
 
   return lines.join('\n');
@@ -289,6 +312,16 @@ function fmtNum(n: number, digits: number): string {
 function signed(n: number | null): string {
   if (n == null) return 'н/д';
   return `${n >= 0 ? '+' : '−'}${fmtNum(Math.abs(n), 2)}`;
+}
+
+/**
+ * Telegram не красит обычный текст — 🟢/🔴 перед суммой это ближайший рабочий
+ * аналог «зелёного/красного» без parse_mode и HTML-тегов, которых для цвета
+ * в Bot API всё равно нет.
+ */
+function pnlDot(n: number | null): string {
+  if (n == null) return '';
+  return n >= 0 ? '🟢 ' : '🔴 ';
 }
 
 function fmtDate(d: Date | null): string {
