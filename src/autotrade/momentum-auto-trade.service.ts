@@ -11,6 +11,7 @@ import {
   strategyEquityDaily,
 } from '../drizzle/schema';
 import { RebalanceService } from '../order/rebalance.service';
+import { mainKeyboardLayout } from '../telegram/telegram-buttons.const';
 
 const BOT_STATE_ID = 'default';
 /** Kill-switch по просадке эквити — снимается только вручную. */
@@ -136,6 +137,18 @@ export class MomentumAutoTradeService implements OnModuleInit {
     await this.audit.log('info', enabled ? 'autotrade_on' : 'autotrade_off', {
       source: 'manual',
     });
+  }
+
+  /**
+   * Запомнить чат для алертов, НЕ трогая состояние торговли. Отдельный метод, а
+   * не `setEnabled(currentState, chatId)`: `setEnabled(true)` попутно снимает
+   * kill-switch, и «просто запомнить чат» превратилось бы в разблокировку.
+   */
+  async rememberNotifyChat(chatId: string): Promise<void> {
+    await this.drizzle.db
+      .update(botState)
+      .set({ notifyChatId: chatId, updatedAt: new Date() })
+      .where(eq(botState.id, BOT_STATE_ID));
   }
 
   async getRuntimeStatus(): Promise<MomentumRuntimeStatus> {
@@ -403,6 +416,12 @@ export class MomentumAutoTradeService implements OnModuleInit {
    * Telegram-алерт. Свой минимальный отправитель, а не зависимость от
    * TelegramService: тот импортирует автоторговлю, и обратная связь замкнула бы
    * модули в цикл.
+   *
+   * К алерту ОБЯЗАТЕЛЬНО прикладывается клавиатура под НОВОЕ состояние: Telegram
+   * держит последнюю присланную раскладку, пока не пришлётся новая, а значит
+   * после автоматической блокировки пользователь видел бы кнопки работающего бота
+   * («Выключить автоторговлю» у заблокированного) — ровно тот же рассинхрон,
+   * что и у молчавшей кнопки выключения (инцидент 2026-08-02).
    */
   private async alert(text: string): Promise<void> {
     const token = this.config.get<string>('telegramBotToken');
@@ -414,11 +433,44 @@ export class MomentumAutoTradeService implements OnModuleInit {
     try {
       await axios.post(
         `https://api.telegram.org/bot${token}/sendMessage`,
-        { chat_id: chatId, text },
+        {
+          chat_id: chatId,
+          text,
+          reply_markup: await this.currentKeyboardMarkup(),
+        },
         { timeout: 15_000 },
       );
     } catch (e) {
       this.log.warn(`telegram send: ${e instanceof Error ? e.message : e}`);
     }
+  }
+
+  /**
+   * Reply-клавиатура под текущее состояние. Раскладка — из того же единого
+   * источника, что и у TelegramService (`mainKeyboardLayout`), иначе меню в
+   * уведомлении расходится с меню в ответах на команды. Импорт безопасен:
+   * `telegram-buttons.const.ts` — чистые строки без зависимостей, цикла модулей нет.
+   */
+  private async currentKeyboardMarkup(): Promise<{
+    keyboard: Array<Array<{ text: string }>>;
+    resize_keyboard: true;
+    is_persistent: true;
+  }> {
+    const status = await this.getRuntimeStatus();
+    const layout = mainKeyboardLayout({
+      state: status.state,
+      resumable: false,
+      isAdmin: true,
+      // Алерт прилетает из фонового тика, а не в ответ на сообщение — про
+      // pending-диалог ввода банка он не знает (это состояние живёт в Redis на
+      // стороне TelegramService). Худшее последствие — временно пропавшая кнопка
+      // «Отмена ввода банка»; сама отмена остаётся доступной как /cancel.
+      awaitingBankInput: false,
+    });
+    return {
+      keyboard: layout.map((row) => row.map((text) => ({ text }))),
+      resize_keyboard: true,
+      is_persistent: true,
+    };
   }
 }

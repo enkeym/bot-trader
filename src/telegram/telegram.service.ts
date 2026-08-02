@@ -24,6 +24,15 @@ import {
   CapitalEntryKind,
   parseBankAmount,
 } from '../capital/capital-ledger.util';
+import {
+  autoTradeOffMessage,
+  bankCancelMessage,
+  bankCommitMessage,
+  bankDialogEnablesTrading,
+  bankPromptMessage,
+  type BankDialogBotState,
+  type BankPromptIntent,
+} from './bank-dialog.format';
 import { RedisService } from '../redis/redis.service';
 import { TradeExportService } from '../order/trade-export.service';
 import { DiagnosticsService } from '../diagnostics/diagnostics.service';
@@ -52,6 +61,12 @@ const MAX_MSG = 4000;
 /** Незавершённый диалог ввода банка: сумма получена, ждём подтверждения типа операции. */
 interface BankPrompt {
   chatId: string;
+  /**
+   * Запуск бота или просто пересверка суммы. Несётся через весь диалог: от него
+   * зависит, включится ли торговля в конце и что написано при отмене.
+   * Необязательное — диалоги, начатые до деплоя, лежат в Redis без этого поля.
+   */
+  intent?: BankPromptIntent;
   declaredUsdt?: number;
   amountUsdt?: number;
   kind?: CapitalEntryKind;
@@ -205,7 +220,7 @@ export class TelegramService
       )
       .use(async (ctx) => {
         if (!this.isTelegramAdmin(ctx)) return;
-        await this.startBankPrompt(ctx);
+        await this.startBankPrompt(ctx, 'reconcile');
       });
 
     const exportHandler = async (ctx: Context) => {
@@ -289,16 +304,14 @@ export class TelegramService
     // BTN_AUTO_UNBLOCK — та же кнопка, но с подписью для состояния BLOCKED.
     this.bot.hears([BTN_AUTO_ON, BTN_AUTO_UNBLOCK], async (ctx) => {
       if (!this.isTelegramAdmin(ctx)) return;
-      await this.startBankPrompt(ctx);
+      await this.startBankPrompt(ctx, 'start');
     });
 
     // BTN_AUTO_STOP — та же кнопка, но с подписью для состояния BLOCKED
     // (полная остановка без снятия блокировки kill-switch).
     this.bot.hears([BTN_AUTO_OFF, BTN_AUTO_STOP], async (ctx) => {
       if (!this.isTelegramAdmin(ctx)) return;
-      // Единственное подтверждение шлёт AutoTradeService.setEnabled →
-      // notifyStateChange, повторный ctx.reply тут дублировал сообщение.
-      await this.autoTrade.setEnabled(false);
+      await this.disableAutoTrade(ctx);
     });
 
     const autotradeStatusHandler = async (ctx: Context) => {
@@ -328,13 +341,11 @@ export class TelegramService
         return;
       }
       if (arg === 'on') {
-        await this.startBankPrompt(ctx);
+        await this.startBankPrompt(ctx, 'start');
         return;
       }
       if (arg === 'off') {
-        // Единственное подтверждение шлёт AutoTradeService.setEnabled →
-        // notifyStateChange, повторный ctx.reply тут дублировал сообщение.
-        await this.autoTrade.setEnabled(false);
+        await this.disableAutoTrade(ctx);
         return;
       }
       await ctx.reply('/autotrade on | off | status');
@@ -344,12 +355,16 @@ export class TelegramService
       if (!this.isTelegramAdmin(ctx)) return;
       const uid = ctx.from?.id;
       if (uid == null) return;
-      const hadPrompt = (await this.readBankPrompt(uid)) != null;
+      // Диалог читаем ДО очистки: без него не отличить отмену запуска от
+      // отмены пересверки, а тексты у них противоположные по смыслу.
+      const pending = await this.readBankPrompt(uid);
       await this.clearBankPrompt(uid);
       await ctx.reply(
-        hadPrompt
-          ? 'Ввод банка отменён — автоторговля не включена.'
-          : 'Нечего отменять — диалог ввода банка не запущен.',
+        bankCancelMessage({
+          intent: pending?.intent ?? 'start',
+          state: await this.botUiState(),
+          hadPrompt: pending != null,
+        }),
         { reply_markup: await this.mainKeyboardForUser(ctx) },
       );
     };
@@ -594,35 +609,35 @@ export class TelegramService
     });
   }
 
-  /** Спросить банк. Автоторговля включится только после записи в журнал капитала. */
-  private async startBankPrompt(ctx: Context) {
+  /**
+   * Спросить банк. `intent` определяет всё поведение диалога: `start` — часть
+   * запуска (в конце торговля включается), `reconcile` — только уточнение суммы,
+   * состояние автоторговли не меняется (см. `bank-dialog.format.ts`).
+   */
+  private async startBankPrompt(ctx: Context, intent: BankPromptIntent) {
     const uid = ctx.from?.id;
     if (uid == null) return;
     const chatId = String(ctx.chat?.id ?? uid);
 
-    const snap = await this.capital.getSnapshot();
-    await this.writeBankPrompt(uid, { chatId });
-
-    const lines = [
-      '💼 Укажите текущий банк в USDT — с него считается статистика.',
-      snap.equityUsdt != null
-        ? `На бирже сейчас: ${fmtUsd(snap.equityUsdt)} USDT`
-        : 'Эквити с биржи недоступно (нет ключей или API молчит).',
-    ];
-    if (snap.summary.entryCount > 0) {
-      lines.push(
-        `Вложено ранее: ${fmtUsd(snap.summary.netContributedUsdt)} USDT · ожидаемый банк: ${fmtUsd(snap.expectedUsdt)} USDT`,
-      );
-    } else {
-      lines.push('Это первая запись — она станет точкой отсчёта прибыли.');
-    }
-    lines.push('', 'Пришлите число сообщением. Отмена — /cancel');
+    const [snap, state] = await Promise.all([
+      this.capital.getSnapshot(),
+      this.botUiState(),
+    ]);
+    await this.writeBankPrompt(uid, { chatId, intent });
 
     // Клавиатуру шлём после writeBankPrompt — тогда mainKeyboardForUser увидит
     // pending-диалог и покажет «❌ Отмена ввода банка».
-    await ctx.reply(lines.join('\n'), {
-      reply_markup: await this.mainKeyboardForUser(ctx),
-    });
+    await ctx.reply(
+      bankPromptMessage({
+        intent,
+        state,
+        equityUsdt: snap.equityUsdt,
+        netContributedUsdt: snap.summary.netContributedUsdt,
+        expectedUsdt: snap.expectedUsdt,
+        hasPriorEntries: snap.summary.entryCount > 0,
+      }),
+      { reply_markup: await this.mainKeyboardForUser(ctx) },
+    );
   }
 
   /** Сумма получена: сверяем с ожидаемой и решаем, деньги это или результат торговли. */
@@ -653,12 +668,16 @@ export class TelegramService
         declaredUsdt: declared,
         exchangeEquityUsdt: equityUsdt,
         chatId: pending.chatId,
+        intent: pending.intent ?? 'start',
       });
       return;
     }
 
+    // intent перекладываем в новую запись диалога: без этого после ввода суммы
+    // пересверка превратилась бы в запуск бота.
     await this.writeBankPrompt(uid, {
       chatId: pending.chatId,
+      intent: pending.intent ?? 'start',
       declaredUsdt: declared,
       amountUsdt: classification.amountUsdt,
       kind: classification.kind,
@@ -781,15 +800,28 @@ export class TelegramService
     const pending = await this.readBankPrompt(uid);
     if (!pending || pending.declaredUsdt == null) {
       await ctx.answerCallbackQuery('Диалог устарел — начните заново');
+      // Кнопки протухшего диалога убираем: иначе они висят в чате вечно и
+      // каждое нажатие приводит к этому же бесполезному ответу.
+      await ctx.editMessageReplyMarkup().catch(() => {});
       return;
     }
     await ctx.answerCallbackQuery();
+    // Выбор сделан — кнопки больше не нужны ни в одной ветке. Без этого меню
+    // «Да, вывод / Нет / Отмена» оставалось активным после ответа и позволяло
+    // нажать второй вариант поверх первого.
+    await ctx.editMessageReplyMarkup().catch(() => {});
 
+    const intent = pending.intent ?? 'start';
     if (data === 'bank:cancel') {
       await this.clearBankPrompt(uid);
-      await ctx.reply('Ввод банка отменён — автоторговля не включена.', {
-        reply_markup: await this.mainKeyboardForUser(ctx),
-      });
+      await ctx.reply(
+        bankCancelMessage({
+          intent,
+          state: await this.botUiState(),
+          hadPrompt: true,
+        }),
+        { reply_markup: await this.mainKeyboardForUser(ctx) },
+      );
       return;
     }
 
@@ -801,10 +833,15 @@ export class TelegramService
       declaredUsdt: pending.declaredUsdt,
       exchangeEquityUsdt: pending.exchangeEquityUsdt ?? null,
       chatId: pending.chatId,
+      intent,
     });
   }
 
-  /** Запись в журнал + запуск автоторговли: одно без другого не имеет смысла. */
+  /**
+   * Запись в журнал капитала. Автоторговлю включает ТОЛЬКО диалог запуска
+   * (`intent === 'start'`): пересверка банка — это уточнение суммы, а не команда
+   * «работай» (инцидент 2026-08-02, см. `bank-dialog.format.ts`).
+   */
   private async commitBank(
     ctx: Context,
     p: {
@@ -813,6 +850,7 @@ export class TelegramService
       declaredUsdt: number;
       exchangeEquityUsdt: number | null;
       chatId: string;
+      intent: BankPromptIntent;
     },
   ) {
     const uid = ctx.from?.id;
@@ -825,36 +863,72 @@ export class TelegramService
     });
     if (uid != null) await this.clearBankPrompt(uid);
 
-    await this.autoTrade.setEnabled(true, p.chatId);
-
-    const head: Record<CapitalEntryKind, string> = {
-      initial: `✅ Стартовый банк: ${fmtUsd(p.declaredUsdt)} USDT`,
-      deposit: `✅ Пополнение +${fmtUsd(p.amountUsdt)} USDT учтено`,
-      withdrawal: `✅ Вывод −${fmtUsd(p.amountUsdt)} USDT учтён`,
-      sync: `✅ Банк сверен: ${fmtUsd(p.declaredUsdt)} USDT`,
-    };
-
-    // Ниже этого банка портфель не строится: каждая нога ниже min notional
-    // и молча отбрасывается при конвертации в контракты (HR-M3).
-    const minBank = this.autoTrade.minWorkingBankUsdt;
-    const belowMinBank = minBank > 0 && summary.netContributedUsdt < minBank;
+    if (bankDialogEnablesTrading(p.intent)) {
+      await this.autoTrade.setEnabled(true, p.chatId);
+    } else {
+      // Состояние торговли не трогаем, но чат для алертов запоминаем: без него
+      // circuit breaker некому будет сообщить, если бота включали из другого чата.
+      await this.autoTrade.rememberNotifyChat(p.chatId);
+    }
 
     await ctx.reply(
-      [
-        head[p.kind],
-        `Вложенный капитал: ${fmtUsd(summary.netContributedUsdt)} USDT`,
-        ...(belowMinBank
-          ? [
-              '',
-              `⚠️ С банком ${fmtUsd(summary.netContributedUsdt)} USDT портфель не соберётся целиком — ` +
-                `нужно ≈ ${fmtUsd(minBank)} USDT на все ноги при текущем универсуме и гроссе.`,
-            ]
-          : []),
-        '',
-        '▶️ Работает',
-      ].join('\n'),
+      bankCommitMessage({
+        intent: p.intent,
+        // Состояние читаем ПОСЛЕ операции: при запуске оно уже ON, при
+        // пересверке — то, каким было (в том числе OFF или BLOCKED).
+        state: await this.botUiState(),
+        kind: p.kind,
+        declaredUsdt: p.declaredUsdt,
+        amountUsdt: p.amountUsdt,
+        netContributedUsdt: summary.netContributedUsdt,
+        minWorkingBankUsdt: this.autoTrade.minWorkingBankUsdt,
+      }),
       { reply_markup: await this.mainKeyboardForUser(ctx) },
     );
+  }
+
+  /** Состояние бота для текстов диалога банка — тот же источник, что у клавиатуры. */
+  private async botUiState(): Promise<BankDialogBotState> {
+    const status = await this.autoTrade.getRuntimeStatus();
+    return status.state;
+  }
+
+  /**
+   * Выключение автоторговли с ЯВНЫМ подтверждением. Раньше здесь стоял только
+   * `setEnabled(false)` с комментарием, что подтверждение шлёт сам сервис, —
+   * у momentum-версии такого уведомления нет. Кнопка отвечала молчанием, из-за
+   * чего её жали повторно, а клавиатура оставалась от прежнего состояния и
+   * показывала «Выключить» уже выключенному боту (инцидент 2026-08-02).
+   */
+  private async disableAutoTrade(ctx: Context) {
+    await this.autoTrade.setEnabled(false);
+    const [status, open] = await Promise.all([
+      this.autoTrade.getRuntimeStatus(),
+      this.openPositionsSummary(),
+    ]);
+    await ctx.reply(
+      autoTradeOffMessage({
+        openPositions: open.count,
+        openNotionalUsdt: open.notionalUsdt,
+        blocked: status.state === 'BLOCKED',
+      }),
+      { reply_markup: await this.mainKeyboardForUser(ctx) },
+    );
+  }
+
+  /** Сколько и на какую сумму открыто сейчас — для честного текста выключения. */
+  private async openPositionsSummary(): Promise<{
+    count: number;
+    notionalUsdt: number;
+  }> {
+    const rows = await this.drizzle.db
+      .select({ notionalUsdt: futuresPosition.notionalUsdt })
+      .from(futuresPosition)
+      .where(eq(futuresPosition.status, 'open'));
+    return {
+      count: rows.length,
+      notionalUsdt: rows.reduce((s, r) => s + r.notionalUsdt, 0),
+    };
   }
 
   private bankPromptKey(uid: number): string {
