@@ -76,8 +76,11 @@ stateful-таблица (состояние портфеля/эквити/реб
 1. **Не клади в `meta` поле `action`** — спред `...meta` перезатрёт тип события
    (реальный баг был на спот-стороне). Для под-действия — другое имя поля.
 2. Переименовал событие → проверь читателей (`TradeExportService`, `/stats`,
-   парсеры). Целевые события momentum: `rebalance_executed, position_opened,
-   position_closed, crash_filter_flip, equity_snapshot, circuit_breaker`.
+   парсеры) и **`WATCHED_ACTIONS` в `src/diagnostics/diagnostics.service.ts`** —
+   дебаг-кнопка ищет события по точному имени и после переименования молча
+   перестанет находить проблему, показывая «всё корректно». Целевые события
+   momentum: `rebalance_executed, position_opened, position_closed,
+   crash_filter_flip, equity_snapshot, circuit_breaker`.
 
 ## HR-4. Выход/защита НИКОГДА не за гейтом входов [действует всегда]
 
@@ -113,8 +116,11 @@ holdings и опциями исполнения; он обязан вызыва�
 
 Меняешь параметр стратегии (lookback, quantile, rebalanceDays, equityMaDays, gross)
 → обнови синхронно: (1) `MOM_*` env (HR-1), (2) `docs/STRATEGY.md`, (3)
-`backtest/momentum-core.ts` + бэктест-скрипты, (4) оба parity-теста. Иначе деплоится
-не то, что валидировали — та же ловушка, из-за которой спот-стратегия сливала вслепую.
+`backtest/momentum-core.ts` + бэктест-скрипты, (4) оба parity-теста, (5) `VALIDATED`
+в `src/diagnostics/diagnostics.rules.ts` — дебаг-кнопка сверяет живой конфиг с
+этим списком и без правки будет вечно ругаться на уже принятое решение. Иначе
+деплоится не то, что валидировали — та же ловушка, из-за которой спот-стратегия
+сливала вслепую.
 
 ## HR-M2. Crash-фильтр читает собственную эквити стратегии [целевая]
 
