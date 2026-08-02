@@ -33,6 +33,12 @@ export const BTN_RECONCILE_BANK = '🏦 Пересверить банк';
  * стратегии. См. docs/STRATEGY_MOMENTUM_MIGRATION_PLAN.md, Фаза 6.
  */
 export const BTN_TICK = '⚡ Тик сейчас';
+/**
+ * Самопроверка: прогон всех правил `diagnostics.rules.ts` по текущему
+ * состоянию бота. Рядом с выгрузкой не случайно: найдённая проблема
+ * заканчивается выгрузкой JSON только по ней — это один сценарий, а не два.
+ */
+export const BTN_DEBUG = '⚙️ Дебаг';
 /** Отмена диалога ввода банка (до первого числа — там ещё нет инлайн-кнопки «Отмена»). */
 export const BTN_CANCEL_BANK = '❌ Отмена ввода банка';
 
@@ -48,11 +54,25 @@ export function mainKeyboardLayout(p: {
   /** true — для пользователя активен диалог ввода банка (есть pending BankPrompt). */
   awaitingBankInput?: boolean;
 }): string[][] {
-  const rows: string[][] = [[BTN_STATS, BTN_HISTORY]];
-  if (!p.isAdmin) return rows;
+  if (!p.isAdmin) return [[BTN_STATS, BTN_HISTORY]];
 
-  rows.push([BTN_EXPORT, BTN_MARKET]);
+  // Порядок рядов — от редкого к частому сверху вниз: в Telegram ближе всего к
+  // полю ввода оказывается НИЖНИЙ ряд, поэтому внизу — управление автоторговлей,
+  // выше — тик, ещё выше — выгрузка с дебагом, сверху — витрины (статистика,
+  // рынок, история, банк).
+  const rows: string[][] = [];
   rows.push([BTN_WITHDRAW]);
+  rows.push([BTN_STATS, BTN_MARKET]);
+  // Пересверка банка нужна только в ON: OFF уже предлагает «Включить
+  // автоторговлю», BLOCKED — «Разблокировать (ввести банк)», оба ведут в тот
+  // же диалог. Второй вход сюда добавлял бы дублирующую кнопку.
+  rows.push(
+    p.state === 'ON' && !p.awaitingBankInput
+      ? [BTN_RECONCILE_BANK, BTN_HISTORY]
+      : [BTN_HISTORY],
+  );
+  rows.push([BTN_EXPORT, BTN_DEBUG]);
+
   if (p.state === 'OFF') {
     rows.push([BTN_AUTO_ON]);
     // Кнопка отмены — только пока реально идёт диалог ввода банка (после «▶️»),
@@ -64,12 +84,6 @@ export function mainKeyboardLayout(p: {
   // даже при BLOCKED он обновляет эквити/фильтр (HR-4). При OFF без позиций тик —
   // но-оп, кнопка была бы инертной, поэтому в этой ветке не показывается.
   rows.push([BTN_TICK]);
-  // Пересверка банка вне ON тоже не нужна: OFF уже предлагает «Включить
-  // автоторговлю», BLOCKED — «Разблокировать (ввести банк)», оба ведут в тот
-  // же диалог. Второй вход сюда добавлял бы дублирующую кнопку.
-  if (p.state === 'ON' && !p.awaitingBankInput) {
-    rows.push([BTN_RECONCILE_BANK]);
-  }
   if (p.state === 'BLOCKED') {
     // Разблокировка kill-switch — через «Разблокировать» (с повторным вводом банка);
     // «Остановить полностью» — тот же setEnabled(false), не снимает блокировку.

@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { AutoTradeModule } from '../autotrade/auto-trade.module';
 import { CapitalModule } from '../capital/capital.module';
+import { DiagnosticsModule } from '../diagnostics/diagnostics.module';
 import { MarketModule } from '../market/market.module';
 import { FxModule } from '../fx/fx.module';
 import { MexcModule } from '../mexc/mexc.module';
@@ -15,6 +16,7 @@ import { TelegramService } from './telegram.service';
     AutoTradeModule,
     MarketModule,
     CapitalModule,
+    DiagnosticsModule,
     FxModule,
     MexcModule,
   ],

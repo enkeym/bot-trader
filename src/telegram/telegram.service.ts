@@ -26,6 +26,8 @@ import {
 } from '../capital/capital-ledger.util';
 import { RedisService } from '../redis/redis.service';
 import { TradeExportService } from '../order/trade-export.service';
+import { DiagnosticsService } from '../diagnostics/diagnostics.service';
+import { formatDiagnosticsReport } from '../diagnostics/diagnostics.format';
 import { FxService } from '../fx/fx.service';
 
 import {
@@ -34,6 +36,7 @@ import {
   BTN_AUTO_STOP,
   BTN_AUTO_UNBLOCK,
   BTN_CANCEL_BANK,
+  BTN_DEBUG,
   BTN_EXPORT,
   BTN_HISTORY,
   BTN_MARKET,
@@ -75,6 +78,7 @@ export class TelegramService
     private readonly redis: RedisService,
     private readonly marketStats: MarketStatsService,
     private readonly tradeExport: TradeExportService,
+    private readonly diagnostics: DiagnosticsService,
     private readonly capital: CapitalService,
     private readonly fx: FxService,
     private readonly futures: MexcFuturesService,
@@ -221,6 +225,45 @@ export class TelegramService
 
     this.bot.filter((ctx) => ctx.hasText(BTN_EXPORT)).use(exportHandler);
 
+    /**
+     * Самопроверка: прогон всех правил по текущему состоянию. Только чтение —
+     * кнопка безопасна в любом состоянии бота, включая BLOCKED. Кнопка выгрузки
+     * показывается только когда есть что выгружать: выгрузка «по проблемам» без
+     * проблем — это просто ещё один способ выгрузить всё, а он уже есть.
+     */
+    const debugHandler = async (ctx: Context) => {
+      if (!this.isTelegramAdmin(ctx)) return;
+      await ctx.reply('🔍 Проверяю бота…');
+      // Ошибку ловим ЗДЕСЬ, а не в глобальном `bot.catch`: там она уйдёт в логи,
+      // а пользователь останется с «Проверяю…» и тишиной. Кнопку жмут именно тогда,
+      // когда что-то уже сломано, — молчание здесь хуже всего.
+      try {
+        const report = await this.diagnostics.run();
+        const kb =
+          report.findings.length > 0
+            ? new InlineKeyboard().text(
+                '🧾 Выгрузить JSON по проблемам',
+                'debug:export',
+              )
+            : null;
+        await ctx.reply(clip(formatDiagnosticsReport(report)), {
+          reply_markup: kb ?? (await this.mainKeyboardForUser(ctx)),
+        });
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        this.logger.error(`Самопроверка упала: ${msg}`);
+        await ctx.reply(
+          `🛑 Самопроверка не выполнилась: ${clip(msg)}\n\n` +
+            'Это само по себе признак проблемы (чаще всего — недоступна база данных). ' +
+            'Остановите бота и пришлите это сообщение на разбор.',
+          { reply_markup: await this.mainKeyboardForUser(ctx) },
+        );
+      }
+    };
+    this.bot
+      .filter((ctx) => ctx.hasCommand('debug') || ctx.hasText(BTN_DEBUG))
+      .use(debugHandler);
+
     const marketHandler = async (ctx: Context) => {
       if (!this.isTelegramAdmin(ctx)) return;
       // Аргумент-символ разбираем только из реального «/market SYMBOL» —
@@ -353,6 +396,10 @@ export class TelegramService
         await this.handleExportCallback(ctx);
         return;
       }
+      if (ctx.callbackQuery.data.startsWith('debug:')) {
+        await this.handleDebugCallback(ctx);
+        return;
+      }
       await this.handleBankCallback(ctx);
     });
 
@@ -379,6 +426,10 @@ export class TelegramService
           description: 'Автоторговля: on | off | status',
         },
         { command: 'cancel', description: 'Отменить ввод банка' },
+        {
+          command: 'debug',
+          description: 'Самопроверка: всё ли работает корректно',
+        },
         // УДАЛИТЬ ПЕРЕД LIVE (Фаза 6 плана миграции) — см. telegram-buttons.const.ts::BTN_TICK.
         {
           command: 'tick',
@@ -678,6 +729,47 @@ export class TelegramService
       reply_markup: await this.mainKeyboardForUser(ctx),
     });
   }
+  /**
+   * Выгрузка только по найденным проблемам. Отчёт СОБИРАЕТСЯ ЗАНОВО, а не
+   * берётся из того, что показали: проверки только читают состояние, а кэш
+   * между сообщениями не пережил бы рестарт и отдавал бы устаревшие числа.
+   */
+  private async handleDebugCallback(ctx: Context) {
+    if (ctx.callbackQuery?.data !== 'debug:export') {
+      await ctx.answerCallbackQuery();
+      return;
+    }
+    await ctx.answerCallbackQuery();
+    // Кнопку убираем сразу: повторное нажатие на старом отчёте собрало бы
+    // второй такой же файл.
+    await ctx.editMessageReplyMarkup().catch(() => {});
+    await ctx.reply('⏳ Собираю выгрузку…');
+
+    try {
+      const report = await this.diagnostics.run();
+      if (report.findings.length === 0) {
+        await ctx.reply(
+          '✅ При повторной проверке проблем не найдено — выгружать нечего.',
+          { reply_markup: await this.mainKeyboardForUser(ctx) },
+        );
+        return;
+      }
+
+      const exported = await this.diagnostics.buildFocusedExport(report);
+      const buf = Buffer.from(exported.content, 'utf8');
+      await ctx.replyWithDocument(new InputFile(buf, exported.fileName), {
+        caption: exported.caption,
+        reply_markup: await this.mainKeyboardForUser(ctx),
+      });
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      this.logger.error(`Выгрузка по проблемам упала: ${msg}`);
+      await ctx.reply(`🛑 Не удалось собрать выгрузку: ${clip(msg)}`, {
+        reply_markup: await this.mainKeyboardForUser(ctx),
+      });
+    }
+  }
+
   private async handleBankCallback(ctx: Context) {
     const data = ctx.callbackQuery?.data;
     const uid = ctx.from?.id;
