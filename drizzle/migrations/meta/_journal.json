@@ -92,6 +92,13 @@
       "when": 1785048118325,
       "tag": "0012_shadow_equity",
       "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1786041916459,
+      "tag": "0013_smooth_catseye",
+      "breakpoints": true
     }
   ]
 }
