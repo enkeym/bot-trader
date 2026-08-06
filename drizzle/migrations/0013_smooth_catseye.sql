@@ -1,0 +1,1 @@
+ALTER TABLE "BotState" ADD COLUMN "breakerResetAt" timestamp (3);

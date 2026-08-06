@@ -125,17 +125,26 @@ export class MomentumAutoTradeService implements OnModuleInit {
    * ниже лимита превратилась бы в цикл «закрыли — открыли снова».
    */
   async setEnabled(enabled: boolean, notifyChatId?: string): Promise<void> {
+    // Снимаем именно просадочный kill-switch — сбрасываем якорь пика breaker'а
+    // на "сейчас" (см. комментарий у `breakerResetAt` в schema.ts). Иначе
+    // TWR-кривая, замороженная на время простоя без позиций, тут же даёт тот
+    // же ≥25%-разрыв на следующем тике — разблокировка не срабатывает.
+    const current = enabled ? await this.readState() : null;
+    const resumingFromDrawdown =
+      enabled && current?.blockedReason === BLOCK_REASON_DRAWDOWN;
     await this.drizzle.db
       .update(botState)
       .set({
         autoTradeEnabled: enabled,
         ...(enabled ? { blockedReason: null, blockedAt: null } : {}),
+        ...(resumingFromDrawdown ? { breakerResetAt: new Date() } : {}),
         ...(notifyChatId != null ? { notifyChatId } : {}),
         updatedAt: new Date(),
       })
       .where(eq(botState.id, BOT_STATE_ID));
     await this.audit.log('info', enabled ? 'autotrade_on' : 'autotrade_off', {
       source: 'manual',
+      ...(resumingFromDrawdown ? { breakerReset: true } : {}),
     });
   }
 
@@ -197,6 +206,7 @@ export class MomentumAutoTradeService implements OnModuleInit {
     const breaker = await this.checkCircuitBreaker(
       equity.equityUsdt,
       state?.blockedReason ?? null,
+      state?.breakerResetAt ?? null,
     );
     if (breaker.tripped) return;
 
@@ -277,6 +287,7 @@ export class MomentumAutoTradeService implements OnModuleInit {
   private async checkCircuitBreaker(
     equityUsdt: number | null,
     blockedReason: string | null,
+    breakerResetAt: Date | null,
   ): Promise<{ tripped: boolean }> {
     const limitPercent =
       this.config.get<number>('momentum.maxEquityDrawdownPercent') ?? 0;
@@ -288,7 +299,10 @@ export class MomentumAutoTradeService implements OnModuleInit {
     // F4: просадка считается по TWR-индексу, а не по сырой эквити в USDT.
     // По сырой пополнение банка завышало бы пик, а вывод больше лимита сразу
     // выглядел бы как провал и остановил бы бота на ровном месте.
-    const curve = await this.twrCurve();
+    // `breakerResetAt` учитывает только точки ПОСЛЕ ручного снятия предыдущего
+    // трипа — иначе пик остаётся довоенным, и первый же тик после разблокировки
+    // ловит тот же самый разрыв повторно (см. `setEnabled`).
+    const curve = await this.twrCurve(breakerResetAt);
     if (curve.current == null || curve.peak == null || curve.peak <= 0) {
       return { tripped: false };
     }
@@ -366,7 +380,7 @@ export class MomentumAutoTradeService implements OnModuleInit {
    * Пик и текущее значение TWR-индекса (F4). Нулевые/пустые точки
    * отбрасываются: точки до введения колонки индекса не имеют.
    */
-  private async twrCurve(): Promise<{
+  private async twrCurve(afterDate?: Date | null): Promise<{
     peak: number | null;
     current: number | null;
   }> {
@@ -377,7 +391,15 @@ export class MomentumAutoTradeService implements OnModuleInit {
       })
       .from(strategyEquityDaily)
       .orderBy(desc(strategyEquityDaily.date));
-    const values = rows
+    // После ручного сброса breaker'а (`breakerResetAt`) старые точки для пика
+    // не считаем — иначе разблокировка ловит тот же довоенный разрыв заново.
+    // `current` тоже берём только из свежих точек: пока их нет, честнее не
+    // оценивать просадку вовсе, чем сравнить её с чужим, довоенным пиком.
+    const scoped =
+      afterDate != null
+        ? rows.filter((r) => r.date.getTime() >= afterDate.getTime())
+        : rows;
+    const values = scoped
       .map((r) => r.twrIndex)
       .filter((x): x is number => x != null && x > 0);
     if (values.length === 0) return { peak: null, current: null };

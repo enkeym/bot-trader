@@ -18,6 +18,7 @@ jest.mock('axios', () => ({ post: jest.fn().mockResolvedValue({}) }));
 interface FakeState {
   autoTradeEnabled: boolean;
   blockedReason: string | null;
+  breakerResetAt: Date | null;
   nextRebalanceAt: Date | null;
   filterInMarket: boolean;
   notifyChatId: string | null;
@@ -34,6 +35,7 @@ interface FakeData {
     equityUsdt: number;
     equityMa: number | null;
     twrIndex?: number | null;
+    date?: Date;
     createdAt: Date;
   }>;
 }
@@ -144,6 +146,7 @@ function state(over: Partial<FakeState> = {}): FakeState {
   return {
     autoTradeEnabled: true,
     blockedReason: null,
+    breakerResetAt: null,
     nextRebalanceAt: null,
     filterInMarket: true,
     notifyChatId: null,
@@ -292,6 +295,19 @@ describe('MomentumAutoTradeService — circuit breaker', () => {
       createdAt: new Date(),
     }));
 
+  /** Как `curve`, но с явной датой точки — нужно проверять `breakerResetAt`. */
+  const curveWithDates = (
+    points: Array<{ twrIndex: number; date: Date }>,
+    equityUsdt = 1000,
+  ) =>
+    points.map((p) => ({
+      equityUsdt,
+      equityMa: null,
+      twrIndex: p.twrIndex,
+      date: p.date,
+      createdAt: p.date,
+    }));
+
   it('просадка выше лимита закрывает позиции и блокирует входы', async () => {
     // Пик индекса 1.0, текущий 0.7 → просадка 30% при лимите 20%.
     const rebalance = makeRebalance({ equityUsdt: 700 });
@@ -348,6 +364,58 @@ describe('MomentumAutoTradeService — circuit breaker', () => {
     expect(rebalance.closeAllPositions).not.toHaveBeenCalled();
   });
 
+  it('после ручной разблокировки не ловит старый пик повторно (якорь breakerResetAt)', async () => {
+    // Регресс 2026-08-06: без якоря пик 1.0 остаётся в силе навсегда — бот
+    // стоит без позиций, TWR не двигается, и первый же тик после снятия
+    // блокировки видит ту же просадку 30% и тут же блокирует снова. С якорем
+    // на момент разблокировки (08:00) в расчёт идёт только свежая точка после
+    // него — просадка от неё самой к себе 0%.
+    const resetAt = new Date('2026-08-05T08:00:00Z');
+    const oldPeak = { twrIndex: 1.0, date: new Date('2026-07-29T00:00:00Z') };
+    const trippedPoint = {
+      twrIndex: 0.7,
+      date: new Date('2026-08-04T00:00:00Z'),
+    };
+    const freshPoint = {
+      twrIndex: 0.7,
+      date: new Date('2026-08-06T00:00:00Z'),
+    };
+    const rebalance = makeRebalance({ equityUsdt: 700 });
+    const { svc, updates } = build(
+      {
+        state: state({ blockedReason: null, breakerResetAt: resetAt }),
+        openPositions: 4,
+        equity: curveWithDates([freshPoint, trippedPoint, oldPeak]),
+      },
+      rebalance,
+    );
+    await svc.dailyTick();
+    expect(rebalance.closeAllPositions).not.toHaveBeenCalled();
+    expect(updates.some((u) => u.blockedReason === 'equity_drawdown')).toBe(
+      false,
+    );
+  });
+
+  it('новая просадка после сброса всё равно триггерит breaker — защита не исчезает', async () => {
+    const resetAt = new Date('2026-08-05T08:00:00Z');
+    const newPeak = { twrIndex: 1.0, date: new Date('2026-08-06T00:00:00Z') };
+    const newTrip = { twrIndex: 0.7, date: new Date('2026-08-10T00:00:00Z') };
+    const rebalance = makeRebalance({ equityUsdt: 700 });
+    const { svc, updates } = build(
+      {
+        state: state({ blockedReason: null, breakerResetAt: resetAt }),
+        openPositions: 4,
+        equity: curveWithDates([newTrip, newPeak]),
+      },
+      rebalance,
+    );
+    await svc.dailyTick();
+    expect(rebalance.closeAllPositions).toHaveBeenCalledWith('equity_drawdown');
+    expect(updates.some((u) => u.blockedReason === 'equity_drawdown')).toBe(
+      true,
+    );
+  });
+
   it('лимит 0 = выключен', async () => {
     const rebalance = makeRebalance({ equityUsdt: 100 });
     const { svc } = build(
@@ -357,6 +425,41 @@ describe('MomentumAutoTradeService — circuit breaker', () => {
     );
     await svc.dailyTick();
     expect(rebalance.closeAllPositions).not.toHaveBeenCalled();
+  });
+});
+
+describe('MomentumAutoTradeService — setEnabled', () => {
+  it('снятие drawdown-блокировки сбрасывает якорь breaker (breakerResetAt)', async () => {
+    const { svc, updates } = build({
+      state: state({
+        autoTradeEnabled: false,
+        blockedReason: 'equity_drawdown',
+      }),
+    });
+    await svc.setEnabled(true);
+    expect(updates).toHaveLength(1);
+    expect(updates[0]).toMatchObject({
+      autoTradeEnabled: true,
+      blockedReason: null,
+    });
+    expect(updates[0].breakerResetAt).toBeInstanceOf(Date);
+  });
+
+  it('обычное включение без блокировки якорь breaker не трогает', async () => {
+    const { svc, updates } = build({
+      state: state({ autoTradeEnabled: false, blockedReason: null }),
+    });
+    await svc.setEnabled(true);
+    expect(updates).toHaveLength(1);
+    expect(updates[0]).not.toHaveProperty('breakerResetAt');
+  });
+
+  it('выключение якорь breaker не трогает', async () => {
+    const { svc, updates } = build({
+      state: state({ autoTradeEnabled: true, blockedReason: null }),
+    });
+    await svc.setEnabled(false);
+    expect(updates[0]).not.toHaveProperty('breakerResetAt');
   });
 });
 
