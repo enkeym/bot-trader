@@ -22,7 +22,7 @@ interface FakeState {
   nextRebalanceAt: Date | null;
   filterInMarket: boolean;
   notifyChatId: string | null;
-  notifiedPeakEquityUsdt: number | null;
+  notifiedPeakTwrIndex: number | null;
 }
 
 interface FakeData {
@@ -151,7 +151,7 @@ function state(over: Partial<FakeState> = {}): FakeState {
     nextRebalanceAt: null,
     filterInMarket: true,
     notifyChatId: null,
-    notifiedPeakEquityUsdt: null,
+    notifiedPeakTwrIndex: null,
     ...over,
   };
 }
@@ -431,21 +431,24 @@ describe('MomentumAutoTradeService — circuit breaker', () => {
 });
 
 describe('MomentumAutoTradeService — подтверждённый пик эквити', () => {
-  // Мок select по strategyEquityDaily не сортирует и не лимитирует — он просто
-  // отдаёт весь массив, а peakEquityUsdt() берёт rows[0]. Поэтому «исторический
-  // пик» в тестах — это equity[0].equityUsdt, как будто он уже был записан в БД.
-  const withPeak = (equityUsdt: number) => [
-    { equityUsdt, equityMa: null, createdAt: new Date() },
-  ];
+  // Мок select по strategyEquityDaily не сортирует — он просто отдаёт массив
+  // как есть, а сервис берёт points[0] как «сегодня» (orderBy(desc(date)) в
+  // проде это гарантирует). Первый элемент массива — всегда сегодняшняя точка.
+  const point = (twrIndex: number, equityUsdt: number) => ({
+    equityUsdt,
+    equityMa: null,
+    twrIndex,
+    createdAt: new Date(),
+  });
 
-  it('сегодня новый рекорд — уведомление не шлём, ждём подтверждения спадом', async () => {
+  it('сегодня новый рекорд TWR — уведомление не шлём, ждём подтверждения спадом', async () => {
     const rebalance = makeRebalance({ equityUsdt: 1100 });
     const { svc, updates, auditLog } = build(
-      { equity: withPeak(1100) },
+      { equity: [point(1.1, 1100)] },
       rebalance,
     );
     await svc.dailyTick();
-    expect(updates.some((u) => 'notifiedPeakEquityUsdt' in u)).toBe(false);
+    expect(updates.some((u) => 'notifiedPeakTwrIndex' in u)).toBe(false);
     expect(auditLog).not.toHaveBeenCalledWith(
       'info',
       'equity_peak_confirmed',
@@ -454,34 +457,39 @@ describe('MomentumAutoTradeService — подтверждённый пик эк�
   });
 
   it('просадка от неподтверждённого пика — уведомляем один раз и запоминаем пик', async () => {
-    const rebalance = makeRebalance({ equityUsdt: 700 });
+    const rebalance = makeRebalance({ equityUsdt: 837 });
     const { svc, updates, auditLog } = build(
       {
-        state: state({ notifiedPeakEquityUsdt: null }),
-        equity: withPeak(1000),
+        state: state({ notifiedPeakTwrIndex: null }),
+        equity: [point(0.9, 837), point(1.0, 1037)],
       },
       rebalance,
     );
     await svc.dailyTick();
-    expect(updates.some((u) => u.notifiedPeakEquityUsdt === 1000)).toBe(true);
+    expect(updates.some((u) => u.notifiedPeakTwrIndex === 1.0)).toBe(true);
     expect(auditLog).toHaveBeenCalledWith(
       'info',
       'equity_peak_confirmed',
-      expect.objectContaining({ peakEquityUsdt: 1000, equityUsdt: 700 }),
+      expect.objectContaining({ peakEquityUsdt: 1037, equityUsdt: 837 }),
     );
   });
 
-  it('тот же пик уже подтверждён — повторно на следующий день просадки не уведомляем', async () => {
-    const rebalance = makeRebalance({ equityUsdt: 650 });
+  it('вывод банка (сырая эквити упала, TWR — нет) не считается спадом от пика', async () => {
+    // Регресс на реальный кейс: банк 1037 → вывели 200 → 837. Сырыми USDT это
+    // выглядит как просадка на 200, но по TWR (netContributedUsdt учитывает
+    // вывод) дневная доходность 0% — значит настоящего спада от пика не было,
+    // уведомление слать нельзя (иначе следующий алерт ждал бы возврата к 1037
+    // сырыми деньгами, а не роста прибыли).
+    const rebalance = makeRebalance({ equityUsdt: 837 });
     const { svc, updates, auditLog } = build(
       {
-        state: state({ notifiedPeakEquityUsdt: 1000 }),
-        equity: withPeak(1000),
+        state: state({ notifiedPeakTwrIndex: null }),
+        equity: [point(1.0, 837), point(1.0, 1037)],
       },
       rebalance,
     );
     await svc.dailyTick();
-    expect(updates.some((u) => 'notifiedPeakEquityUsdt' in u)).toBe(false);
+    expect(updates.some((u) => 'notifiedPeakTwrIndex' in u)).toBe(false);
     expect(auditLog).not.toHaveBeenCalledWith(
       'info',
       'equity_peak_confirmed',
@@ -489,17 +497,40 @@ describe('MomentumAutoTradeService — подтверждённый пик эк�
     );
   });
 
-  it('новый пик выше прежнего подтверждённого — уведомляем снова', async () => {
-    const rebalance = makeRebalance({ equityUsdt: 1100 });
-    const { svc, updates } = build(
+  it('тот же пик уже подтверждён — повторно на следующий день просадки не уведомляем', async () => {
+    const rebalance = makeRebalance({ equityUsdt: 800 });
+    const { svc, updates, auditLog } = build(
       {
-        state: state({ notifiedPeakEquityUsdt: 1000 }),
-        equity: withPeak(1200),
+        state: state({ notifiedPeakTwrIndex: 1.0 }),
+        equity: [point(0.85, 800), point(1.0, 1000)],
       },
       rebalance,
     );
     await svc.dailyTick();
-    expect(updates.some((u) => u.notifiedPeakEquityUsdt === 1200)).toBe(true);
+    expect(updates.some((u) => 'notifiedPeakTwrIndex' in u)).toBe(false);
+    expect(auditLog).not.toHaveBeenCalledWith(
+      'info',
+      'equity_peak_confirmed',
+      expect.anything(),
+    );
+  });
+
+  it('новый пик TWR выше прежнего подтверждённого — уведомляем снова', async () => {
+    const rebalance = makeRebalance({ equityUsdt: 1100 });
+    const { svc, updates, auditLog } = build(
+      {
+        state: state({ notifiedPeakTwrIndex: 1.0 }),
+        equity: [point(1.1, 1100), point(1.2, 1200)],
+      },
+      rebalance,
+    );
+    await svc.dailyTick();
+    expect(updates.some((u) => u.notifiedPeakTwrIndex === 1.2)).toBe(true);
+    expect(auditLog).toHaveBeenCalledWith(
+      'info',
+      'equity_peak_confirmed',
+      expect.objectContaining({ peakEquityUsdt: 1200 }),
+    );
   });
 });
 

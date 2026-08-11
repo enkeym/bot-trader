@@ -1,1 +1,0 @@
-ALTER TABLE "BotState" ADD COLUMN "notifiedPeakEquityUsdt" double precision;
