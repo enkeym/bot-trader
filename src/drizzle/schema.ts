@@ -97,12 +97,14 @@ export const botState = pgTable('BotState', {
    */
   shadowPendingCost: doublePrecision('shadowPendingCost').notNull().default(0),
   /**
-   * Последний пик эквити (USDT), про который уже отправлено уведомление.
-   * Уведомляем не сразу при достижении рекорда, а когда следующий тик уводит
-   * эквити НИЖЕ него — иначе каждый мелкий рост от нового пика дублировал бы
-   * алерт. null — уведомлений о пике ещё не было.
+   * TWR-индекс последнего пика, про который уже отправлено уведомление —
+   * НЕ сырая equityUsdt (F4/HR-M7): вывод/пополнение банка не должны
+   * выглядеть как «упали от пика» (реальный кейс: 1037 → вывод 200 → 837,
+   * хотя прибыли бот не терял). Уведомляем не сразу при достижении рекорда,
+   * а когда следующий тик уводит TWR НИЖЕ него — иначе каждый мелкий рост
+   * от нового пика дублировал бы алерт. null — уведомлений ещё не было.
    */
-  notifiedPeakEquityUsdt: doublePrecision('notifiedPeakEquityUsdt'),
+  notifiedPeakTwrIndex: doublePrecision('notifiedPeakTwrIndex'),
   updatedAt: timestamp('updatedAt', { precision: 3 }).notNull(),
 });
 

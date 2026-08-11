@@ -380,33 +380,53 @@ export class MomentumAutoTradeService implements OnModuleInit {
 
   /**
    * Уведомление о пике эквити ПОДТВЕРЖДЁННОЕ, а не на каждый рост: шлём,
-   * когда эквити впервые после нового рекорда ушла ниже него, а не в день
+   * когда TWR впервые после нового рекорда ушёл ниже него, а не в день
    * самого рекорда — иначе алерт дублировался бы на каждый мелкий рост.
-   * `notifiedPeakEquityUsdt` в BotState не даёт повторить уведомление про
-   * тот же пик на второй и последующие дни просадки.
+   * Пик считаем по `twrIndex`, а не по сырой `equityUsdt` (F4/HR-M7):
+   * вывод/пополнение банка не должны выглядеть как «упали от пика»
+   * (реальный кейс: 1037 → вывод 200 → 837, хотя прибыли бот не терял).
+   * `notifiedPeakTwrIndex` в BotState не даёт повторить уведомление про тот
+   * же пик на второй и последующие дни просадки.
    */
   private async checkNewPeakConfirmed(
     equityUsdt: number | null,
   ): Promise<void> {
     if (equityUsdt == null || equityUsdt <= 0) return;
-    const peak = await this.peakEquityUsdt();
-    if (peak == null || peak <= 0 || equityUsdt >= peak) return;
+    const rows = await this.drizzle.db
+      .select({
+        equityUsdt: strategyEquityDaily.equityUsdt,
+        twrIndex: strategyEquityDaily.twrIndex,
+      })
+      .from(strategyEquityDaily)
+      .orderBy(desc(strategyEquityDaily.date));
+    const points = rows.filter(
+      (r): r is { equityUsdt: number; twrIndex: number } =>
+        r.twrIndex != null && r.twrIndex > 0,
+    );
+    if (points.length === 0) return;
+    const today = points[0];
+    const peakPoint = points.reduce((best, p) =>
+      p.twrIndex > best.twrIndex ? p : best,
+    );
+    if (today.twrIndex >= peakPoint.twrIndex) return;
 
     const state = await this.readState();
-    const notifiedPeak = state?.notifiedPeakEquityUsdt ?? null;
-    if (notifiedPeak != null && notifiedPeak >= peak) return;
+    const notifiedPeak = state?.notifiedPeakTwrIndex ?? null;
+    if (notifiedPeak != null && notifiedPeak >= peakPoint.twrIndex) return;
 
     await this.drizzle.db
       .update(botState)
-      .set({ notifiedPeakEquityUsdt: peak, updatedAt: new Date() })
+      .set({ notifiedPeakTwrIndex: peakPoint.twrIndex, updatedAt: new Date() })
       .where(eq(botState.id, BOT_STATE_ID));
     await this.audit.log('info', 'equity_peak_confirmed', {
-      peakEquityUsdt: Math.round(peak * 100) / 100,
-      equityUsdt: Math.round(equityUsdt * 100) / 100,
+      peakTwrIndex: peakPoint.twrIndex,
+      peakEquityUsdt: Math.round(peakPoint.equityUsdt * 100) / 100,
+      equityUsdt: Math.round(today.equityUsdt * 100) / 100,
     });
     await this.alert(
-      `📈 Новый пик банка подтверждён: ${peak.toFixed(2)} USDT ` +
-        `(сейчас ${equityUsdt.toFixed(2)}, на ${(peak - equityUsdt).toFixed(2)} ниже пика).`,
+      `📈 Новый пик банка подтверждён: ${peakPoint.equityUsdt.toFixed(2)} USDT ` +
+        `(сейчас ${today.equityUsdt.toFixed(2)} USDT). Пик считается без учёта ` +
+        'пополнений/выводов.',
     );
   }
 

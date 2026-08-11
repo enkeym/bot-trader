@@ -1,5 +1,5 @@
 {
-  "id": "8cbbd9f1-38e8-455b-b156-25ef0435d524",
+  "id": "03b2b255-c808-4798-a828-a84b60ff14f9",
   "prevId": "6c3ebe67-f7dd-4c0f-ac5a-e86fba1e0819",
   "version": "7",
   "dialect": "postgresql",
@@ -134,8 +134,8 @@
           "notNull": true,
           "default": 0
         },
-        "notifiedPeakEquityUsdt": {
-          "name": "notifiedPeakEquityUsdt",
+        "notifiedPeakTwrIndex": {
+          "name": "notifiedPeakTwrIndex",
           "type": "double precision",
           "primaryKey": false,
           "notNull": false
