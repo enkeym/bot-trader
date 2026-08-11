@@ -203,6 +203,8 @@ export class MomentumAutoTradeService implements OnModuleInit {
 
     const equity = await this.rebalance.dailyEquityUpdate();
 
+    await this.checkNewPeakConfirmed(equity.equityUsdt);
+
     const breaker = await this.checkCircuitBreaker(
       equity.equityUsdt,
       state?.blockedReason ?? null,
@@ -374,6 +376,38 @@ export class MomentumAutoTradeService implements OnModuleInit {
       .orderBy(desc(strategyEquityDaily.equityUsdt))
       .limit(1);
     return rows[0]?.equityUsdt ?? null;
+  }
+
+  /**
+   * Уведомление о пике эквити ПОДТВЕРЖДЁННОЕ, а не на каждый рост: шлём,
+   * когда эквити впервые после нового рекорда ушла ниже него, а не в день
+   * самого рекорда — иначе алерт дублировался бы на каждый мелкий рост.
+   * `notifiedPeakEquityUsdt` в BotState не даёт повторить уведомление про
+   * тот же пик на второй и последующие дни просадки.
+   */
+  private async checkNewPeakConfirmed(
+    equityUsdt: number | null,
+  ): Promise<void> {
+    if (equityUsdt == null || equityUsdt <= 0) return;
+    const peak = await this.peakEquityUsdt();
+    if (peak == null || peak <= 0 || equityUsdt >= peak) return;
+
+    const state = await this.readState();
+    const notifiedPeak = state?.notifiedPeakEquityUsdt ?? null;
+    if (notifiedPeak != null && notifiedPeak >= peak) return;
+
+    await this.drizzle.db
+      .update(botState)
+      .set({ notifiedPeakEquityUsdt: peak, updatedAt: new Date() })
+      .where(eq(botState.id, BOT_STATE_ID));
+    await this.audit.log('info', 'equity_peak_confirmed', {
+      peakEquityUsdt: Math.round(peak * 100) / 100,
+      equityUsdt: Math.round(equityUsdt * 100) / 100,
+    });
+    await this.alert(
+      `📈 Новый пик банка подтверждён: ${peak.toFixed(2)} USDT ` +
+        `(сейчас ${equityUsdt.toFixed(2)}, на ${(peak - equityUsdt).toFixed(2)} ниже пика).`,
+    );
   }
 
   /**

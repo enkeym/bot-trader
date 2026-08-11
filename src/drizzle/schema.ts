@@ -96,6 +96,13 @@ export const botState = pgTable('BotState', {
    * корзина обновляется после расчёта ретёрна — поэтому переносим на следующий день.
    */
   shadowPendingCost: doublePrecision('shadowPendingCost').notNull().default(0),
+  /**
+   * Последний пик эквити (USDT), про который уже отправлено уведомление.
+   * Уведомляем не сразу при достижении рекорда, а когда следующий тик уводит
+   * эквити НИЖЕ него — иначе каждый мелкий рост от нового пика дублировал бы
+   * алерт. null — уведомлений о пике ещё не было.
+   */
+  notifiedPeakEquityUsdt: doublePrecision('notifiedPeakEquityUsdt'),
   updatedAt: timestamp('updatedAt', { precision: 3 }).notNull(),
 });
 

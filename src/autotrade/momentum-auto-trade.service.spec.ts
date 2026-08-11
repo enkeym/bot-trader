@@ -22,6 +22,7 @@ interface FakeState {
   nextRebalanceAt: Date | null;
   filterInMarket: boolean;
   notifyChatId: string | null;
+  notifiedPeakEquityUsdt: number | null;
 }
 
 interface FakeData {
@@ -150,6 +151,7 @@ function state(over: Partial<FakeState> = {}): FakeState {
     nextRebalanceAt: null,
     filterInMarket: true,
     notifyChatId: null,
+    notifiedPeakEquityUsdt: null,
     ...over,
   };
 }
@@ -425,6 +427,79 @@ describe('MomentumAutoTradeService — circuit breaker', () => {
     );
     await svc.dailyTick();
     expect(rebalance.closeAllPositions).not.toHaveBeenCalled();
+  });
+});
+
+describe('MomentumAutoTradeService — подтверждённый пик эквити', () => {
+  // Мок select по strategyEquityDaily не сортирует и не лимитирует — он просто
+  // отдаёт весь массив, а peakEquityUsdt() берёт rows[0]. Поэтому «исторический
+  // пик» в тестах — это equity[0].equityUsdt, как будто он уже был записан в БД.
+  const withPeak = (equityUsdt: number) => [
+    { equityUsdt, equityMa: null, createdAt: new Date() },
+  ];
+
+  it('сегодня новый рекорд — уведомление не шлём, ждём подтверждения спадом', async () => {
+    const rebalance = makeRebalance({ equityUsdt: 1100 });
+    const { svc, updates, auditLog } = build(
+      { equity: withPeak(1100) },
+      rebalance,
+    );
+    await svc.dailyTick();
+    expect(updates.some((u) => 'notifiedPeakEquityUsdt' in u)).toBe(false);
+    expect(auditLog).not.toHaveBeenCalledWith(
+      'info',
+      'equity_peak_confirmed',
+      expect.anything(),
+    );
+  });
+
+  it('просадка от неподтверждённого пика — уведомляем один раз и запоминаем пик', async () => {
+    const rebalance = makeRebalance({ equityUsdt: 700 });
+    const { svc, updates, auditLog } = build(
+      {
+        state: state({ notifiedPeakEquityUsdt: null }),
+        equity: withPeak(1000),
+      },
+      rebalance,
+    );
+    await svc.dailyTick();
+    expect(updates.some((u) => u.notifiedPeakEquityUsdt === 1000)).toBe(true);
+    expect(auditLog).toHaveBeenCalledWith(
+      'info',
+      'equity_peak_confirmed',
+      expect.objectContaining({ peakEquityUsdt: 1000, equityUsdt: 700 }),
+    );
+  });
+
+  it('тот же пик уже подтверждён — повторно на следующий день просадки не уведомляем', async () => {
+    const rebalance = makeRebalance({ equityUsdt: 650 });
+    const { svc, updates, auditLog } = build(
+      {
+        state: state({ notifiedPeakEquityUsdt: 1000 }),
+        equity: withPeak(1000),
+      },
+      rebalance,
+    );
+    await svc.dailyTick();
+    expect(updates.some((u) => 'notifiedPeakEquityUsdt' in u)).toBe(false);
+    expect(auditLog).not.toHaveBeenCalledWith(
+      'info',
+      'equity_peak_confirmed',
+      expect.anything(),
+    );
+  });
+
+  it('новый пик выше прежнего подтверждённого — уведомляем снова', async () => {
+    const rebalance = makeRebalance({ equityUsdt: 1100 });
+    const { svc, updates } = build(
+      {
+        state: state({ notifiedPeakEquityUsdt: 1000 }),
+        equity: withPeak(1200),
+      },
+      rebalance,
+    );
+    await svc.dailyTick();
+    expect(updates.some((u) => u.notifiedPeakEquityUsdt === 1200)).toBe(true);
   });
 });
 
