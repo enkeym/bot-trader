@@ -87,6 +87,8 @@ export interface MomentumParamsSnap {
   lookbackDays: number;
   quantile: number;
   rebalanceDays: number;
+  /** Число перекрывающихся корзин (HR-M9); 1 — прежний одно-корзинный режим. */
+  tranches: number;
   equityMaDays: number;
   filterFloor: number;
   grossExposure: number;

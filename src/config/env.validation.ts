@@ -140,6 +140,11 @@ class EnvironmentVariables {
   @IsOptional()
   @IsNumber()
   @Min(1)
+  MOM_TRANCHES?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(1)
   MOM_EQUITY_MA_DAYS?: number;
 
   @IsOptional()
@@ -211,6 +216,7 @@ export function validateEnv(config: Record<string, unknown>) {
     'MOM_LOOKBACK_DAYS',
     'MOM_QUANTILE',
     'MOM_REBALANCE_DAYS',
+    'MOM_TRANCHES',
     'MOM_EQUITY_MA_DAYS',
     'MOM_FILTER_FLOOR',
     'MOM_GROSS_EXPOSURE',
@@ -268,6 +274,18 @@ function assertMomentumConsistency(env: EnvironmentVariables): void {
   if (env.MOM_GROSS_EXPOSURE != null && env.MOM_GROSS_EXPOSURE <= 0) {
     problems.push(
       `MOM_GROSS_EXPOSURE (${env.MOM_GROSS_EXPOSURE}) должен быть > 0`,
+    );
+  }
+  // Траншей больше, чем дней в периоде ребаланса — сетка вырождается:
+  // на один день пришлось бы несколько инстантов, и часть корзин жила бы
+  // меньше rebalanceDays — то есть другая стратегия, не та, что в BT-10.
+  if (
+    env.MOM_TRANCHES != null &&
+    env.MOM_REBALANCE_DAYS != null &&
+    env.MOM_TRANCHES > env.MOM_REBALANCE_DAYS
+  ) {
+    problems.push(
+      `MOM_TRANCHES (${env.MOM_TRANCHES}) не может быть больше MOM_REBALANCE_DAYS (${env.MOM_REBALANCE_DAYS})`,
     );
   }
   // Гросс выше плеча — маржи физически не хватит на весь портфель, часть ног

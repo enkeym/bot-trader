@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { and, desc, eq } from 'drizzle-orm';
+import { and, desc, eq, isNotNull } from 'drizzle-orm';
 import { randomUUID } from 'crypto';
 import { AuditService } from '../audit/audit.service';
 import { FuturesExecutionMode } from '../config/env.validation';
@@ -72,6 +72,63 @@ const PROVIDER = 'mexc_futures';
 const PUBLIC_REQUEST_GAP_MS = 120;
 /** Спеки контракта меняются крайне редко — держим сутки. */
 const DETAIL_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+/** Сколько раз добирать символы, по которым биржа не отдала свечи. */
+const KLINE_RETRY_PASSES = 2;
+/** Пауза перед добором, когда rate-limit ни при чём (сетевой сбой). */
+const KLINE_RETRY_DELAY_MS = 3_000;
+/**
+ * Доля символов ноги, ниже которой её дневной ретёрн считать нельзя. Ранг из 8
+ * имён, посчитанный по двум доехавшим, — это уже другая стратегия, а не та, что
+ * проверена parity-тестами.
+ */
+const LEG_MIN_COVERAGE = 0.75;
+
+/** Строка состояния бота — тип берём из схемы, чтобы не разъехаться с ней. */
+type BotStateRow = typeof botState.$inferSelect;
+
+/** Одна корзина кольцевого буфера траншей (HR-M9). */
+interface StoredBasket {
+  longs: string[];
+  shorts: string[];
+  /** Когда корзина отобрана (UTC-полночь дня ранжирования). */
+  atMs: number;
+}
+
+/**
+ * Сетка ребалансов при N траншах — ЗЕРКАЛО `rebalanceDayIndex` из оракула
+ * (`backtest/momentum-core.ts`). Инстант j приходится на день
+ * `round(j * rebalanceDays / tranches)`, счёт дней — от эпохи, а не от
+ * последнего обновления. Это принципиально: якорение на предыдущее событие
+ * копит ошибку округления (14/3 = 4.67 дня → шаг 5 → жизнь корзины 15 дней), и
+ * каденция уползает от валидированной. Абсолютный грид не дрейфует никогда.
+ *
+ * `tranches <= 1` сюда не попадает: одна корзина живёт по `nextRebalanceAt`,
+ * ровно как до появления траншей.
+ */
+export function isTrancheRebalanceDay(
+  dayMs: number,
+  rebalanceDays: number,
+  tranches: number,
+): boolean {
+  const day = Math.floor(dayMs / DAY_MS);
+  const j = Math.round((day * tranches) / rebalanceDays);
+  return Math.round((j * rebalanceDays) / tranches) === day;
+}
+
+/** Ближайший день сетки СТРОГО после указанного. */
+export function nextTrancheDay(
+  afterMs: number,
+  rebalanceDays: number,
+  tranches: number,
+): number {
+  let day = Math.floor(afterMs / DAY_MS) + 1;
+  for (let i = 0; i <= rebalanceDays; i += 1, day += 1) {
+    if (isTrancheRebalanceDay(day * DAY_MS, rebalanceDays, tranches)) {
+      return day * DAY_MS;
+    }
+  }
+  return utcDayStart(afterMs) + rebalanceDays * DAY_MS;
+}
 
 interface MomentumConfig {
   universe: string[];
@@ -84,6 +141,7 @@ interface MomentumConfig {
   maxLeverage: number;
   takerFeePercent: number;
   minLegNotionalUsdt: number;
+  tranches: number;
 }
 
 /**
@@ -240,21 +298,40 @@ export class RebalanceService {
 
     const closes = await this.loadDailyCloses(cfg);
     const asOfMs = lastCompletedUtcDay();
-    const ranked = this.signal.rank(closes, asOfMs, cfg.lookbackDays);
-    if (ranked.length < 6) {
+
+    // Состав берём из буфера корзин, а НЕ ранжируем здесь заново. Раньше ранг
+    // считался в двух местах (тут и в updateShadowCurve) на сдвинутых на сутки
+    // расписаниях — теневая кривая и реальный портфель жили по разным составам.
+    // Буфер обновляется дневным тиком ДО этого вызова, поэтому он уже свежий.
+    const baskets = this.readBaskets(await this.readBotState());
+    if (baskets.length === 0) {
       await this.audit.log('warn', 'rebalance_skipped', {
-        reason: 'not_enough_symbols',
-        rankedCount: ranked.length,
+        reason: 'no_baskets',
         universeSize: cfg.universe.length,
       });
-      return { ...empty, reason: 'not_enough_symbols', inMarket };
+      return { ...empty, reason: 'no_baskets', inMarket };
     }
 
-    const target = this.portfolio.build(ranked, equityUsdt, exposureMult, {
-      quantile: cfg.quantile,
-      grossExposure: cfg.grossExposure,
-      minLegNotionalUsdt: cfg.minLegNotionalUsdt,
-    });
+    const target = this.portfolio.buildFromBaskets(
+      baskets,
+      equityUsdt,
+      exposureMult,
+      {
+        quantile: cfg.quantile,
+        grossExposure: cfg.grossExposure,
+        minLegNotionalUsdt: cfg.minLegNotionalUsdt,
+      },
+    );
+    for (const dust of target.droppedDust ?? []) {
+      // Нога схлопнулась при неттинге до пыли. Единичный случай нормален, но
+      // если их много — траншей больше, чем тянет банк, и портфель уже не тот,
+      // что валидирован. Молчать об этом нельзя.
+      await this.audit.log('warn', 'leg_below_min', {
+        symbol: dust.symbol,
+        skipReason: 'net_dust',
+        notionalUsdt: round2(dust.notionalUsdt),
+      });
+    }
 
     const current = await this.loadCurrentPositions();
     const symbols = new Set<string>([
@@ -292,7 +369,7 @@ export class RebalanceService {
       grossUsdt: target.grossUsdt,
       inMarket,
     });
-    await this.scheduleNextRebalance(cfg.rebalanceDays);
+    await this.scheduleNextRebalance(cfg);
 
     // HR-3: тип события — строка action, под-детали кладём под другими именами.
     await this.audit.log('info', 'rebalance_executed', {
@@ -451,10 +528,9 @@ export class RebalanceService {
     closes: Map<string, Map<number, number>>,
     date: Date,
     alreadyRecordedToday: boolean,
-  ): Promise<{ index: number; series: number[] }> {
+  ): Promise<{ index: number | null; series: number[] }> {
     const state = await this.readBotState();
-    const longs = asSymbolList(state?.shadowLongs);
-    const shorts = asSymbolList(state?.shadowShorts);
+    const baskets = this.readBaskets(state);
     const pendingCost = state?.shadowPendingCost ?? 0;
 
     const asOfMs = date.getTime();
@@ -470,52 +546,113 @@ export class RebalanceService {
         sum += now / past - 1;
         n += 1;
       }
-      return n > 0 ? sum / n : null;
+      // Ретёрн по паре доехавших имён — не ретёрн корзины. Ниже порога покрытия
+      // честнее сказать «не знаю», чем подставить число, которое выглядит как
+      // измерение (см. dailyRet ниже).
+      return n >= Math.ceil(symbols.length * LEG_MIN_COVERAGE) && n > 0
+        ? sum / n
+        : null;
     };
 
-    // Долларно-нейтральный ретёрн корзины за прошедший день. Комиссия смены
-    // корзины была отложена с прошлого ребаланса (в оракуле она относится к
-    // отрезку, начинающемуся в день ребаланса).
-    const longRet = legReturn(longs);
-    const shortRet = legReturn(shorts);
-    const dailyRet =
-      longRet == null || shortRet == null
-        ? 0
-        : 0.5 * longRet - 0.5 * shortRet - pendingCost;
+    // Долларно-нейтральный ретёрн за прошедший день, усреднённый по ВСЕМ живым
+    // корзинам (транши весят поровну — HR-M9). Комиссия смены корзины была
+    // отложена с прошлого ребаланса (в оракуле она относится к отрезку,
+    // начинающемуся в день ребаланса).
+    let sum = 0;
+    let covered = 0;
+    for (const b of baskets) {
+      const lr = legReturn(b.longs);
+      const sr = legReturn(b.shorts);
+      // Данных хватило не по всем корзинам — среднее по оставшимся считать
+      // нельзя: это молча поменяет вес транша (HR-M8, «нет данных ≠ ноль»).
+      if (lr == null || sr == null) {
+        covered = -1;
+        break;
+      }
+      sum += 0.5 * lr - 0.5 * sr;
+      covered += 1;
+    }
+
+    // null, а НЕ 0: раньше нехватка цен записывалась как «день без движения».
+    // В просадке это систематически завышало кривую (реальные −1.6% и −2.0%
+    // ушли в 0.000% 13 и 19 августа 2026), а crash-фильтр решает именно по ней —
+    // то есть предохранитель молча получал приукрашенный вход. Формула верна,
+    // ломался ВХОД: parity-тесты такое не ловят (HR-M6).
+    const dailyRet = covered > 0 ? sum / covered - pendingCost : null;
 
     const prevIndex = await this.lastStrategyIndex();
     const index = alreadyRecordedToday
-      ? ((await this.strategyIndexFor(date)) ?? prevIndex ?? 1)
-      : (prevIndex ?? 1) * (1 + dailyRet);
+      ? ((await this.strategyIndexFor(date)) ?? prevIndex)
+      : dailyRet == null
+        ? null
+        : (prevIndex ?? 1) * (1 + dailyRet);
+
+    if (dailyRet == null && !alreadyRecordedToday && baskets.length > 0) {
+      await this.audit.log('warn', 'shadow_return_unavailable', {
+        basketCount: baskets.length,
+        date: date.toISOString().slice(0, 10),
+      });
+    }
 
     // Обновление корзины — ПОСЛЕ расчёта ретёрна: сегодняшний ретёрн относится
     // к корзине, которую держали вчера (иначе появился бы lookahead).
-    const basketAt = state?.shadowBasketAt ?? null;
-    const dueMs =
-      basketAt == null
-        ? 0
-        : utcDayStart(basketAt.getTime()) + cfg.rebalanceDays * DAY_MS;
-    if (asOfMs >= dueMs) {
+    const newest = baskets[baskets.length - 1] ?? null;
+    const due =
+      cfg.tranches > 1
+        ? // Абсолютная сетка: не копит дрейф округления 14/3 (см. isTrancheRebalanceDay).
+          // Пока буфер не полон, новую корзину заводим сразу — иначе первые
+          // недели портфель стоит одной фазой, ровно той ставкой, от которой уходим.
+          baskets.length < cfg.tranches ||
+          isTrancheRebalanceDay(asOfMs, cfg.rebalanceDays, cfg.tranches)
+        : newest == null ||
+          asOfMs >= utcDayStart(newest.atMs) + cfg.rebalanceDays * DAY_MS;
+    // Одну и ту же корзину за один день дважды не заводим (повторный тик).
+    const alreadyToday = newest != null && utcDayStart(newest.atMs) === asOfMs;
+    if (due && !alreadyToday) {
       const ranked = this.signal.rank(closes, asOfMs, cfg.lookbackDays);
-      if (ranked.length >= 6) {
+      // Ранг по огрызку универсума даёт ДРУГУЮ корзину, а держать её потом две
+      // недели. Пока цен не хватает, лучше оставить прежнюю и попробовать
+      // завтра: смещение расписания на день стоит дешевле подмены состава.
+      const enough =
+        ranked.length >= Math.ceil(cfg.universe.length * LEG_MIN_COVERAGE) &&
+        ranked.length >= 6;
+      if (enough) {
         const k = Math.max(1, Math.floor(ranked.length * cfg.quantile));
         const nextLongs = ranked.slice(0, k).map((r) => r.symbol);
         const nextShorts = ranked.slice(-k).map((r) => r.symbol);
+        // Оборот считается против ВЫТЕСНЯЕМОЙ корзины: заменяются именно её
+        // позиции, остальные транши в этот день не трогаются. И делится на
+        // число траншей — новая корзина занимает лишь 1/N портфеля.
+        const evicted =
+          baskets.length >= cfg.tranches ? (baskets[0] ?? null) : null;
         const changed =
-          nextLongs.filter((s) => !longs.includes(s)).length +
-          nextShorts.filter((s) => !shorts.includes(s)).length;
+          nextLongs.filter((s) => !(evicted?.longs ?? []).includes(s)).length +
+          nextShorts.filter((s) => !(evicted?.shorts ?? []).includes(s)).length;
         const denom = nextLongs.length + nextShorts.length;
         const cost =
-          denom > 0 ? (changed / denom) * 2 * (cfg.takerFeePercent / 100) : 0;
-        await this.saveShadowBasket(nextLongs, nextShorts, date, cost);
+          denom > 0
+            ? ((changed / denom) * 2 * (cfg.takerFeePercent / 100)) /
+              Math.max(1, cfg.tranches)
+            : 0;
+        const next = evicted ? baskets.slice(1) : [...baskets];
+        next.push({ longs: nextLongs, shorts: nextShorts, atMs: asOfMs });
+        await this.saveBaskets(next, cfg.tranches, date, cost);
+      } else {
+        await this.audit.log('warn', 'prices_incomplete', {
+          stage: 'shadow_basket',
+          ranked: ranked.length,
+          universe: cfg.universe.length,
+        });
       }
-    } else if (pendingCost !== 0) {
+    } else if (pendingCost !== 0 && dailyRet != null) {
       // Комиссия уже вычтена из сегодняшнего ретёрна — второй раз не берём.
+      // Если ретёрна не было, вычета тоже не было: долг оставляем на завтра.
       await this.saveShadowPendingCost(0);
     }
 
     const series = await this.strategyIndexSeries(cfg.equityMaDays);
-    const withToday = alreadyRecordedToday ? series : [...series, index];
+    const withToday =
+      alreadyRecordedToday || index == null ? series : [...series, index];
     return { index, series: withToday };
   }
 
@@ -671,16 +808,34 @@ export class RebalanceService {
     const symbols = missing.map((l) => l.symbol);
     const details = await this.loadDetails(symbols);
     const marks = await this.loadMarks(symbols);
-    // Нотионал ноги — из зафиксированного гросса того ребаланса, поделённого на
-    // число ног: так доводка не «переоценивает» портфель по текущей эквити.
-    const perLeg = last.grossExposureUsdt / legCount;
+    // Нотионал ноги берём из ТОЙ ЖЕ цели, что строил ребаланс, отмасштабировав
+    // её на зафиксированный тогда гросс: так доводка не «переоценивает»
+    // портфель по текущей эквити. Делить гросс на число ног поровну нельзя —
+    // при траншах нетто-ноги неравные (символ может входить в одну корзину из
+    // трёх или во все три), и равная нарезка сломала бы нейтральность (HR-M9).
+    const baskets = this.readBaskets(await this.readBotState());
+    const intended = this.portfolio.buildFromBaskets(
+      baskets,
+      last.grossExposureUsdt,
+      1,
+      {
+        quantile: cfg.quantile,
+        grossExposure: 1,
+        minLegNotionalUsdt: cfg.minLegNotionalUsdt,
+      },
+    );
+    const notionalBySymbol = new Map(
+      intended.legs.map((l) => [l.symbol, l.notionalUsdt]),
+    );
 
     const plans: OrderPlan[] = [];
     for (const leg of missing) {
       const detail = details.get(leg.symbol);
       const price = marks.get(leg.symbol);
       if (!detail || !price || price <= 0) continue;
-      if (perLeg < cfg.minLegNotionalUsdt) continue;
+      // Ноги нет в текущей цели — корзина уже сменилась, добирать нечего.
+      const perLeg = notionalBySymbol.get(leg.symbol);
+      if (perLeg == null || perLeg < cfg.minLegNotionalUsdt) continue;
       const contracts = contractsFor(perLeg, price, detail);
       if (contracts < detail.minVol) continue;
       plans.push({
@@ -997,6 +1152,7 @@ export class RebalanceService {
       lookbackDays: this.config.get<number>('momentum.lookbackDays') ?? 21,
       quantile: this.config.get<number>('momentum.quantile') ?? 0.33,
       rebalanceDays: this.config.get<number>('momentum.rebalanceDays') ?? 14,
+      tranches: Math.max(1, this.config.get<number>('momentum.tranches') ?? 3),
       equityMaDays: this.config.get<number>('momentum.equityMaDays') ?? 30,
       filterFloor: this.config.get<number>('momentum.filterFloor') ?? 0,
       grossExposure: this.config.get<number>('momentum.grossExposure') ?? 1,
@@ -1063,11 +1219,17 @@ export class RebalanceService {
       .reverse();
   }
 
-  /** Последнее значение теневого индекса; null — кривой ещё нет. */
+  /**
+   * Последнее ИЗВЕСТНОЕ значение теневого индекса; null — кривой ещё нет.
+   * Берём не «последнюю строку», а последнюю с непустым индексом: день, где цен
+   * не хватило, пишется с `strategyIndex = null`, и остановка на нём вернула бы
+   * null → цепочка перезапустилась бы с 1.0, обнулив всю историю кривой.
+   */
   private async lastStrategyIndex(): Promise<number | null> {
     const rows = await this.drizzle.db
       .select({ strategyIndex: strategyEquityDaily.strategyIndex })
       .from(strategyEquityDaily)
+      .where(isNotNull(strategyEquityDaily.strategyIndex))
       .orderBy(desc(strategyEquityDaily.date))
       .limit(1);
     return rows[0]?.strategyIndex ?? null;
@@ -1082,6 +1244,59 @@ export class RebalanceService {
       .limit(1)
       .then((r) => r[0] ?? null);
     return row?.strategyIndex ?? null;
+  }
+
+  /**
+   * Кольцевой буфер корзин (HR-M9). Читается ОДНИМ местом и служит источником
+   * состава и для целевого портфеля, и для теневой кривой.
+   *
+   * Деградация до legacy-пары `shadowLongs/shadowShorts` обязательна: на живой
+   * БД колонка `baskets` появляется пустой, и без этого первый же тик после
+   * апгрейда увидел бы «корзин нет», построил пустой портфель и закрыл всё.
+   */
+  private readBaskets(state: BotStateRow | null): StoredBasket[] {
+    const raw = state?.baskets;
+    if (Array.isArray(raw)) {
+      const out: StoredBasket[] = [];
+      for (const item of raw) {
+        if (item == null || typeof item !== 'object') continue;
+        const b = item as Record<string, unknown>;
+        const longs = asSymbolList(b.longs);
+        const shorts = asSymbolList(b.shorts);
+        const atMs = typeof b.atMs === 'number' ? b.atMs : 0;
+        if (longs.length > 0 && shorts.length > 0)
+          out.push({ longs, shorts, atMs });
+      }
+      if (out.length > 0) return out.sort((a, b) => a.atMs - b.atMs);
+    }
+    const longs = asSymbolList(state?.shadowLongs);
+    const shorts = asSymbolList(state?.shadowShorts);
+    if (longs.length === 0 || shorts.length === 0) return [];
+    return [{ longs, shorts, atMs: state?.shadowBasketAt?.getTime() ?? 0 }];
+  }
+
+  /** Записать буфер, обрезав до `tranches` самых свежих корзин. */
+  private async saveBaskets(
+    baskets: StoredBasket[],
+    tranches: number,
+    at: Date,
+    pendingCost: number,
+  ): Promise<void> {
+    const kept = baskets.slice(-Math.max(1, tranches));
+    const newest = kept[kept.length - 1];
+    await this.drizzle.db
+      .update(botState)
+      .set({
+        baskets: kept,
+        // Legacy-пару держим в актуальном состоянии ради отчётов и отката на
+        // предыдущую версию образа: она показывает САМУЮ СВЕЖУЮ корзину.
+        shadowLongs: newest.longs,
+        shadowShorts: newest.shorts,
+        shadowBasketAt: at,
+        shadowPendingCost: pendingCost,
+        updatedAt: new Date(),
+      })
+      .where(eq(botState.id, 'default'));
   }
 
   private async saveShadowBasket(
@@ -1144,18 +1359,51 @@ export class RebalanceService {
   ): Promise<Map<string, Map<number, number>>> {
     const need = cfg.lookbackDays + 5;
     const out = new Map<string, Map<number, number>>();
-    for (const symbol of cfg.universe) {
-      const res = await this.futures.getKlines(symbol, '1d', need);
-      await sleep(PUBLIC_REQUEST_GAP_MS);
-      if (!res.ok) {
-        this.log.warn(`klines ${symbol}: ${res.error}`);
-        continue;
+
+    const pass = async (symbols: string[]): Promise<string[]> => {
+      const failed: string[] = [];
+      for (const symbol of symbols) {
+        const res = await this.futures.getKlines(symbol, '1d', need);
+        await sleep(PUBLIC_REQUEST_GAP_MS);
+        if (!res.ok) {
+          this.log.warn(`klines ${symbol}: ${res.error}`);
+          failed.push(symbol);
+          continue;
+        }
+        const byDay = new Map<number, number>();
+        for (const c of res.candles) {
+          byDay.set(utcDayStart(c.openTime), c.close);
+        }
+        // Ответ пришёл, но разобрать нечего — повторять бессмысленно (молодой
+        // листинг, делистинг). Ретраим только несостоявшийся запрос.
+        if (byDay.size > 0) out.set(symbol, byDay);
+        else this.log.warn(`klines ${symbol}: свечи не разобраны`);
       }
-      const byDay = new Map<number, number>();
-      for (const c of res.candles) {
-        byDay.set(utcDayStart(c.openTime), c.close);
-      }
-      if (byDay.size > 0) out.set(symbol, byDay);
+      return failed;
+    };
+
+    // Пропущенный символ — не мелочь: `updateShadowCurve` считает ретёрн ноги по
+    // тем символам, что доехали, а если не доехал ни один — записывает 0% за
+    // день. Это не «нет данных», а ложное «рынок не двигался», и в просадке оно
+    // систематически завышает кривую, по которой решает crash-фильтр.
+    // Поэтому пропущенные добираем, пережидая паузу rate-limit.
+    let missing = await pass(cfg.universe);
+    for (
+      let attempt = 0;
+      attempt < KLINE_RETRY_PASSES && missing.length;
+      attempt += 1
+    ) {
+      const cooldown = this.futures.rateLimitCooldownMs();
+      await sleep(cooldown > 0 ? cooldown + 1_000 : KLINE_RETRY_DELAY_MS);
+      missing = await pass(missing);
+    }
+
+    if (missing.length > 0) {
+      await this.audit.log('warn', 'prices_incomplete', {
+        missing,
+        requested: cfg.universe.length,
+        loaded: out.size,
+      });
     }
     return out;
   }
@@ -1181,14 +1429,22 @@ export class RebalanceService {
     return marks;
   }
 
-  /** Цены для внепланового закрытия (кривой истории под рукой нет). */
+  /**
+   * Цены для внепланового закрытия (кривой истории под рукой нет). Одним
+   * пакетным запросом, а не циклом по символам: это путь аварийного выхода
+   * (флип фильтра, circuit breaker), и поймать здесь code 510 значит закрыть
+   * половину портфеля без цены через `closePositionWithoutMark` — то есть
+   * потерять учёт P&L ровно в тот момент, когда он важнее всего.
+   */
   private async loadMarks(symbols: string[]): Promise<Map<string, number>> {
     const marks = new Map<string, number>();
-    for (const symbol of symbols) {
-      const res = await this.futures.getTicker(symbol);
-      await sleep(PUBLIC_REQUEST_GAP_MS);
-      if (res.ok)
-        marks.set(symbol, res.ticker.fairPrice || res.ticker.lastPrice);
+    const res = await this.futures.getTickers(symbols);
+    if (!res.ok) {
+      this.log.warn(`tickers пачкой: ${res.error}`);
+      return marks;
+    }
+    for (const [symbol, t] of res.tickers) {
+      marks.set(symbol, t.fairPrice || t.lastPrice);
     }
     return marks;
   }
@@ -1301,13 +1557,22 @@ export class RebalanceService {
       .where(eq(botState.id, 'default'));
   }
 
-  private async scheduleNextRebalance(rebalanceDays: number): Promise<void> {
+  private async scheduleNextRebalance(cfg: MomentumConfig): Promise<void> {
     // Якорим на границу суток UTC, а не на момент завершения тика (F3): если
     // ребаланс однажды выполнится дольше минуты (rate-limit, пауза 60с при
     // code 510), Date.now() уедет за окно isRebalanceDue и каденция расползётся
     // 14 → 15 дней навсегда. utcDayStart всегда даёт полночь текущего дня —
     // 00:05 UTC следующего расчётного дня гарантированно попадает в допуск.
-    const next = new Date(utcDayStart(Date.now()) + rebalanceDays * DAY_MS);
+    //
+    // При траншах шаг короче (rebalanceDays / tranches) и берётся с той же
+    // абсолютной сетки, что и обновление буфера корзин: разъедься эти два
+    // расписания — портфель торговал бы состав, которого нет в теневой кривой.
+    const today = utcDayStart(Date.now());
+    const next = new Date(
+      cfg.tranches > 1
+        ? nextTrancheDay(today, cfg.rebalanceDays, cfg.tranches)
+        : today + cfg.rebalanceDays * DAY_MS,
+    );
     await this.drizzle.db
       .update(botState)
       .set({ nextRebalanceAt: next, updatedAt: new Date() })

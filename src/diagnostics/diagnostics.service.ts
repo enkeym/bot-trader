@@ -50,6 +50,8 @@ const WATCHED_ACTIONS = [
   'leg_below_min',
   'rebalance_skipped',
   'portfolio_topped_up',
+  'prices_incomplete',
+  'shadow_return_unavailable',
 ];
 
 /** Файл выгрузки: секции, которые всегда идут вместе с находками. */
@@ -209,6 +211,7 @@ export class DiagnosticsService {
         lookbackDays: this.cfgNum('momentum.lookbackDays', 21),
         quantile: this.cfgNum('momentum.quantile', 0.33),
         rebalanceDays: this.cfgNum('momentum.rebalanceDays', 14),
+        tranches: this.cfgNum('momentum.tranches', 3),
         equityMaDays: this.cfgNum('momentum.equityMaDays', 30),
         filterFloor: this.cfgNum('momentum.filterFloor', 0),
         grossExposure: this.cfgNum('momentum.grossExposure', 1),
