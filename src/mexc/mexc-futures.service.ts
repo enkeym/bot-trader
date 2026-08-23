@@ -232,6 +232,37 @@ export class MexcFuturesService {
   }
 
   /**
+   * Тикеры пачкой: `/contract/ticker` БЕЗ параметра `symbol` отдаёт весь рынок
+   * одним ответом. Цикл по символам с отдельным запросом на каждый упирается в
+   * code 510 («too frequent»), а он взводит глобальную паузу на 60с — то есть
+   * ломает не только сам цикл, но и любой запрос данных, который пойдёт следом
+   * (дневной тик в том числе). Один запрос такой пары не создаёт.
+   */
+  async getTickers(
+    symbols: string[],
+  ): Promise<FuturesResult<{ tickers: Map<string, FuturesTicker> }>> {
+    const res = await this.publicGet<Record<string, unknown>[]>(
+      '/api/v1/contract/ticker',
+      {},
+    );
+    if (!res.ok) return res;
+    if (!Array.isArray(res.data)) {
+      return { ok: false, error: 'ticker: ожидался массив' };
+    }
+    const want = new Set(symbols);
+    const tickers = new Map<string, FuturesTicker>();
+    for (const row of res.data) {
+      const symbol = typeof row?.symbol === 'string' ? row.symbol : null;
+      if (symbol == null || !want.has(symbol)) continue;
+      const lastPrice = this.num(row.lastPrice);
+      const fairPrice = this.num(row.fairPrice) || lastPrice;
+      if (!(lastPrice > 0)) continue;
+      tickers.set(symbol, { symbol, lastPrice, fairPrice });
+    }
+    return { ok: true, tickers };
+  }
+
+  /**
    * Текущая ставка фандинга. По долларно-нейтральному портфелю нетто около
    * нуля, но в PnL она входит и логируется.
    */
@@ -387,6 +418,15 @@ export class MexcFuturesService {
     if (interval === '1d') return 86_400;
     if (interval === '4h') return 14_400;
     return 3_600;
+  }
+
+  /**
+   * Сколько осталось до конца паузы по rate-limit (0 — паузы нет). Нужно
+   * вызывающему, который обязан ДОБРАТЬ данные, а не смириться с их отсутствием:
+   * пропуск цен в дневном тике портит кривую стратегии молча.
+   */
+  rateLimitCooldownMs(): number {
+    return Math.max(0, this.rateLimitedUntil - Date.now());
   }
 
   /** Guard перед сетевым запросом: недавний rate-limit — не бьём биржу зря. */

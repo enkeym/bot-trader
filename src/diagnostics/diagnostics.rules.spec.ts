@@ -66,6 +66,7 @@ function healthy(): DiagnosticsSnapshot {
       lookbackDays: 21,
       quantile: 0.33,
       rebalanceDays: 14,
+      tranches: 3,
       equityMaDays: 30,
       filterFloor: 0,
       grossExposure: 1,

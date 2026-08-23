@@ -90,6 +90,20 @@ export default () => ({
     quantile: parseFloat(process.env.MOM_QUANTILE ?? '0.33'),
     /** Период ребаланса (дни). 14 — sweet spot валидации (оборот vs Sharpe). */
     rebalanceDays: parseInt(process.env.MOM_REBALANCE_DAYS ?? '14', 10),
+    /**
+     * Число перекрывающихся корзин (overlapping portfolios). Каждая живёт
+     * `rebalanceDays`, новая заводится каждые `rebalanceDays / tranches` дней,
+     * капитал делится поровну — так фаза ребаланса перестаёт быть ставкой.
+     *
+     * BT-4 показал у ОДНОЙ корзины разброс по фазам +6.8…+27.1%/год и просадку
+     * 9–37%; BT-10 при 3 траншах: медиана не падает (16.9 → 18.0), разброс
+     * 21.8 → 9.2 п.п., ХУДШАЯ просадка 37.2 → 22.8% (под лимитом breaker 25%).
+     *
+     * Потолок сверху — сайзинг: нотионал ноги делится на tranches, и при банке
+     * 1000 USDT уже 5 траншей уводят ногу под `MOM_MIN_LEG_NOTIONAL_USDT`.
+     * 1 = прежнее поведение (одна корзина), проверяется тестом на совпадение.
+     */
+    tranches: parseInt(process.env.MOM_TRANCHES ?? '3', 10),
     /** Длина SMA собственной эквити для crash-фильтра (дни). */
     equityMaDays: parseInt(process.env.MOM_EQUITY_MA_DAYS ?? '30', 10),
     /** Экспозиция ниже SMA: 0 = полный кэш, 0.25 = четверть позиции. */

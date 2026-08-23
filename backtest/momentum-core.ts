@@ -82,6 +82,109 @@ export function simulateCore(
   return out;
 }
 
+/**
+ * Дни ребаланса при делении капитала на `tranches` перекрывающихся корзин.
+ * Инстант j приходится на день `round(j * rebalDays / tranches)`: при 14/3 это
+ * 0, 5, 9, 14, 19, 23 — шаги 5/4/5, а КАЖДАЯ корзина живёт ровно `rebalDays`
+ * (0→14, 5→19, 9→23). Округление вниз или вверх сломало бы это равенство и
+ * сдвинуло каденцию, поэтому правило сетки определено здесь ОДИН раз — прод
+ * обязан использовать его же, иначе parity разойдётся (HR-M1).
+ */
+export function rebalanceDayIndex(
+  day: number,
+  rebalDays: number,
+  tranches: number,
+): boolean {
+  if (tranches <= 1) return day % rebalDays === 0;
+  const j = Math.round((day * tranches) / rebalDays);
+  return Math.round((j * rebalDays) / tranches) === day;
+}
+
+/**
+ * Перекрывающиеся корзины (overlapping portfolios). Держим `tranches` последних
+ * корзин по 1/N капитала каждая; на каждом инстанте самая старая вытесняется
+ * новой. Это ровно то же, что N под-портфелей со сдвинутыми фазами — просто
+ * записанное как кольцевой буфер, а не как N независимых симуляций.
+ *
+ * Зачем: BT-4 показал, что у ОДНОЙ фазы результат гуляет от +6.8% до +27.1%/год
+ * при просадке 9–37%, то есть прод тянет случайный билет. Усреднение по фазам
+ * убирает эту ставку (BT-10).
+ *
+ * `tranches = 1` обязан давать тот же ряд, что `simulateCore` — это инвариант,
+ * который проверяется тестом.
+ */
+export function simulateTranchedCore(
+  series: CoreSeries[],
+  dates: number[],
+  cfg: CoreCfg,
+  cost: number,
+  tranches: number,
+): DailyRet[] {
+  const out: DailyRet[] = [];
+  const byName = new Map(series.map((s) => [s.symbol, s.close]));
+  /** Кольцевой буфер: не длиннее `tranches`, самая старая вытесняется. */
+  const baskets: Array<{ longs: string[]; shorts: string[] }> = [];
+
+  for (let d = 0; d < dates.length - 1; d += 1) {
+    const t = dates[d];
+    const tNext = dates[d + 1];
+    let rebalCost = 0;
+
+    if (rebalanceDayIndex(d, cfg.rebalDays, tranches)) {
+      const scored: Array<{ sym: string; sig: number }> = [];
+      for (const s of series) {
+        const cNow = s.close.get(t);
+        const cPast = s.close.get(t - cfg.lookback * DAY);
+        if (cNow == null || cPast == null || cPast <= 0) continue;
+        scored.push({ sym: s.symbol, sig: cNow / cPast - 1 });
+      }
+      if (scored.length >= 6) {
+        scored.sort((a, b) => b.sig - a.sig);
+        const k = Math.max(1, Math.floor(scored.length * cfg.quantile));
+        const nL = scored.slice(0, k).map((x) => x.sym);
+        const nS = scored.slice(-k).map((x) => x.sym);
+        // Оборот считается против ВЫТЕСНЯЕМОЙ корзины: именно её позиции
+        // заменяются новыми, а остальные транши в этот день не трогаются.
+        const evicted = baskets.length >= tranches ? baskets[0] : null;
+        const changed =
+          nL.filter((x) => !(evicted?.longs ?? []).includes(x)).length +
+          nS.filter((x) => !(evicted?.shorts ?? []).includes(x)).length;
+        rebalCost =
+          ((changed / (nL.length + nS.length)) * 2 * cost) / tranches || 0;
+        if (evicted) baskets.shift();
+        baskets.push({ longs: nL, shorts: nS });
+      }
+    }
+
+    if (baskets.length === 0) {
+      out.push({ t: tNext, r: 0 });
+      continue;
+    }
+    const leg = (arr: string[], dir: number): number => {
+      let s = 0;
+      let n = 0;
+      for (const sym of arr) {
+        const m = byName.get(sym);
+        const a = m?.get(t);
+        const b = m?.get(tNext);
+        if (a == null || b == null || a <= 0) continue;
+        s += dir * (b / a - 1);
+        n += 1;
+      }
+      return n > 0 ? s / n : 0;
+    };
+    // Каждая корзина весит 1/N. Позиции на бирже нетто по символу, но на
+    // ДОХОДНОСТЬ неттинг не влияет: встречные ноги дают 0 и так, и так.
+    let r = 0;
+    for (const b of baskets) {
+      if (b.longs.length === 0 || b.shorts.length === 0) continue;
+      r += (0.5 * leg(b.longs, 1) + 0.5 * leg(b.shorts, -1)) / baskets.length;
+    }
+    out.push({ t: tNext, r: r - rebalCost });
+  }
+  return out;
+}
+
 /** Фильтр краха по собственной эквити: экспозиция по SMA (данные до вчера). */
 export function equityFilterCore(
   rets: DailyRet[],

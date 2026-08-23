@@ -13,6 +13,7 @@ import { desc, eq } from 'drizzle-orm';
 import { DrizzleService } from '../drizzle/drizzle.service';
 import { futuresPosition, rebalanceLog, telegramUser } from '../drizzle/schema';
 import { MexcFuturesService } from '../mexc/mexc-futures.service';
+import type { FuturesTicker } from '../mexc/mexc-futures.service';
 import {
   formatHistoryReport,
   formatPortfolioReport,
@@ -504,9 +505,10 @@ export class TelegramService
   }
 
   /**
-   * `/stats` — состояние портфеля. Марк-цены тянем только по ОТКРЫТЫМ позициям
-   * (обычно ≤16 символов): полный обход универсума ради отчёта упёрся бы в
-   * rate-limit биржи, а нога без цены честно показывается как «PnL н/д».
+   * `/stats` — состояние портфеля. Марк-цены берём ОДНИМ пакетным запросом:
+   * цикл «запрос на символ» по 16 ногам ловил code 510, а он взводит глобальную
+   * паузу на 60с — из-за неё весь портфель показывался как «PnL н/д», и та же
+   * пауза успевала испортить дневной тик, если его запускали следом.
    */
   private async buildPortfolioReport(): Promise<string> {
     const [status, momentum, snapshot, positions] = await Promise.all([
@@ -519,20 +521,21 @@ export class TelegramService
         .where(eq(futuresPosition.status, 'open')),
     ]);
 
-    const reportPositions: ReportPosition[] = [];
-    for (const p of positions) {
-      const tick = await this.futures.getTicker(p.symbol);
-      reportPositions.push({
+    const ticks = await this.futures.getTickers(positions.map((p) => p.symbol));
+    const marks: ReadonlyMap<string, FuturesTicker> = ticks.ok
+      ? ticks.tickers
+      : new Map<string, FuturesTicker>();
+    const reportPositions: ReportPosition[] = positions.map((p) => {
+      const t = marks.get(p.symbol);
+      return {
         symbol: p.symbol,
         side: p.side,
         contracts: p.contracts,
         entryPrice: p.entryPrice,
         notionalUsdt: p.notionalUsdt,
-        markPrice: tick.ok
-          ? tick.ticker.fairPrice || tick.ticker.lastPrice
-          : null,
-      });
-    }
+        markPrice: t ? t.fairPrice || t.lastPrice : null,
+      };
+    });
 
     return formatPortfolioReport({
       state: status.state,

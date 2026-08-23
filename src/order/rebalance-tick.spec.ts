@@ -151,6 +151,8 @@ interface FuturesStub {
   getPositions: jest.Mock;
   getKlines: jest.Mock;
   getTicker: jest.Mock;
+  getTickers: jest.Mock;
+  rateLimitCooldownMs: jest.Mock;
   getFundingRate: jest.Mock;
   getContractDetail: jest.Mock;
   setLeverage: jest.Mock;
@@ -166,6 +168,18 @@ function makeFutures(over: Partial<FuturesStub> = {}): FuturesStub {
       ok: true,
       ticker: { lastPrice: 100, fairPrice: 100 },
     }),
+    getTickers: jest.fn((symbols: string[]) =>
+      Promise.resolve({
+        ok: true,
+        tickers: new Map(
+          symbols.map((s) => [
+            s,
+            { symbol: s, lastPrice: 100, fairPrice: 100 },
+          ]),
+        ),
+      }),
+    ),
+    rateLimitCooldownMs: jest.fn().mockReturnValue(0),
     getFundingRate: jest
       .fn()
       .mockResolvedValue({ ok: true, rate: 0.0001, nextAt: Date.now() }),
@@ -442,6 +456,59 @@ describe('F8 — crash-фильтр считается по СЫРОЙ крив�
   });
 });
 
+describe('Пропавшие цены не выдаются за нулевой день', () => {
+  it('нога без цен → индекс null и предупреждение, а не ретёрн 0%', async () => {
+    const today = utcDayStart(Date.now());
+    const tables = new Map<unknown, Row[]>([
+      [
+        botState,
+        [
+          state({
+            shadowLongs: ['A_USDT'],
+            shadowShorts: ['F_USDT'],
+            shadowBasketAt: new Date(today - DAY),
+          }),
+        ],
+      ],
+      // Кривая пуста: до фикса пропуск цен давал (null ?? 1) * (1 + 0) = 1,
+      // то есть выдуманную точку «день без движения».
+      [strategyEquityDaily, []],
+      [futuresPosition, []],
+    ]);
+    // Биржа не отдаёт свечи по шортовой ноге — ретёрн корзины неизвестен.
+    const futures = makeFutures({
+      getKlines: jest
+        .fn()
+        .mockImplementation((symbol: string) =>
+          Promise.resolve(
+            symbol === 'F_USDT'
+              ? { ok: false, error: 'code 510' }
+              : { ok: true, candles: klinesFor(symbol, 0.01) },
+          ),
+        ),
+    });
+    const { svc, auditLog, inserted } = build({ tables, futures });
+
+    await svc.dailyEquityUpdate();
+
+    const point = inserted.find((i) => i.table === strategyEquityDaily);
+    expect(point).toBeDefined();
+    // Раньше сюда попадало 1.5 (ретёрн 0%) — кривая «не двигалась», хотя
+    // рынок двигался, и crash-фильтр получал приукрашенный вход.
+    expect(point?.values.strategyIndex).toBeNull();
+    expect(auditLog).toHaveBeenCalledWith(
+      'warn',
+      'shadow_return_unavailable',
+      expect.objectContaining({ basketCount: 1 }),
+    );
+    expect(auditLog).toHaveBeenCalledWith(
+      'warn',
+      'prices_incomplete',
+      expect.objectContaining({ missing: ['F_USDT'] }),
+    );
+  }, 20_000);
+});
+
 describe('F4 — TWR-кривая очищена от денежных потоков', () => {
   it('пополнение банка не превращается в скачок доходности', async () => {
     const today = utcDayStart(Date.now());
@@ -600,7 +667,17 @@ describe('F2 — доводка недособранного портфеля', 
 
   it('добирает только отсутствующие ноги последнего ребаланса', async () => {
     const tables = new Map<unknown, Row[]>([
-      [botState, [state()]],
+      // Буфер корзин держит то, чем торговали: доводка берёт нотионал ноги
+      // оттуда, а не делит гросс поровну — при траншах ноги неравные (HR-M9).
+      [
+        botState,
+        [
+          state({
+            shadowLongs: ['A_USDT', 'B_USDT'],
+            shadowShorts: ['E_USDT', 'F_USDT'],
+          }),
+        ],
+      ],
       [rebalanceLog, [lastRebalance()]],
       [
         futuresPosition,
@@ -702,6 +779,7 @@ describe('BT-8 — механика исчезновения символа', ()
     // Делистинг: ни klines, ни тикера по символу больше нет.
     const futures = makeFutures({
       getTicker: jest.fn().mockResolvedValue({ ok: false, error: 'not found' }),
+      getTickers: jest.fn().mockResolvedValue({ ok: true, tickers: new Map() }),
       getContractDetail: jest
         .fn()
         .mockResolvedValue({ ok: false, error: 'not found' }),

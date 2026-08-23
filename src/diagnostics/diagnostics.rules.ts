@@ -70,6 +70,8 @@ const VALIDATED = {
   lookbackDays: 21,
   quantile: 0.33,
   rebalanceDays: 14,
+  /** BT-10: 3 перекрывающиеся корзины (HR-M9). 1 — прежний одно-корзинный режим. */
+  tranches: 3,
   equityMaDays: 30,
   filterFloor: 0,
   maxLeverage: 3,
@@ -284,6 +286,46 @@ const curveFrozen: Rule = (s) => {
     recommendation:
       'Остановить бота и прислать выгрузку — теневая корзина не обновляется.',
     sections: ['strategyEquity', 'auditLog', 'rebalances'],
+    sinceMs: null,
+  };
+};
+
+/**
+ * День с РОВНО нулевым ретёрном — подпись потерянных цен, а не спокойного рынка.
+ * Долларно-нейтральная корзина из 16 имён физически не даёт 0.000000 за сутки;
+ * зато ровно это записывалось, когда биржа не отдала свечи по ноге целиком.
+ * `curveFrozen` такое не ловит: он ищет ПОДРЯД идущие одинаковые значения, а
+ * пропуски одиночные и разбросаны. Ошибка односторонняя — в просадке она
+ * завышает кривую, по которой crash-фильтр решает, уходить ли в кэш.
+ */
+const curveZeroDays: Rule = (s) => {
+  const values = s.equityDays
+    .slice(-s.params.equityMaDays)
+    .map((d) => d.strategyIndex)
+    .filter((x): x is number => x != null);
+  if (values.length < 3) return null;
+  let zeros = 0;
+  for (let i = 1; i < values.length; i += 1) {
+    if (
+      values[i - 1] > 0 &&
+      Math.abs(values[i] / values[i - 1] - 1) < CURVE_EPS
+    )
+      zeros += 1;
+  }
+  if (zeros === 0) return null;
+  return {
+    id: 'curve_zero_days',
+    severity: 'error',
+    title: 'В кривой стратегии есть дни с нулевым движением',
+    detail:
+      `В окне средней ${zeros} дн. с ретёрном ровно 0.000%. Корзина из 16 монет так ` +
+      'не ходит — это признак того, что цены за день не доехали и день записан ' +
+      'как «рынок стоял». Реальные убытки таких дней в кривую не попали, поэтому ' +
+      'crash-фильтр видит её лучше, чем она есть, и может не увести в кэш вовремя.',
+    recommendation:
+      'Прислать выгрузку. Чистое решение — перезапуск форварда с вайпом данных ' +
+      '(make prepare-live), иначе испорченные дни останутся в окне средней.',
+    sections: ['strategyEquity', 'auditLog'],
     sinceMs: null,
   };
 };
@@ -906,6 +948,7 @@ const configDrift: Rule = (s) => {
   check('окно доходности, дн', p.lookbackDays, VALIDATED.lookbackDays);
   check('доля корзины', p.quantile, VALIDATED.quantile);
   check('период ребаланса, дн', p.rebalanceDays, VALIDATED.rebalanceDays);
+  check('перекрывающихся корзин', p.tranches, VALIDATED.tranches);
   check('средняя эквити, дн', p.equityMaDays, VALIDATED.equityMaDays);
   check('экспозиция в кэше', p.filterFloor, VALIDATED.filterFloor);
   check('плечо', p.maxLeverage, VALIDATED.maxLeverage);
@@ -1000,6 +1043,7 @@ const RULES: Rule[] = [
   watchdogStale,
   curveFrozen,
   shadowBasketStale,
+  curveZeroDays,
   curveGaps,
   curveMissingIndex,
   twrMissing,
