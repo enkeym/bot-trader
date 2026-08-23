@@ -165,6 +165,9 @@ clean-data:
 # другие проекты/контейнеры на VPS — тем более, docker compose скоуплен на этот стек),
 # очистка тестовых данных (включая банк CapitalLedger), миграции схемы, пересоздание
 # контейнера — чтобы подхватить новые ключи MEXC_API_KEY/SECRET из .env.
+# Первый запуск на чистом volume (таблицы BotState ещё нет — миграции не применялись
+# ни разу) — TRUNCATE упал бы на "relation does not exist"; в этом случае шаг очистки
+# пропускается сам, ничего чистить всё равно нечего.
 prepare-live:
 	@echo "⚠️  НЕОБРАТИМО: удалит историю сделок, банк (CapitalLedger), состояние позиций,"
 	@echo "    пользователей Telegram и аудит-лог. Postgres/Redis продолжат работать,"
@@ -181,7 +184,12 @@ prepare-live:
 	@$(COMPOSE) stop bot-trader
 	@$(COMPOSE) rm -f bot-trader
 	@echo "3/5 Очищаю тестовые данные (Postgres + Redis)..."
-	@$(MAKE) clean-data
+	@table_exists=$$($(COMPOSE) exec -T postgres psql -U $(POSTGRES_USER) -d $(POSTGRES_DB) -tAc "SELECT to_regclass('public.\"BotState\"')"); \
+	if [ -n "$$table_exists" ]; then \
+		$(MAKE) clean-data; \
+	else \
+		echo "   Схема ещё не создана (первый запуск на этом volume) — нечего чистить, пропускаю."; \
+	fi
 	@echo "4/5 Применяю миграции схемы (уже свежим образом)..."
 	@$(COMPOSE) run --rm bot-trader node dist/src/migrate.js
 	@echo "5/5 Поднимаю bot-trader из свежего образа (подхватит новые ключи из .env)..."
