@@ -139,6 +139,21 @@ describe('evaluateDiagnostics', () => {
     expect(ids(s)).toContain('curve_frozen');
   });
 
+  it('null в самой первой точке истории — ожидаемый бутстрап, не тревога', () => {
+    const s = healthy();
+    // Первый тик после включения бота: теневой корзины ещё нет, поэтому
+    // индекс для самого первого дня закономерно null (updateShadowCurve).
+    s.equityDays[0].strategyIndex = null;
+    expect(ids(s)).not.toContain('curve_missing_index');
+  });
+
+  it('null не в первой точке истории — реальная дыра, предупреждение', () => {
+    const s = healthy();
+    // Пропуск цен по ногам где-то посреди истории — это уже не бутстрап.
+    s.equityDays[s.equityDays.length - 3].strategyIndex = null;
+    expect(ids(s)).toContain('curve_missing_index');
+  });
+
   it('молчащий тик при открытых позициях — ошибка', () => {
     const s = healthy();
     s.nowMs = NOW + 3 * DAY;

@@ -366,19 +366,27 @@ const curveGaps: Rule = (s) => {
 
 const curveMissingIndex: Rule = (s) => {
   const window = s.equityDays.slice(-s.params.equityMaDays);
-  const missing = window.filter((d) => d.strategyIndex == null).length;
+  // Самая первая точка ВСЕЙ истории закономерно без индекса: на первом тике
+  // теневой корзины ещё нет (baskets=[] → dailyRet=null в updateShadowCurve) —
+  // это разовый бутстрап, а не порча данных. Настоящая проблема — null
+  // где-то ПОСЛЕ него (нехватка цен по ногам, см. shadow_return_unavailable).
+  const firstEverDateMs = s.equityDays[0]?.dateMs ?? null;
+  const missing = window.filter(
+    (d) => d.strategyIndex == null && d.dateMs !== firstEverDateMs,
+  ).length;
   if (missing === 0) return null;
   return {
     id: 'curve_missing_index',
     severity: 'warn',
     title: 'Часть точек кривой записана без индекса стратегии',
     detail:
-      `В окне средней (${window.length} точек) ${missing} без значения индекса — такие точки ` +
-      'записаны кодом до перехода на теневую кривую. Они просто выбрасываются, ' +
-      'поэтому средняя считается по укороченной серии и фильтр работает не как в бэктесте.',
+      `В окне средней (${window.length} точек) ${missing} без значения индекса, помимо ` +
+      'ожидаемой самой первой точки бутстрапа. Такая точка появляется, когда за день не ' +
+      'хватило цен по теневой корзине — она выбрасывается из средней, и та считается по ' +
+      'укороченной серии, а фильтр работает не как в бэктесте.',
     recommendation:
-      'Прислать выгрузку. Чистое решение — перезапуск форварда с вайпом данных (make prepare-live).',
-    sections: ['strategyEquity'],
+      'Прислать выгрузку — рядом с этой датой смотреть события shadow_return_unavailable/prices_incomplete.',
+    sections: ['strategyEquity', 'auditLog'],
     sinceMs: null,
   };
 };
