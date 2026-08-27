@@ -275,6 +275,41 @@ describe('evaluateDiagnostics', () => {
     expect(ids(s)).not.toContain('rebalance_never_ran');
   });
 
+  it('каденция траншей (4–5 дн.) дрейфом не считается', () => {
+    const s = healthy();
+    const proto = s.rebalances[0];
+    const t = NOW - DAY;
+    s.rebalances = [
+      { ...proto, tsMs: t - 10 * DAY },
+      { ...proto, tsMs: t - 5 * DAY },
+      { ...proto, tsMs: t },
+    ];
+    expect(ids(s)).not.toContain('rebalance_drift');
+  });
+
+  it('первый интервал после включения (вне сетки траншей) не считается дрейфом', () => {
+    const s = healthy();
+    const proto = s.rebalances[0];
+    // Стартовый ребаланс на включении, затем первый день сетки — всего 2 записи.
+    s.rebalances = [
+      { ...proto, tsMs: NOW - 4 * DAY },
+      { ...proto, tsMs: NOW - DAY },
+    ];
+    expect(ids(s)).not.toContain('rebalance_drift');
+  });
+
+  it('ребаланс вне сетки траншей — предупреждение', () => {
+    const s = healthy();
+    const proto = s.rebalances[0];
+    const t = NOW - DAY;
+    s.rebalances = [
+      { ...proto, tsMs: t - 20 * DAY },
+      { ...proto, tsMs: t - 10 * DAY },
+      { ...proto, tsMs: t },
+    ];
+    expect(ids(s)).toContain('rebalance_drift');
+  });
+
   it('серия отказов биржи повышает уровень до ошибки', () => {
     const s = healthy();
     s.audit = [
