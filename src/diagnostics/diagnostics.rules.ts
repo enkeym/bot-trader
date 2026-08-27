@@ -855,17 +855,29 @@ const positionsReconciled: Rule = (s) => {
 // --------------------------------------------------------------------
 
 const rebalanceDrift: Rule = (s) => {
-  if (s.rebalances.length < 2) return null;
+  // Первый ребаланс — на включении бота, он почти всегда вне сетки траншей
+  // (HR-M9): интервал от него до второго о дрейфе ничего не говорит. Нужны
+  // минимум две полные каденции подряд.
+  if (s.rebalances.length < 3) return null;
   const a = s.rebalances[s.rebalances.length - 2];
   const b = s.rebalances[s.rebalances.length - 1];
   const gapDays = Math.round((b.tsMs - a.tsMs) / DAY_MS);
-  if (Math.abs(gapDays - s.params.rebalanceDays) < 1) return null;
+  // Сетка траншей абсолютна от эпохи с дробным шагом rebalanceDays/tranches
+  // (при 14/3 ≈ 4.67) — реальные интервалы округляются до соседних целых.
+  const expected = s.params.rebalanceDays / Math.max(1, s.params.tranches);
+  if (gapDays >= Math.floor(expected) && gapDays <= Math.ceil(expected)) {
+    return null;
+  }
+  if (Math.abs(gapDays - expected) < 1) return null;
+  const planned = Number.isInteger(expected)
+    ? `${expected}`
+    : `~${expected.toFixed(1)}`;
   return {
     id: 'rebalance_drift',
     severity: 'warn',
     title: 'Ребаланс идёт не по расписанию',
     detail:
-      `Между двумя последними ребалансами ${gapDays} дн. при плановых ${s.params.rebalanceDays}. ` +
+      `Между двумя последними ребалансами ${gapDays} дн. при плановых ${planned}. ` +
       'Сдвиг расписания меняет оборот и издержки относительно проверенной на истории версии.',
     recommendation: 'Прислать выгрузку.',
     sections: ['rebalances', 'auditLog'],
