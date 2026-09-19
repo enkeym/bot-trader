@@ -1567,10 +1567,22 @@ export class RebalanceService {
     // При траншах шаг короче (rebalanceDays / tranches) и берётся с той же
     // абсолютной сетки, что и обновление буфера корзин: разъедься эти два
     // расписания — портфель торговал бы состав, которого нет в теневой кривой.
+    //
+    // Сетка живёт в координатах `asOf` = ПОСЛЕДНИЙ ЗАВЕРШЁННЫЙ день (так её
+    // проверяет updateShadowCurve и так считает оракул: ранг по close(G), сделка
+    // в тот же момент). Тик, у которого asOf = G, идёт календарным днём G+1 —
+    // значит и срок ребаланса обязан быть G+1, а не полночь самого G. Иначе
+    // сделка исполняется на сутки РАНЬШЕ ротации буфера и торгует прежний
+    // состав, а новая корзина попадает в портфель только через транш
+    // (баг 2026-09-19: shadowBasketAt=09-15, rebalance_executed 09-15 и 09-19).
     const today = utcDayStart(Date.now());
     const next = new Date(
       cfg.tranches > 1
-        ? nextTrancheDay(today, cfg.rebalanceDays, cfg.tranches)
+        ? nextTrancheDay(
+            lastCompletedUtcDay(),
+            cfg.rebalanceDays,
+            cfg.tranches,
+          ) + DAY_MS
         : today + cfg.rebalanceDays * DAY_MS,
     );
     await this.drizzle.db
