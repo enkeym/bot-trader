@@ -23,3 +23,5 @@ overrides:
   path-to-regexp: ^8.4.2
   form-data: ^4.0.6
   qs: ^6.15.3
+  # @nestjs/platform-express@11.2.3 пинит multer@2.2.0 (GHSA-535w-7cp7-47q4, high).
+  multer: ^2.3.0
