@@ -1,6 +1,12 @@
 import 'reflect-metadata';
 import type { ConfigService } from '@nestjs/config';
-import { RebalanceService, utcDayStart } from './rebalance.service';
+import {
+  RebalanceService,
+  isTrancheRebalanceDay,
+  lastCompletedUtcDay,
+  nextTrancheDay,
+  utcDayStart,
+} from './rebalance.service';
 import type { AuditService } from '../audit/audit.service';
 import type { DrizzleService } from '../drizzle/drizzle.service';
 import {
@@ -821,5 +827,79 @@ describe('BT-8 — механика исчезновения символа', ()
     expect(plans).toEqual([
       { symbol: 'GONE_USDT', side: 'long', action: 'close', contracts: 7 },
     ]);
+  });
+});
+
+describe('HR-M9 — срок ребаланса совпадает с ротацией буфера корзин', () => {
+  const drifts: Record<string, number> = {
+    A_USDT: 0.03,
+    B_USDT: 0.02,
+    C_USDT: 0.01,
+    D_USDT: -0.01,
+    E_USDT: -0.02,
+    F_USDT: -0.03,
+  };
+
+  const buildWithBasket = (tranches: number) => {
+    const tables = new Map<unknown, Row[]>([
+      [
+        botState,
+        [
+          state({
+            shadowLongs: ['A_USDT', 'B_USDT'],
+            shadowShorts: ['E_USDT', 'F_USDT'],
+            shadowBasketAt: new Date(lastCompletedUtcDay()),
+          }),
+        ],
+      ],
+      [strategyEquityDaily, []],
+      [futuresPosition, []],
+      [rebalanceLog, []],
+    ]);
+    const futures = makeFutures({
+      getKlines: jest.fn().mockImplementation((symbol: string) =>
+        Promise.resolve({
+          ok: true,
+          candles: klinesFor(symbol, drifts[symbol] ?? 0),
+        }),
+      ),
+    });
+    return build({
+      tables,
+      futures,
+      config: makeConfig({ 'momentum.tranches': tranches }),
+    });
+  };
+
+  const scheduledAt = (updated: Built['updated']): number => {
+    const row = updated.find((u) => u.values.nextRebalanceAt != null);
+    expect(row).toBeDefined();
+    return (row?.values.nextRebalanceAt as Date).getTime();
+  };
+
+  it('при траншах срок — тик, у которого asOf попадает на сетку (баг 2026-09-19)', async () => {
+    const { svc, updated } = buildWithBasket(3);
+
+    await svc.executeRebalance();
+
+    // Тик в назначенный день видит asOf = next − 1 сутки; именно этот день
+    // обязан быть грид-днём — тогда буфер ротируется и сделка идёт по НОВОЙ
+    // корзине. Раньше на сетку попадал сам next: сделка шла на сутки раньше
+    // ротации и торговала прежний состав (сетка 14/3 = шаги 5-4-5, два
+    // грид-дня подряд невозможны — старая формула тут всегда красная).
+    const next = scheduledAt(updated);
+    const asOfAtNext = lastCompletedUtcDay(next + 5 * 60 * 1000);
+    expect(isTrancheRebalanceDay(asOfAtNext, 14, 3)).toBe(true);
+    expect(asOfAtNext).toBeGreaterThan(lastCompletedUtcDay());
+    // Ближайший такой день, а не следующий за ним: транш нельзя пропустить.
+    expect(asOfAtNext).toBe(nextTrancheDay(lastCompletedUtcDay(), 14, 3));
+  });
+
+  it('одна корзина: срок через rebalanceDays от сегодняшней полуночи, как раньше', async () => {
+    const { svc, updated } = buildWithBasket(1);
+
+    await svc.executeRebalance();
+
+    expect(scheduledAt(updated)).toBe(utcDayStart(Date.now()) + 14 * DAY);
   });
 });
