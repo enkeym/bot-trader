@@ -8,7 +8,10 @@ RUN apk add --no-cache openssl
 # рассинхрон ловится только на build/деплое как ERR_PNPM_LOCKFILE_CONFIG_MISMATCH.
 RUN npm install -g pnpm@11.11.0
 WORKDIR /app
+# `prepare` зовёт .husky/install.mjs — файл нужен ДО pnpm install, иначе
+# MODULE_NOT_FOUND; сам скрипт в образе ничего не ставит (нет .git).
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+COPY .husky/install.mjs ./.husky/
 RUN pnpm install --frozen-lockfile
 COPY drizzle ./drizzle
 COPY . .
@@ -20,6 +23,9 @@ RUN npm install -g pnpm@11.11.0
 WORKDIR /app
 ENV NODE_ENV=production
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+# В prod devDependencies (и husky) не ставятся; install.mjs при
+# NODE_ENV=production выходит сразу, не ища пакет.
+COPY .husky/install.mjs ./.husky/
 RUN pnpm install --frozen-lockfile --prod
 COPY drizzle ./drizzle
 COPY --from=builder /app/dist ./dist
