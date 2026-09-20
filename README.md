@@ -207,5 +207,7 @@ make help          # все make-команды
 
 Ключевые тесты: parity с бэктестом (`src/strategy/momentum-parity*.spec.ts`) —
 продакшн-логика сигнала/портфеля/фильтра обязана совпадать с reference-ядром
-`backtest/momentum-core.ts` до 1e-9. Тест на реальном кэше пропускается, если
-`backtest/.cache` не прогрет.
+`backtest/momentum-core.ts` до 1e-9. Тесты на реальной истории идут на
+пинованных рядах `backtest/fixtures/` (манифест — `backtest/parity-fixtures.ts`),
+поэтому проходят на чистом клоне и не зависят от того, прогрет ли скрэтч-кэш
+`backtest/.cache` (он в `.gitignore`).

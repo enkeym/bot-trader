@@ -7,3 +7,8 @@ dist
 
 # Выгрузки бота для сверки форварда (backtest/momentum-forward-check.ts)
 backtest/.forward/
+
+# Скрэтч-кэш свечей: каждый прогон кладёт сюда файл со своим окном, каталог
+# перегревают и чистят. Ряды, на которых стоят parity-тесты, пинованы отдельно
+# в backtest/fixtures/ (backtest/parity-fixtures.ts) и в гите остаются.
+backtest/.cache/

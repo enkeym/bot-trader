@@ -14,8 +14,8 @@
 | Предохранители | `protection.md` | гейты входов, пауза ребалансов, просадка, пик, TWR, `CapitalLedger`, `/bank`, `/withdraw`, `checkCircuitBreaker` |
 | Crash-фильтр | `crash-filter.md` | `CrashFilterService`, `resolveEquityUsdt`, длина SMA, `strategyEquityDaily`, `updateShadowCurve`, теневая корзина, дневной тик |
 | Telegram | `telegram.md` | обработчик, меняющий состояние, любая клавиатура, диалог банка, `BankPrompt.intent`, `bankDialogEnablesTrading`, `handleBankAmount` |
-| Parity с оракулом | `parity.md` | параметр стратегии (lookback, quantile, rebalanceDays, equityMaDays, gross), `momentum-core.ts`, parity-тесты, `diagnostics.rules.ts` |
+| Parity с оракулом | `parity.md` | параметр стратегии (lookback, quantile, rebalanceDays, equityMaDays, gross), `momentum-core.ts`, parity-тесты, фикстуры и `PARITY_FIXTURES`, `diagnostics.rules.ts` |
 | Транши | `tranches.md` | `botState.baskets`, `executeRebalance`, `buildFromBaskets`, `scheduleNextRebalance`, `resizeToEquity` |
 | Данные | `data.md` | загрузка цен, `getTickers`/`getTicker`, пропуски, `null` в кривой, `getUnrealizedPnlUsdt` |
-| Универсум и история | `universe.md` | источник истории, `MEXC_HISTORY_SYMBOL`, кэш-файлы, состав `MOM_UNIVERSE`, сверка форварда |
+| Универсум и история | `universe.md` | источник истории, `MEXC_HISTORY_SYMBOL`, `historySourceTag`, кэш-файлы и фикстуры `backtest/fixtures/`, `UNIVERSE`/`MOM_UNIVERSE`, сверка форварда |
 | Исполнение | `execution.md` | сайзинг, нотионал, контракты, нейтральность лонг/шорт, минимальный депозит, `FUTURES_EXECUTION_MODE`, проверка PAPER/TESTNET/LIVE |
