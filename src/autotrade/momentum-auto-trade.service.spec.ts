@@ -120,6 +120,7 @@ function makeRebalance(
     | 'executeRebalance'
     | 'closeAllPositions'
     | 'topUpPortfolio'
+    | 'resizeToEquity'
   >
 > {
   return {
@@ -140,6 +141,14 @@ function makeRebalance(
     }),
     closeAllPositions: jest.fn().mockResolvedValue([]),
     topUpPortfolio: jest.fn().mockResolvedValue([]),
+    resizeToEquity: jest.fn().mockResolvedValue({
+      executed: true,
+      plans: [
+        { symbol: 'A_USDT', side: 'long', action: 'open', contracts: 3 },
+        { symbol: 'E_USDT', side: 'short', action: 'open', contracts: 3 },
+      ],
+      grossUsdt: 2000,
+    }),
   } as never;
 }
 
@@ -655,5 +664,104 @@ describe('MomentumAutoTradeService — watchdog', () => {
     });
     await svc.watchdog();
     expect(auditLog).not.toHaveBeenCalled();
+  });
+});
+
+describe('MomentumAutoTradeService — пересайз под новый банк (HR-M9 п.6)', () => {
+  const LEDGER_ID = 'led-1';
+  const inFiveDays = () => new Date(Date.now() + 5 * 24 * 60 * 60 * 1000);
+
+  it('работающий бот с ребалансом не сегодня — пересайз по id записи ledger', async () => {
+    const { svc, rebalance } = build({
+      state: state({ nextRebalanceAt: inFiveDays() }),
+    });
+
+    const out = await svc.applyCapitalChange(LEDGER_ID);
+
+    expect(rebalance.resizeToEquity).toHaveBeenCalledWith(LEDGER_ID);
+    expect(out).toEqual({ applied: true, orders: 2, grossUsdt: 2000 });
+  });
+
+  it.each([
+    ['выключен', state({ autoTradeEnabled: false }), 'autotrade_off'],
+    ['заблокирован', state({ blockedReason: 'equity_drawdown' }), 'blocked'],
+    [
+      'ребаланс уже на ближайшем тике',
+      state({ nextRebalanceAt: null }),
+      'rebalance_due',
+    ],
+  ])('бот %s — ордеров нет, причина %s', async (_label, st, reason) => {
+    const { svc, rebalance } = build({ state: st });
+
+    const out = await svc.applyCapitalChange(LEDGER_ID);
+
+    expect(rebalance.resizeToEquity).not.toHaveBeenCalled();
+    expect(out).toMatchObject({ applied: false, reason });
+  });
+
+  it('пока идёт дневной тик — пересайз не запускается', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const rebalance = makeRebalance();
+    rebalance.dailyEquityUpdate.mockImplementation(async () => {
+      await gate;
+      return {
+        equityUsdt: 1000,
+        exposureMult: 1,
+        inMarket: true,
+        flippedToCash: false,
+      };
+    });
+    const { svc } = build(
+      { state: state({ nextRebalanceAt: inFiveDays() }) },
+      rebalance,
+    );
+    const tick = svc.dailyTick();
+
+    const out = await svc.applyCapitalChange(LEDGER_ID);
+    release();
+    await tick;
+
+    expect(out).toMatchObject({ applied: false, reason: 'tick_running' });
+    expect(rebalance.resizeToEquity).not.toHaveBeenCalled();
+  });
+
+  it('пересайз пропущен самим сервисом (в кэше) — причина пробрасывается', async () => {
+    const rebalance = makeRebalance();
+    rebalance.resizeToEquity.mockResolvedValue({
+      executed: false,
+      reason: 'in_cash',
+      plans: [],
+      grossUsdt: 0,
+    });
+    const { svc } = build(
+      { state: state({ nextRebalanceAt: inFiveDays() }) },
+      rebalance,
+    );
+
+    const out = await svc.applyCapitalChange(LEDGER_ID);
+
+    expect(out).toMatchObject({ applied: false, reason: 'in_cash', orders: 0 });
+  });
+
+  it('исключение в пересайзе не роняет запись банка: failed + аудит, тик не заперт', async () => {
+    const rebalance = makeRebalance();
+    rebalance.resizeToEquity.mockRejectedValue(new Error('boom'));
+    const { svc, auditLog } = build(
+      { state: state({ nextRebalanceAt: inFiveDays() }) },
+      rebalance,
+    );
+
+    const out = await svc.applyCapitalChange(LEDGER_ID);
+
+    expect(out).toMatchObject({ applied: false, reason: 'failed' });
+    expect(auditLog).toHaveBeenCalledWith(
+      'error',
+      'resize_failed',
+      expect.objectContaining({ ledgerEntryId: LEDGER_ID, error: 'boom' }),
+    );
+    // Флаг тика снят — следующий дневной тик не увидит «предыдущий ещё идёт».
+    await svc.dailyTick();
+    expect(rebalance.dailyEquityUpdate).toHaveBeenCalled();
   });
 });

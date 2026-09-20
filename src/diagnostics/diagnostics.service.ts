@@ -50,6 +50,8 @@ const WATCHED_ACTIONS = [
   'leg_below_min',
   'rebalance_skipped',
   'portfolio_topped_up',
+  'resize_skipped',
+  'resize_failed',
   'prices_incomplete',
   'shadow_return_unavailable',
 ];
