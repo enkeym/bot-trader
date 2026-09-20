@@ -4,7 +4,10 @@ import {
   classifyCapitalDeclaration,
   expectedEquityUsdt,
   parseBankAmount,
+  pointAlreadyIncludesFlow,
+  signedFlowUsdt,
   summarizeCapitalLedger,
+  twrStep,
 } from './capital-ledger.util';
 
 const at = (iso: string) => new Date(iso);
@@ -131,6 +134,83 @@ describe('capitalPnl', () => {
     expect(
       capitalPnl({ equityUsdt: 10, netContributedUsdt: 0 }).pnlPercent,
     ).toBeNull();
+  });
+});
+
+describe('signedFlowUsdt', () => {
+  it.each([
+    ['deposit', 50, 50],
+    ['withdrawal', 50, -50],
+    ['initial', 100, 0],
+    ['sync', 0, 0],
+  ] as const)('%s %s → %s', (kind, amount, flow) => {
+    expect(signedFlowUsdt(kind, amount)).toBe(flow);
+  });
+});
+
+describe('twrStep', () => {
+  it('поток денег не создаёт ретёрна', () => {
+    // Было 1000, долили 500, торговли не было: индекс не двигается.
+    expect(
+      twrStep({
+        prevEquityUsdt: 1000,
+        prevIndex: 0.9,
+        equityUsdt: 1500,
+        flowUsdt: 500,
+      }),
+    ).toBeCloseTo(0.9, 9);
+  });
+
+  it('торговый ретёрн считается от эквити до потока', () => {
+    // 1000 → 1560 при потоке 500: торговля дала (1560−500)/1000 − 1 = +6%.
+    expect(
+      twrStep({
+        prevEquityUsdt: 1000,
+        prevIndex: 1,
+        equityUsdt: 1560,
+        flowUsdt: 500,
+      }),
+    ).toBeCloseTo(1.06, 9);
+  });
+});
+
+describe('pointAlreadyIncludesFlow', () => {
+  it('биржа ≈ точка → поток уже в точке (поздний /bank)', () => {
+    // Тик снял 3000 после перевода 1500; сейчас на бирже 2990.
+    expect(
+      pointAlreadyIncludesFlow({
+        pointEquityUsdt: 3000,
+        exchangeEquityUsdt: 2990,
+        flowUsdt: 1500,
+      }),
+    ).toBe(true);
+  });
+
+  it('биржа ≈ точка + поток → поток ещё не в точке (обычный порядок)', () => {
+    expect(
+      pointAlreadyIncludesFlow({
+        pointEquityUsdt: 1500,
+        exchangeEquityUsdt: 2990,
+        flowUsdt: 1500,
+      }),
+    ).toBe(false);
+  });
+
+  it('вывод: точка уже без денег, если биржа ниже точки на сумму вывода', () => {
+    expect(
+      pointAlreadyIncludesFlow({
+        pointEquityUsdt: 1500,
+        exchangeEquityUsdt: 1490,
+        flowUsdt: -1500,
+      }),
+    ).toBe(true);
+    expect(
+      pointAlreadyIncludesFlow({
+        pointEquityUsdt: 3000,
+        exchangeEquityUsdt: 1490,
+        flowUsdt: -1500,
+      }),
+    ).toBe(false);
   });
 });
 

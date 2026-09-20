@@ -13,6 +13,7 @@ import {
 } from '../drizzle/schema';
 import type { FuturesPositionRow } from '../drizzle/schema';
 import { CapitalService } from '../capital/capital.service';
+import { twrStep } from '../capital/capital-ledger.util';
 import { OrderIntentService } from './order-intent.service';
 import {
   MexcFuturesService,
@@ -681,10 +682,17 @@ export class RebalanceService {
     if (prev == null || prev.twrIndex == null || prev.equityUsdt <= 0) {
       return { index: 1, netContributedUsdt };
     }
-    const flow =
+    const flowUsdt =
       netContributedUsdt - (prev.netContributedUsdt ?? netContributedUsdt);
-    const ret = (equityUsdt - flow) / prev.equityUsdt - 1;
-    return { index: prev.twrIndex * (1 + ret), netContributedUsdt };
+    return {
+      index: twrStep({
+        prevEquityUsdt: prev.equityUsdt,
+        prevIndex: prev.twrIndex,
+        equityUsdt,
+        flowUsdt,
+      }),
+      netContributedUsdt,
+    };
   }
 
   /**

@@ -152,6 +152,58 @@ export function parseBankAmount(raw: string): number | null {
   return round8(n);
 }
 
+/** Движение денег записи со знаком: пополнение > 0, вывод < 0, sync/initial — 0. */
+export function signedFlowUsdt(
+  kind: CapitalEntryKind,
+  amountUsdt: number,
+): number {
+  const amount = Number.isFinite(amountUsdt) ? Math.abs(amountUsdt) : 0;
+  if (kind === 'deposit') return amount;
+  if (kind === 'withdrawal') return -amount;
+  return 0;
+}
+
+/**
+ * Шаг TWR-индекса: дневной ретёрн, очищенный от потока денег
+ * (`(E_t − ΔC_t) / E_{t−1} − 1`, HR-M7). Одна формула на запись точки в тике
+ * и на её пересчёт при поздней записи банка — иначе два расчёта разойдутся.
+ */
+export function twrStep(p: {
+  prevEquityUsdt: number;
+  prevIndex: number;
+  equityUsdt: number;
+  flowUsdt: number;
+}): number {
+  const ret = (p.equityUsdt - p.flowUsdt) / p.prevEquityUsdt - 1;
+  return p.prevIndex * (1 + ret);
+}
+
+/**
+ * Содержит ли последняя точка кривой уже этот поток денег (LIVE-ловушка
+ * позднего `/bank`, HR-M7). Деньги на бирже появляются раньше записи в
+ * ledger, и если дневной тик успел снять эквити между ними, точка уже
+ * включает поток при `flow = 0` — TWR получает фальшивый скачок, а следующий
+ * тик вычитает поток из дня без движения.
+ *
+ * Различаем по текущей биржевой эквити: с момента точки её двигала либо
+ * только торговля (точка уже с потоком, `X ≈ E`), либо торговля и поток
+ * (`X ≈ E + flow`). Берём ближайшую гипотезу. Спорна она лишь когда поток
+ * сопоставим с дневным ходом стратегии — но тогда и искажение TWR такого же
+ * масштаба, а не ложный circuit breaker.
+ */
+export function pointAlreadyIncludesFlow(p: {
+  pointEquityUsdt: number;
+  exchangeEquityUsdt: number;
+  /** Со знаком: пополнение > 0, вывод < 0. */
+  flowUsdt: number;
+}): boolean {
+  const ifIncluded = Math.abs(p.exchangeEquityUsdt - p.pointEquityUsdt);
+  const ifPending = Math.abs(
+    p.exchangeEquityUsdt - (p.pointEquityUsdt + p.flowUsdt),
+  );
+  return ifIncluded < ifPending;
+}
+
 /** Прибыль от банка: сколько заработано сверх вложенного и в каких процентах. */
 export function capitalPnl(p: {
   equityUsdt: number;
