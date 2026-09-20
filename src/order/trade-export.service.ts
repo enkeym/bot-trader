@@ -52,6 +52,15 @@ export type CapitalLedgerExportRow = {
   note: string | null;
 };
 
+/** Одна корзина кольцевого буфера траншей (HR-M9) в выгрузке. */
+export type BasketExportRow = {
+  longs: string[];
+  shorts: string[];
+  atMs: number;
+  /** Номер лейна; null — корзина старого формата, лейн считается из `atMs`. */
+  lane: number | null;
+};
+
 /** Снимок состояния бота на момент выгрузки (не история). */
 export type BotStateSnapshot = {
   autoTradeEnabled: boolean;
@@ -65,6 +74,14 @@ export type BotStateSnapshot = {
   shadowShorts: string[];
   shadowBasketAt: string | null;
   shadowPendingCost: number;
+  /**
+   * Буфер корзин с номерами лейнов и состояние пер-траншевого фильтра. Без
+   * них по выгрузке не сказать, какой транш сидел в кэше, а значит и не сверить
+   * форвард с оракулом: размер портфеля становится необъяснимым.
+   */
+  baskets: BasketExportRow[];
+  laneFilterInMarket: boolean[] | null;
+  lanePendingCost: number[] | null;
 } | null;
 
 /** Отправленный ордер (интент) — по нему видно, что и когда ушло на биржу. */
@@ -113,6 +130,13 @@ export type StrategyEquityExportRow = {
   netContributedUsdt: number | null;
   inMarket: boolean;
   exposureApplied: number;
+  /**
+   * Сырые кривые лейнов и их экспозиции — вход и выход пер-траншевого
+   * фильтра. `null` в элементе кривой — данных по лейну не хватило (HR-M8),
+   * `null` вместо всего массива — день записан до перехода на лейн-кривые.
+   */
+  laneIndexes: (number | null)[] | null;
+  laneExposure: number[] | null;
 };
 
 /** Один ребаланс: что стратегия хотела и что реально отправила. */
@@ -364,6 +388,8 @@ export class TradeExportService {
       netContributedUsdt: r.netContributedUsdt,
       inMarket: r.inMarket,
       exposureApplied: r.exposureApplied,
+      laneIndexes: this.asNullableNumberArray(r.laneIndexes),
+      laneExposure: this.asNumberArray(r.laneExposure),
     };
   }
 
@@ -415,6 +441,9 @@ export class TradeExportService {
           shadowShorts: unknown;
           shadowBasketAt: Date | null;
           shadowPendingCost: number;
+          baskets: unknown;
+          laneFilterInMarket: unknown;
+          lanePendingCost: unknown;
         }
       | undefined,
   ): BotStateSnapshot {
@@ -430,6 +459,9 @@ export class TradeExportService {
       shadowShorts: this.asStringArray(s.shadowShorts),
       shadowBasketAt: s.shadowBasketAt?.toISOString() ?? null,
       shadowPendingCost: s.shadowPendingCost,
+      baskets: this.asBasketArray(s.baskets),
+      laneFilterInMarket: this.asBooleanArray(s.laneFilterInMarket),
+      lanePendingCost: this.asNumberArray(s.lanePendingCost),
     };
   }
 
@@ -438,6 +470,42 @@ export class TradeExportService {
     return Array.isArray(v)
       ? v.filter((x): x is string => typeof x === 'string')
       : [];
+  }
+
+  /** Массив чисел из jsonb; не массив — `null`, чтобы «поля нет» не выглядело как пустое. */
+  private asNumberArray(v: unknown): number[] | null {
+    if (!Array.isArray(v)) return null;
+    return v.map((x) => (typeof x === 'number' && Number.isFinite(x) ? x : 0));
+  }
+
+  /** То же, но пропуск остаётся `null`, а не превращается в 0 (HR-M8). */
+  private asNullableNumberArray(v: unknown): (number | null)[] | null {
+    if (!Array.isArray(v)) return null;
+    return v.map((x) =>
+      typeof x === 'number' && Number.isFinite(x) ? x : null,
+    );
+  }
+
+  private asBooleanArray(v: unknown): boolean[] | null {
+    if (!Array.isArray(v)) return null;
+    return v.map((x) => x === true);
+  }
+
+  private asBasketArray(v: unknown): BasketExportRow[] {
+    if (!Array.isArray(v)) return [];
+    const out: BasketExportRow[] = [];
+    for (const item of v) {
+      if (typeof item !== 'object' || item === null || Array.isArray(item))
+        continue;
+      const b = item as Record<string, unknown>;
+      out.push({
+        longs: this.asStringArray(b.longs),
+        shorts: this.asStringArray(b.shorts),
+        atMs: typeof b.atMs === 'number' ? b.atMs : 0,
+        lane: typeof b.lane === 'number' ? b.lane : null,
+      });
+    }
+    return out;
   }
 
   private asRecordArray(v: unknown): Record<string, unknown>[] {

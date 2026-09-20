@@ -77,10 +77,30 @@ export const botState = pgTable('BotState', {
    * null — стратегия ещё ни разу не ребалансировалась (первый тик сделает это).
    */
   nextRebalanceAt: timestamp('nextRebalanceAt', { precision: 3 }),
-  /** Momentum: последнее решение crash-фильтра (true = в рынке). */
+  /**
+   * Momentum: сводка по портфелю — в рынке ли хотя бы один лейн. Полное
+   * состояние пер-траншевого фильтра — в `laneFilterInMarket`; это поле
+   * остаётся ради читателей, которым нужен один флаг (`getStatus`, диагностика,
+   * `RebalanceLog.filterInMarket`).
+   */
   filterInMarket: boolean('filterInMarket').notNull().default(true),
   /** Momentum: последняя посчитанная SMA эквити; null — истории не хватает. */
   lastEquityMa: doublePrecision('lastEquityMa'),
+  /**
+   * Решение crash-фильтра ПО КАЖДОМУ ЛЕЙНУ: `boolean[]` длиной `MOM_TRANCHES`,
+   * индекс = номер лейна. По нему видно, КАКОЙ транш сидит в кэше, а значит
+   * и какой размер должен быть у портфеля. null — состояние ещё не заведено
+   * (читатель деградирует на `filterInMarket` для всех лейнов сразу).
+   */
+  laneFilterInMarket: jsonb('laneFilterInMarket'),
+  /**
+   * Отложенная комиссия смены корзины ПО ЛЕЙНАМ: `number[]`, индекс = номер
+   * лейна. Отличие от `shadowPendingCost` не в форме, а в ВЕЛИЧИНЕ: общая
+   * кривая платит 1/N оборота (меняется одна корзина из N), а внутри ЛЕЙНА
+   * заменяется вся его корзина — деления на `MOM_TRANCHES` здесь нет, иначе
+   * кривые лейнов систематически завышены и фильтр решает по прикрашенному ряду.
+   */
+  lanePendingCost: jsonb('lanePendingCost'),
   /**
    * Теневая корзина (string[]) — та, которую стратегия держала бы при полной
    * экспозиции. Обновляется по расписанию ребаланса ВСЕГДА, даже когда фильтр
@@ -92,7 +112,11 @@ export const botState = pgTable('BotState', {
   shadowBasketAt: timestamp('shadowBasketAt', { precision: 3 }),
   /**
    * Кольцевой буфер перекрывающихся корзин (транши, HR-M9):
-   * `Array<{ longs: string[]; shorts: string[]; atMs: number }>`, не длиннее
+   * `Array<{ longs: string[]; shorts: string[]; atMs: number; lane?: number }>`,
+   * где `lane` — номер лейна (`j mod N` по сетке ребалансов): он связывает
+   * корзину с её кривой в `laneIndexes` и с решением фильтра в
+   * `laneFilterInMarket`. `lane` отсутствует у буфера старого формата —
+   * читатель вычисляет его из `atMs` по гриду. Буфер не длиннее
    * `MOM_TRANCHES`, самая старая вытесняется новой. По нему строится И целевой
    * портфель (нетто по символу × экспозиция), И теневая кривая — один источник
    * состава вместо двух независимых ранжирований, которые до этого жили на
@@ -234,7 +258,9 @@ export const strategyEquityDaily = pgTable(
     equityMa: doublePrecision('equityMa'),
     /** Решение фильтра на СЛЕДУЮЩИЙ день (по данным до вчера, без lookahead). */
     inMarket: boolean('inMarket').notNull(),
-    /** Применённый множитель экспозиции: 1 или MOM_FILTER_FLOOR. */
+    /** Применённый множитель экспозиции: 1 или MOM_FILTER_FLOOR. При пер-траншевом
+     * фильтре — среднее по лейнам (доля портфеля в рынке), полный вектор — в
+     * `laneExposure`: старые читатели (отчёты, диагностика) продолжают видеть число. */
     exposureApplied: doublePrecision('exposureApplied').notNull(),
     /**
      * СЫРАЯ кривая стратегии (индекс, старт 1.0) — ИМЕННО она вход crash-фильтра,
@@ -244,6 +270,23 @@ export const strategyEquityDaily = pgTable(
      * null — точка записана до введения теневой кривой.
      */
     strategyIndex: doublePrecision('strategyIndex'),
+    /**
+     * Сырые кривые ЛЕЙНОВ (траншей) на этот день: `Array<number | null>` длиной
+     * `MOM_TRANCHES`, индекс элемента = номер лейна. Именно они — вход
+     * пер-траншевого crash-фильтра (`docs/STRATEGY_TRANCHE_FILTER_PLAN.md`): лейн
+     * решает «в рынке / в кэше» по СВОЕЙ кривой, а не по общему `strategyIndex`.
+     *
+     * Элемент `null` — данных по этому лейну не хватило (HR-M8: пропуск — это
+     * `null` и событие аудита, НИКОГДА не 0). Всё поле `null` — точка записана
+     * до перехода на лейн-кривые либо бэкфилл её ещё не достал.
+     */
+    laneIndexes: jsonb('laneIndexes'),
+    /**
+     * Применённые экспозиции лейнов: `Array<number>` той же длины и в том же
+     * порядке, что `laneIndexes`. Без неё по выгрузке не восстановить, почему
+     * портфель был такого размера, и форвард не сверить с оракулом.
+     */
+    laneExposure: jsonb('laneExposure'),
     /** Чистый внесённый капитал на эту дату (F4): по его изменению видны потоки. */
     netContributedUsdt: doublePrecision('netContributedUsdt'),
     /**

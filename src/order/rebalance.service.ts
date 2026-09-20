@@ -112,6 +112,13 @@ interface StoredBasket {
   shorts: string[];
   /** Когда корзина отобрана (UTC-полночь дня ранжирования). */
   atMs: number;
+  /**
+   * Номер лейна = СЛОТ кольца: новая корзина наследует номер вытесненной,
+   * поэтому у лейна есть непрерывная история — именно по ней строится сырая
+   * кривая транша и решение его crash-фильтра
+   * (`docs/STRATEGY_TRANCHE_FILTER_PLAN.md`).
+   */
+  lane: number;
 }
 
 /**
@@ -133,6 +140,19 @@ export function isTrancheRebalanceDay(
   const day = Math.floor(dayMs / DAY_MS);
   const j = Math.round((day * tranches) / rebalanceDays);
   return Math.round((j * rebalanceDays) / tranches) === day;
+}
+
+/**
+ * Первый номер лейна, который ещё не занят корзинами буфера (прогрев, пока
+ * траншей меньше `tranches`). Заняты все — возвращаем 0: такого быть не должно
+ * (полный буфер всегда что-то вытесняет), но падать из-за этого тику незачем.
+ */
+export function nextFreeLane(taken: number[], tranches: number): number {
+  const used = new Set(taken);
+  for (let lane = 0; lane < Math.max(1, tranches); lane += 1) {
+    if (!used.has(lane)) return lane;
+  }
+  return 0;
 }
 
 /** Ближайший день сетки СТРОГО после указанного. */
@@ -723,7 +743,22 @@ export class RebalanceService {
               Math.max(1, cfg.tranches)
             : 0;
         const next = evicted ? baskets.slice(1) : [...baskets];
-        next.push({ longs: nextLongs, shorts: nextShorts, atMs: asOfMs });
+        // Новая корзина занимает СЛОТ вытесненной — и её номер лейна тоже:
+        // кривая транша обязана быть непрерывной, иначе crash-фильтр этого лейна
+        // каждые две недели начинал бы историю заново. Пока буфер не полон —
+        // очередной свободный номер.
+        const lane =
+          evicted?.lane ??
+          nextFreeLane(
+            baskets.map((b) => b.lane),
+            cfg.tranches,
+          );
+        next.push({
+          longs: nextLongs,
+          shorts: nextShorts,
+          atMs: asOfMs,
+          lane,
+        });
         await this.saveBaskets(next, cfg.tranches, date, cost);
       } else {
         await this.audit.log('warn', 'prices_incomplete', {
@@ -1458,22 +1493,44 @@ export class RebalanceService {
   private readBaskets(state: BotStateRow | null): StoredBasket[] {
     const raw = state?.baskets;
     if (Array.isArray(raw)) {
-      const out: StoredBasket[] = [];
+      const out: Array<Omit<StoredBasket, 'lane'> & { lane: number | null }> =
+        [];
       for (const item of raw) {
         if (item == null || typeof item !== 'object') continue;
         const b = item as Record<string, unknown>;
         const longs = asSymbolList(b.longs);
         const shorts = asSymbolList(b.shorts);
         const atMs = typeof b.atMs === 'number' ? b.atMs : 0;
+        const lane = typeof b.lane === 'number' ? b.lane : null;
         if (longs.length > 0 && shorts.length > 0)
-          out.push({ longs, shorts, atMs });
+          out.push({ longs, shorts, atMs, lane });
       }
-      if (out.length > 0) return out.sort((a, b) => a.atMs - b.atMs);
+      if (out.length > 0) {
+        out.sort((a, b) => a.atMs - b.atMs);
+        // Буфер старого формата номеров лейнов не хранит: раздаём их по
+        // возрасту корзин. Формула «j mod N по гриду» здесь не годится: на
+        // прогреве корзины заводятся подряд, и два соседних дня дают один
+        // и тот же j — два разных транша получили бы один номер и одну кривую.
+        // Для parity важна СТАБИЛЬНОСТЬ номера за слотом, а не его значение.
+        return out.map((b, i) => ({
+          longs: b.longs,
+          shorts: b.shorts,
+          atMs: b.atMs,
+          lane: b.lane ?? i,
+        }));
+      }
     }
     const longs = asSymbolList(state?.shadowLongs);
     const shorts = asSymbolList(state?.shadowShorts);
     if (longs.length === 0 || shorts.length === 0) return [];
-    return [{ longs, shorts, atMs: state?.shadowBasketAt?.getTime() ?? 0 }];
+    return [
+      {
+        longs,
+        shorts,
+        atMs: state?.shadowBasketAt?.getTime() ?? 0,
+        lane: 0,
+      },
+    ];
   }
 
   /** Записать буфер, обрезав до `tranches` самых свежих корзин. */
