@@ -72,9 +72,13 @@ export interface ResizeOutcome {
 
 export interface EquityUpdateOutcome {
   equityUsdt: number | null;
+  /** Сводка по портфелю: средняя экспозиция лейнов (доля портфеля в рынке). */
   exposureMult: number;
+  /** Экспозиция КАЖДОГО лейна, индекс = номер лейна (длина `MOM_TRANCHES`). */
+  laneExposure: number[];
+  /** Хотя бы один лейн в рынке. */
   inMarket: boolean;
-  /** Фильтр переключился в кэш на этом тике → позиции закрыты (HR-4). */
+  /** ВСЕ лейны ушли в кэш на этом тике → позиции закрыты (HR-4). */
   flippedToCash: boolean;
 }
 
@@ -333,8 +337,8 @@ export class RebalanceService {
       return { ...empty, reason: 'equity_unavailable' };
     }
 
-    const exposureMult = await this.exposureForToday(cfg);
-    const inMarket = exposureMult > 0;
+    const laneExposure = await this.laneExposuresForToday(cfg);
+    const inMarket = laneExposure.some((e) => e > 0);
 
     const closes = await this.loadDailyCloses(cfg);
     const asOfMs = lastCompletedUtcDay();
@@ -352,10 +356,12 @@ export class RebalanceService {
       return { ...empty, reason: 'no_baskets', inMarket };
     }
 
+    // Каждая корзина идёт в цель со СВОЕЙ экспозицией — транш, чья кривая ниже
+    // своей SMA, участвует с долей `MOM_FILTER_FLOOR`, остальные — полной.
     const target = this.portfolio.buildFromBaskets(
       baskets,
       equityUsdt,
-      baskets.map(() => exposureMult),
+      basketExposures(baskets, laneExposure),
       {
         quantile: cfg.quantile,
         grossExposure: cfg.grossExposure,
@@ -404,7 +410,8 @@ export class RebalanceService {
       shorts: targetShorts.length,
       grossUsdt: round2(target.grossUsdt),
       equityUsdt: round2(equityUsdt),
-      exposureMult,
+      exposureMult: meanExposure(laneExposure),
+      lanesInMarket: laneExposure.filter((e) => e > 0).length,
       skippedLegs: skipped.length,
       mode: this.executionMode(),
     });
@@ -449,19 +456,114 @@ export class RebalanceService {
     if (equityUsdt == null || equityUsdt <= 0)
       return skip('equity_unavailable');
 
-    // Фильтр в кэше: позиций нет и открывать их сейчас нельзя — размер
-    // подхватит возврат в рынок. Экспозиция берётся по уже записанной кривой,
-    // как в executeRebalance.
-    const exposureMult = await this.exposureForToday(cfg);
-    if (exposureMult <= 0) return skip('in_cash');
+    // Фильтр увёл в кэш ВСЕ транши: позиций нет и открывать их сейчас нельзя —
+    // размер подхватит возврат в рынок. Ушла часть лейнов — пересайз идёт
+    // штатно, их доля просто нулевая. Экспозиции берутся по уже записанным
+    // кривым, как в executeRebalance.
+    const laneExposure = await this.laneExposuresForToday(cfg);
+    if (!laneExposure.some((e) => e > 0)) return skip('in_cash');
 
     const baskets = this.readBaskets(await this.readBotState());
     if (baskets.length === 0) return skip('no_baskets');
 
+    const outcome = await this.applyTarget(
+      cfg,
+      baskets,
+      equityUsdt,
+      laneExposure,
+      `resize:${ledgerEntryId}`,
+      'resize',
+      { ledgerEntryId },
+    );
+    if (outcome.reason != null) return skip(outcome.reason);
+
+    await this.audit.log('info', 'portfolio_resized', {
+      ledgerEntryId,
+      resizeReason: 'bank_change',
+      ordersCount: outcome.plans.length,
+      grossUsdt: round2(outcome.grossUsdt),
+      equityUsdt: round2(equityUsdt),
+      exposureMult: meanExposure(laneExposure),
+      skippedLegs: outcome.skipped,
+      mode: this.executionMode(),
+    });
+    return {
+      executed: true,
+      plans: outcome.plans,
+      grossUsdt: outcome.grossUsdt,
+    };
+  }
+
+  /**
+   * Пересайз под новый вектор экспозиций лейнов — в ТОТ ЖЕ тик, что флип
+   * (HR-4). Состав не меняется: тот же буфер корзин, что и в ребалансе,
+   * меняется только размер ног транша, ушедшего в кэш.
+   *
+   * Ключ идемпотентности — `flip:{день}:{лейны}`: повторный тик того же дня
+   * (кнопка /tick) не отправит те же ордера второй раз.
+   */
+  private async resizeToLaneExposure(
+    cfg: MomentumConfig,
+    equityUsdt: number,
+    laneExposure: number[],
+    date: Date,
+    flippedLanes: number[],
+  ): Promise<void> {
+    const baskets = this.readBaskets(await this.readBotState());
+    if (baskets.length === 0) return;
+
+    const day = date.toISOString().slice(0, 10);
+    const outcome = await this.applyTarget(
+      cfg,
+      baskets,
+      equityUsdt,
+      laneExposure,
+      `flip:${day}:${flippedLanes.join('-')}`,
+      'crash_filter_flip',
+      { lanes: flippedLanes },
+    );
+    if (outcome.reason != null) return;
+
+    await this.audit.log('warn', 'portfolio_resized', {
+      resizeReason: 'crash_filter_flip',
+      lanes: flippedLanes,
+      ordersCount: outcome.plans.length,
+      grossUsdt: round2(outcome.grossUsdt),
+      equityUsdt: round2(equityUsdt),
+      exposureMult: meanExposure(laneExposure),
+      skippedLegs: outcome.skipped,
+      mode: this.executionMode(),
+    });
+  }
+
+  /**
+   * Общее ядро пересайза (банк изменился или лейн флипнул в кэш): из буфера
+   * корзин и вектора экспозиций строится цель и исполняется diff против
+   * текущих позиций. Ранг НЕ считается, точка кривой и `nextRebalanceAt` не
+   * трогаются (HR-M9 п.1).
+   *
+   * Марки — живые тикеры пакетом: в PAPER это и есть цена филла. Нет цены хотя бы
+   * по одной ноге → ноль ордеров: пересайзить половину портфеля значит сломать
+   * нейтральность (HR-M3).
+   */
+  private async applyTarget(
+    cfg: MomentumConfig,
+    baskets: StoredBasket[],
+    equityUsdt: number,
+    laneExposure: number[],
+    dayKey: string,
+    stage: 'resize' | 'crash_filter_flip',
+    meta: Record<string, unknown>,
+  ): Promise<{
+    plans: OrderPlan[];
+    grossUsdt: number;
+    skipped: number;
+    reason?: ResizeSkipReason;
+  }> {
     const target = this.portfolio.buildFromBaskets(
       baskets,
       equityUsdt,
-      baskets.map(() => exposureMult),
+      basketExposures(baskets, laneExposure),
       {
         quantile: cfg.quantile,
         grossExposure: cfg.grossExposure,
@@ -481,32 +583,25 @@ export class RebalanceService {
     const missing = symbols.filter((s) => (marks.get(s) ?? 0) <= 0);
     if (missing.length > 0) {
       await this.audit.log('warn', 'prices_incomplete', {
-        stage: 'resize',
+        stage,
         missing,
-        ledgerEntryId,
+        ...meta,
       });
-      return skip('prices_incomplete');
+      return {
+        plans: [],
+        grossUsdt: 0,
+        skipped: 0,
+        reason: 'prices_incomplete',
+      };
     }
     const details = await this.loadDetails(symbols);
 
     const { plans, skipped } = this.diff(current, target.legs, details, marks);
     await this.auditSkippedLegs(skipped);
-
-    const dayKey = `resize:${ledgerEntryId}`;
     for (const plan of plans) {
       await this.executePlan(plan, cfg, details, marks, dayKey);
     }
-
-    await this.audit.log('info', 'portfolio_resized', {
-      ledgerEntryId,
-      ordersCount: plans.length,
-      grossUsdt: round2(target.grossUsdt),
-      equityUsdt: round2(equityUsdt),
-      exposureMult,
-      skippedLegs: skipped.length,
-      mode: this.executionMode(),
-    });
-    return { executed: true, plans, grossUsdt: target.grossUsdt };
+    return { plans, grossUsdt: target.grossUsdt, skipped: skipped.length };
   }
 
   /**
@@ -553,6 +648,7 @@ export class RebalanceService {
       return {
         equityUsdt: null,
         exposureMult: 1,
+        laneExposure: new Array<number>(Math.max(1, cfg.tranches)).fill(1),
         inMarket: true,
         flippedToCash: false,
       };
@@ -582,12 +678,16 @@ export class RebalanceService {
         ? shadow.series.slice(-cfg.equityMaDays).reduce((s, x) => s + x, 0) /
           cfg.equityMaDays
         : null;
-    const exposureMult = this.crashFilter.exposureForToday(
-      shadow.series,
-      cfg.equityMaDays,
-      cfg.filterFloor,
-    );
-    const inMarket = exposureMult > 0;
+    // Решение принимает КАЖДЫЙ транш по СВОЕЙ кривой (вариант B,
+    // `docs/STRATEGY_TRANCHE_FILTER_PLAN.md`): портфель собирается как нетто по
+    // лейнам с их экспозициями, а не гасится целиком по общей кривой.
+    const lanes = this.laneExposures(shadow.laneSeries, shadow.series, cfg);
+    const laneExposure = lanes.exposures;
+    // Сводка для читателей, которым нужно одно число (строка кривой, отчёты,
+    // диагностика): доля портфеля, стоящая в рынке.
+    const exposureMult = meanExposure(laneExposure);
+    const lanesInMarket = laneExposure.map((e) => e > 0);
+    const inMarket = lanesInMarket.some(Boolean);
 
     // F4: денежные потоки не должны выглядеть как прибыль/просадка — circuit
     // breaker считается по TWR-индексу, очищенному от пополнений и выводов.
@@ -604,6 +704,7 @@ export class RebalanceService {
         exposureApplied: exposureMult,
         strategyIndex: shadow.index,
         laneIndexes: shadow.laneIndexes,
+        laneExposure,
         netContributedUsdt: twr.netContributedUsdt,
         twrIndex: twr.index,
         createdAt: new Date(),
@@ -618,36 +719,82 @@ export class RebalanceService {
       equityUsdt: round2(equityUsdt),
       equityMa: equityMa == null ? null : round2(equityMa),
       inMarket,
+      lanesInMarket: lanesInMarket.filter(Boolean).length,
     });
 
-    const prev = await this.readBotState();
-    const wasInMarket = prev?.filterInMarket ?? true;
-    await this.saveFilterState(inMarket, equityMa);
+    // Кривых лейнов ещё нет (бэкфилл не прошёл, база младше перехода) — решение
+    // приняла общая кривая. Это временная деградация, а не норма: без неё
+    // пер-траншевый фильтр молча стоял бы на полной экспозиции всё окно SMA.
+    if (lanes.degraded && !alreadyRecordedToday) {
+      await this.audit.log('warn', 'lane_curves_unavailable', {
+        tranches: cfg.tranches,
+        blendedPoints: shadow.series.length,
+        date: date.toISOString().slice(0, 10),
+      });
+    }
 
-    let flippedToCash = false;
-    if (wasInMarket && !inMarket) {
-      // HR-4: флип в кэш ОБЯЗАН закрывать позиции немедленно, а не ждать дня
-      // ребаланса — именно на этом держится срез просадки с 27% до 12%.
-      flippedToCash = true;
+    const prev = await this.readBotState();
+    const prevLanes = asFlagVector(
+      prev?.laneFilterInMarket,
+      laneExposure.length,
+      prev?.filterInMarket ?? true,
+    );
+    await this.saveFilterState(inMarket, equityMa, lanesInMarket);
+
+    const flippedLanes: number[] = [];
+    const returnedLanes: number[] = [];
+    for (let lane = 0; lane < lanesInMarket.length; lane += 1) {
+      if (prevLanes[lane] && !lanesInMarket[lane]) flippedLanes.push(lane);
+      if (!prevLanes[lane] && lanesInMarket[lane]) returnedLanes.push(lane);
+    }
+    // HR-3: тип события — имя `crash_filter_flip`, под-детали под своими именами.
+    const flipMeta = {
+      lanesInMarket: lanesInMarket.filter(Boolean).length,
+      tranches: laneExposure.length,
+      equityUsdt: round2(equityUsdt),
+      equityMa: equityMa == null ? null : round2(equityMa),
+    };
+    for (const lane of flippedLanes) {
       await this.audit.log('warn', 'crash_filter_flip', {
         to: 'cash',
-        equityUsdt: round2(equityUsdt),
-        equityMa: equityMa == null ? null : round2(equityMa),
+        lane,
+        ...flipMeta,
       });
-      await this.closeAllPositions('crash_filter_flip');
-    } else if (!wasInMarket && inMarket) {
+    }
+    for (const lane of returnedLanes) {
       await this.audit.log('info', 'crash_filter_flip', {
         to: 'market',
-        equityUsdt: round2(equityUsdt),
-        equityMa: equityMa == null ? null : round2(equityMa),
+        lane,
+        ...flipMeta,
       });
+    }
+
+    // HR-4: выход НИКОГДА не ждёт дня ребаланса. Все лейны в кэше — закрываем
+    // всё; ушла ЧАСТЬ лейнов — портфель пересобирается под оставшиеся тем же
+    // тиком, иначе транш, ушедший в кэш, стоял бы в рынке до ребаланса. Полное
+    // закрытие на флипе одного лейна, наоборот, дало бы самому шумному траншу
+    // сносить весь портфель и платить комиссию дважды.
+    let flippedToCash = false;
+    if (flippedLanes.length > 0) {
+      if (inMarket) {
+        await this.resizeToLaneExposure(
+          cfg,
+          equityUsdt,
+          laneExposure,
+          date,
+          flippedLanes,
+        );
+      } else {
+        flippedToCash = true;
+        await this.closeAllPositions('crash_filter_flip');
+      }
     }
 
     // Проверка ликвидации — после возможного закрытия: если позиции уже
     // закрыты флипом, проверять нечего, а лишний алерт только шумит.
     if (!flippedToCash) await this.checkLiquidationDistance();
 
-    return { equityUsdt, exposureMult, inMarket, flippedToCash };
+    return { equityUsdt, exposureMult, laneExposure, inMarket, flippedToCash };
   }
 
   /**
@@ -673,6 +820,7 @@ export class RebalanceService {
     index: number | null;
     series: number[];
     laneIndexes: (number | null)[];
+    laneSeries: number[][];
   }> {
     const state = await this.readBotState();
     const baskets = this.readBaskets(state);
@@ -836,7 +984,17 @@ export class RebalanceService {
     const series = await this.strategyIndexSeries(cfg.equityMaDays);
     const withToday =
       alreadyRecordedToday || index == null ? series : [...series, index];
-    return { index, series: withToday, laneIndexes };
+    // Серии лейнов — по тому же правилу: сегодняшняя точка добавляется,
+    // только если посчитана именно сейчас (при повторном тике она уже в БД).
+    const laneStored = await this.laneIndexSeries(
+      cfg.equityMaDays,
+      cfg.tranches,
+    );
+    const laneSeries = laneStored.map((s, lane) => {
+      const today = laneIndexes[lane];
+      return alreadyRecordedToday || today == null ? s : [...s, today];
+    });
+    return { index, series: withToday, laneIndexes, laneSeries };
   }
 
   /**
@@ -1162,10 +1320,17 @@ export class RebalanceService {
     // при траншах нетто-ноги неравные (символ может входить в одну корзину из
     // трёх или во все три), и равная нарезка сломала бы нейтральность (HR-M9).
     const baskets = this.readBaskets(await this.readBotState());
+    // Пропорции ног зависят от ВЕКТОРА экспозиций: транш в кэше даёт в нетто
+    // меньше, и с единичным вектором доводка добрала бы ногу не того размера.
+    // Гросс на масштаб экспозиций НЕ делим: иначе уход одного лейна в кэш
+    // РАЗДУЛ бы ноги остальных, лишь бы суммарный гросс остался прежним. При
+    // полной экспозиции всех лейнов это ровно прежний расчёт.
+    const laneExposure = await this.laneExposuresForToday(cfg);
+    if (!laneExposure.some((e) => e > 0)) return [];
     const intended = this.portfolio.buildFromBaskets(
       baskets,
       last.grossExposureUsdt,
-      baskets.map(() => 1),
+      basketExposures(baskets, laneExposure),
       {
         quantile: cfg.quantile,
         grossExposure: 1,
@@ -1573,6 +1738,36 @@ export class RebalanceService {
       .reverse();
   }
 
+  /**
+   * Серии сырых кривых ЛЕЙНОВ (последние `maLen` точек каждой, по
+   * возрастанию даты) — вход пер-траншевого crash-фильтра. Пропуски (`null`)
+   * отбрасываются ПО КАЖДОМУ ЛЕЙНУ ОТДЕЛЬНО: у лейнов свои символы, и день
+   * без цен у одного не обязан быть пропуском у соседа. Короткая серия штатно
+   * даёт полную экспозицию, как и у общей кривой (`strategyIndexSeries`).
+   */
+  private async laneIndexSeries(
+    maLen: number,
+    tranches: number,
+  ): Promise<number[][]> {
+    const rows = await this.drizzle.db
+      .select({ laneIndexes: strategyEquityDaily.laneIndexes })
+      .from(strategyEquityDaily)
+      .orderBy(desc(strategyEquityDaily.date))
+      .limit(Math.max(1, maLen));
+    const out = Array.from(
+      { length: Math.max(1, tranches) },
+      () => [] as number[],
+    );
+    for (const row of [...rows].reverse()) {
+      const point = asIndexVector(row.laneIndexes, out.length);
+      for (let lane = 0; lane < out.length; lane += 1) {
+        const x = point[lane];
+        if (x != null) out[lane].push(x);
+      }
+    }
+    return out;
+  }
+
   /** Индексы лейнов за конкретный день (повторный тик не пересчитывает кривые). */
   private async laneIndexesFor(
     date: Date,
@@ -1719,16 +1914,62 @@ export class RebalanceService {
   }
 
   /**
-   * Экспозиция на сегодня по УЖЕ записанной сырой кривой (без сегодняшней
+   * Экспозиции лейнов на сегодня по УЖЕ записанным кривым (без сегодняшней
    * точки) — ровно то, что делает бэктест: решение по данным до вчера.
+   * Дневной тик считает этот же вектор сам (у него уже есть сегодняшняя точка),
+   * а сюда ходят его потребители — ребаланс и пересайз под банк.
    */
-  private async exposureForToday(cfg: MomentumConfig): Promise<number> {
-    const series = await this.strategyIndexSeries(cfg.equityMaDays);
-    return this.crashFilter.exposureForToday(
-      series,
+  private async laneExposuresForToday(cfg: MomentumConfig): Promise<number[]> {
+    const laneSeries = await this.laneIndexSeries(
+      cfg.equityMaDays,
+      cfg.tranches,
+    );
+    const blended = await this.strategyIndexSeries(cfg.equityMaDays);
+    return this.laneExposures(laneSeries, blended, cfg).exposures;
+  }
+
+  /**
+   * Решение crash-фильтра по КАЖДОМУ лейну — ЕДИНСТВЕННОЕ место, где оно
+   * принимается (HR-M4).
+   *
+   * `degraded` — кривых лейнов ещё нет ни у одного транша (база младше
+   * перехода на лейн-фильтр или бэкфилл ещё не прошёл), и решение принято
+   * по ОБЩЕЙ кривой — прежнее поведение на один множитель. Без этой деградации
+   * пустые лейн-кривые дали бы всем лейнам экспозицию 1, то есть молча
+   * ВЫКЛЮЧИЛИ бы crash-фильтр на всё окно SMA после деплоя (HR-4: защита не
+   * выключается никогда). Как только хотя бы у одного лейна набралось окно,
+   * решают сами лейны: молодой сосед штатно получает 1, как на старте кривой.
+   */
+  private laneExposures(
+    laneSeries: number[][],
+    blended: number[],
+    cfg: MomentumConfig,
+  ): { exposures: number[]; degraded: boolean } {
+    const ready = laneSeries.some((s) => s.length >= cfg.equityMaDays);
+    if (ready) {
+      return {
+        exposures: laneSeries.map((s) =>
+          this.crashFilter.exposureForToday(
+            s,
+            cfg.equityMaDays,
+            cfg.filterFloor,
+          ),
+        ),
+        degraded: false,
+      };
+    }
+    const fallback = this.crashFilter.exposureForToday(
+      blended,
       cfg.equityMaDays,
       cfg.filterFloor,
     );
+    return {
+      exposures: new Array<number>(
+        Math.max(1, laneSeries.length || cfg.tranches),
+      ).fill(fallback),
+      // Короткая ОБЩАЯ кривая — штатный старт с нуля, а не потеря фильтра.
+      degraded: blended.length >= cfg.equityMaDays,
+    };
   }
 
   /**
@@ -1929,12 +2170,14 @@ export class RebalanceService {
   private async saveFilterState(
     inMarket: boolean,
     equityMa: number | null,
+    laneFilterInMarket: boolean[],
   ): Promise<void> {
     await this.drizzle.db
       .update(botState)
       .set({
         filterInMarket: inMarket,
         lastEquityMa: equityMa,
+        laneFilterInMarket,
         updatedAt: new Date(),
       })
       .where(eq(botState.id, 'default'));
@@ -2116,6 +2359,50 @@ function asIndexVector(value: unknown, size: number): (number | null)[] {
     if (typeof x === 'number' && Number.isFinite(x)) out[i] = x;
   }
   return out;
+}
+
+/**
+ * Вектор решений фильтра по лейнам из jsonb. Отсутствующий элемент берёт значение
+ * сводки `filterInMarket`: на живой БД колонка появляется пустой, и без этого
+ * первый же тик после апгрейда счёл бы все лейны «вышедшими из рынка» и
+ * продал портфель на ровном месте (прецедент из HR-M9 п.1).
+ */
+function asFlagVector(
+  value: unknown,
+  size: number,
+  fallback: boolean,
+): boolean[] {
+  const out = new Array<boolean>(Math.max(0, size)).fill(fallback);
+  if (!Array.isArray(value)) return out;
+  for (let i = 0; i < out.length; i += 1) {
+    const x: unknown = value[i];
+    if (typeof x === 'boolean') out[i] = x;
+  }
+  return out;
+}
+
+/**
+ * Сводка вектора экспозиций — доля портфеля в рынке. Транши весят поровну
+ * (HR-M9), поэтому среднее — именно тот множитель, на который уменьшился гросс.
+ */
+function meanExposure(laneExposure: number[]): number {
+  if (laneExposure.length === 0) return 0;
+  return laneExposure.reduce((s, x) => s + x, 0) / laneExposure.length;
+}
+
+/**
+ * Экспозиция КАЖДОЙ корзины буфера = экспозиция её лейна (это и есть
+ * «нетто по траншам с их экспозициями» из `laneFilterCore`). Корзина с номером
+ * лейна вне вектора (буфер пережил смену `MOM_TRANCHES`) получает 0: своей
+ * кривой у неё нет — значит, нет и crash-фильтра, а держать транш, чью просадку
+ * никто не видит, значит держать его без защиты (HR-4). Самоисправляется за
+ * N ротаций: `saveBaskets` обрезает буфер до `MOM_TRANCHES`.
+ */
+function basketExposures(
+  baskets: StoredBasket[],
+  laneExposure: number[],
+): number[] {
+  return baskets.map((b) => laneExposure[b.lane] ?? 0);
 }
 
 function sleep(ms: number): Promise<void> {
