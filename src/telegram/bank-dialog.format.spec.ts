@@ -1,9 +1,12 @@
+import type { CapitalChangeSkipReason } from '../autotrade/momentum-auto-trade.service';
 import {
   autoTradeOffMessage,
   bankCancelMessage,
   bankCommitMessage,
   bankDialogEnablesTrading,
+  bankDialogResizesPortfolio,
   bankPromptMessage,
+  resizeOutcomeLine,
   type BankDialogBotState,
   type BankPromptIntent,
 } from './bank-dialog.format';
@@ -193,6 +196,71 @@ describe('bankCommitMessage', () => {
       minWorkingBankUsdt: 0,
     });
     expect(text).not.toContain('не соберётся');
+  });
+
+  it('итог пересайза попадает в то же сообщение', () => {
+    const text = commit('reconcile', 'ON', {
+      kind: 'deposit',
+      amountUsdt: 1000,
+      resize: { applied: true, orders: 8, grossUsdt: 2000 },
+    });
+    expect(text).toContain('Портфель пересобран под новый банк: 8 ордеров');
+    expect(text).toContain('состояние торговли не менялось');
+  });
+
+  it('без пересайза строки про портфель нет', () => {
+    expect(commit('reconcile', 'ON', { resize: null })).not.toContain(
+      'Портфель',
+    );
+  });
+});
+
+describe('решение «пересобирать ли портфель после записи»', () => {
+  it.each(['deposit', 'withdrawal'] as const)(
+    'пересверка с движением денег (%s) пересобирает',
+    (kind) => {
+      expect(bankDialogResizesPortfolio('reconcile', kind)).toBe(true);
+    },
+  );
+
+  it.each(['initial', 'sync'] as const)(
+    'запись без движения денег (%s) не пересобирает',
+    (kind) => {
+      expect(bankDialogResizesPortfolio('reconcile', kind)).toBe(false);
+    },
+  );
+
+  it('при запуске не пересобирает — состав строит первый тик', () => {
+    expect(bankDialogResizesPortfolio('start', 'deposit')).toBe(false);
+  });
+});
+
+describe('resizeOutcomeLine', () => {
+  it('применён без ордеров — портфель уже соответствует банку', () => {
+    expect(
+      resizeOutcomeLine({ applied: true, orders: 0, grossUsdt: 1000 }),
+    ).toContain('уже соответствует');
+  });
+
+  it.each<[CapitalChangeSkipReason, string]>([
+    ['autotrade_off', 'бот выключен'],
+    ['blocked', 'заблокирован'],
+    ['tick_running', 'дневной тик ещё идёт'],
+    ['rebalance_due', 'ближайшем тике'],
+    ['in_cash', 'фильтр в кэше'],
+    ['no_baskets', 'корзин ещё нет'],
+    ['equity_unavailable', 'эквити сейчас недоступна'],
+    ['prices_incomplete', 'нет цен по всем ногам'],
+    ['failed', 'ошибка исполнения'],
+  ])('причина %s объясняется словами', (reason, expected) => {
+    const text = resizeOutcomeLine({
+      applied: false,
+      reason,
+      orders: 0,
+      grossUsdt: 0,
+    });
+    expect(text).toContain('не пересобирался');
+    expect(text).toContain(expected);
   });
 });
 

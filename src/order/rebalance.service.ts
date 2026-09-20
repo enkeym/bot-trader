@@ -56,6 +56,20 @@ export interface RebalanceOutcome {
   inMarket: boolean;
 }
 
+export type ResizeSkipReason =
+  | 'equity_unavailable'
+  | 'in_cash'
+  | 'no_baskets'
+  | 'prices_incomplete';
+
+/** Итог пересайза портфеля под новый банк (HR-M9 п.6). */
+export interface ResizeOutcome {
+  executed: boolean;
+  reason?: ResizeSkipReason;
+  plans: OrderPlan[];
+  grossUsdt: number;
+}
+
 export interface EquityUpdateOutcome {
   equityUsdt: number | null;
   exposureMult: number;
@@ -328,16 +342,7 @@ export class RebalanceService {
         minLegNotionalUsdt: cfg.minLegNotionalUsdt,
       },
     );
-    for (const dust of target.droppedDust ?? []) {
-      // Нога схлопнулась при неттинге до пыли. Единичный случай нормален, но
-      // если их много — траншей больше, чем тянет банк, и портфель уже не тот,
-      // что валидирован. Молчать об этом нельзя.
-      await this.audit.log('warn', 'leg_below_min', {
-        symbol: dust.symbol,
-        skipReason: 'net_dust',
-        notionalUsdt: round2(dust.notionalUsdt),
-      });
-    }
+    await this.auditDroppedDust(target.droppedDust ?? []);
 
     const current = await this.loadCurrentPositions();
     const symbols = new Set<string>([
@@ -356,12 +361,7 @@ export class RebalanceService {
       .filter((l) => l.side === 'short')
       .map((l) => l.symbol);
 
-    for (const leg of skipped) {
-      await this.audit.log('warn', 'leg_below_min', {
-        symbol: leg.symbol,
-        skipReason: leg.reason,
-      });
-    }
+    await this.auditSkippedLegs(skipped);
 
     const dayKey = new Date(asOfMs).toISOString().slice(0, 10);
     for (const plan of plans) {
@@ -397,6 +397,120 @@ export class RebalanceService {
       grossUsdt: target.grossUsdt,
       inMarket,
     };
+  }
+
+  /**
+   * Пересайз портфеля под изменившийся банк — сразу после записи депозита или
+   * вывода в ledger, а не через транш (HR-M9 п.6). До этого пополнение две
+   * недели лежало без работы, а вывод оставлял плечо выше валидированного:
+   * именно так PAPER-форвард расходился с реплеем.
+   *
+   * Это НЕ ребаланс: состав берётся из того же буфера корзин, ранг не
+   * считается, точка кривой и `nextRebalanceAt` не трогаются — меняется только
+   * размер уже выбранных ног. Марки — живые тикеры пакетом (`loadMarks`): в
+   * PAPER это и есть цена филла. Нет цены хотя бы по одной ноге → ноль
+   * ордеров: пересайзить половину портфеля значит сломать нейтральность (HR-M3).
+   *
+   * Ключ идемпотентности — `rebal:resize:{ledgerEntryId}:…`: повтор по той же
+   * записи ledger (ретрай, двойное нажатие) не удвоит ногу.
+   */
+  async resizeToEquity(ledgerEntryId: string): Promise<ResizeOutcome> {
+    const cfg = this.momentumConfig();
+    const empty: ResizeOutcome = { executed: false, plans: [], grossUsdt: 0 };
+    const skip = async (reason: ResizeSkipReason): Promise<ResizeOutcome> => {
+      // Кэш и пустой буфер — штатные состояния, а не проблема данных.
+      const level =
+        reason === 'in_cash' || reason === 'no_baskets' ? 'info' : 'warn';
+      await this.audit.log(level, 'resize_skipped', { reason, ledgerEntryId });
+      return { ...empty, reason };
+    };
+
+    const equityUsdt = await this.resolveEquityUsdt();
+    if (equityUsdt == null || equityUsdt <= 0)
+      return skip('equity_unavailable');
+
+    // Фильтр в кэше: позиций нет и открывать их сейчас нельзя — размер
+    // подхватит возврат в рынок. Экспозиция берётся по уже записанной кривой,
+    // как в executeRebalance.
+    const exposureMult = await this.exposureForToday(cfg);
+    if (exposureMult <= 0) return skip('in_cash');
+
+    const baskets = this.readBaskets(await this.readBotState());
+    if (baskets.length === 0) return skip('no_baskets');
+
+    const target = this.portfolio.buildFromBaskets(
+      baskets,
+      equityUsdt,
+      exposureMult,
+      {
+        quantile: cfg.quantile,
+        grossExposure: cfg.grossExposure,
+        minLegNotionalUsdt: cfg.minLegNotionalUsdt,
+      },
+    );
+    await this.auditDroppedDust(target.droppedDust ?? []);
+
+    const current = await this.loadCurrentPositions();
+    const symbols = [
+      ...new Set<string>([
+        ...target.legs.map((l) => l.symbol),
+        ...current.map((p) => p.symbol),
+      ]),
+    ];
+    const marks = await this.loadMarks(symbols);
+    const missing = symbols.filter((s) => (marks.get(s) ?? 0) <= 0);
+    if (missing.length > 0) {
+      await this.audit.log('warn', 'prices_incomplete', {
+        stage: 'resize',
+        missing,
+        ledgerEntryId,
+      });
+      return skip('prices_incomplete');
+    }
+    const details = await this.loadDetails(symbols);
+
+    const { plans, skipped } = this.diff(current, target.legs, details, marks);
+    await this.auditSkippedLegs(skipped);
+
+    const dayKey = `resize:${ledgerEntryId}`;
+    for (const plan of plans) {
+      await this.executePlan(plan, cfg, details, marks, dayKey);
+    }
+
+    await this.audit.log('info', 'portfolio_resized', {
+      ledgerEntryId,
+      ordersCount: plans.length,
+      grossUsdt: round2(target.grossUsdt),
+      equityUsdt: round2(equityUsdt),
+      exposureMult,
+      skippedLegs: skipped.length,
+      mode: this.executionMode(),
+    });
+    return { executed: true, plans, grossUsdt: target.grossUsdt };
+  }
+
+  /**
+   * Нога схлопнулась при неттинге до пыли. Единичный случай нормален, но если
+   * их много — траншей больше, чем тянет банк, и портфель уже не тот, что
+   * валидирован. Молчать об этом нельзя.
+   */
+  private async auditDroppedDust(dust: TargetLeg[]): Promise<void> {
+    for (const leg of dust) {
+      await this.audit.log('warn', 'leg_below_min', {
+        symbol: leg.symbol,
+        skipReason: 'net_dust',
+        notionalUsdt: round2(leg.notionalUsdt),
+      });
+    }
+  }
+
+  private async auditSkippedLegs(skipped: SkippedLeg[]): Promise<void> {
+    for (const leg of skipped) {
+      await this.audit.log('warn', 'leg_below_min', {
+        symbol: leg.symbol,
+        skipReason: leg.reason,
+      });
+    }
   }
 
   // --------------------------------------------------------------------

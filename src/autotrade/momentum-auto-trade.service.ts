@@ -10,7 +10,10 @@ import {
   futuresPosition,
   strategyEquityDaily,
 } from '../drizzle/schema';
-import { RebalanceService } from '../order/rebalance.service';
+import {
+  RebalanceService,
+  type ResizeSkipReason,
+} from '../order/rebalance.service';
 import { mainKeyboardLayout } from '../telegram/telegram-buttons.const';
 
 const BOT_STATE_ID = 'default';
@@ -28,6 +31,22 @@ export interface MomentumRuntimeStatus {
   /** Фильтр в рынке (true) или в кэше (false). */
   inMarket: boolean;
   openPositions: number;
+}
+
+/** Почему пересайз под новый банк не состоялся — текст для пользователя в bank-dialog.format. */
+export type CapitalChangeSkipReason =
+  | 'autotrade_off'
+  | 'blocked'
+  | 'tick_running'
+  | 'rebalance_due'
+  | 'failed'
+  | ResizeSkipReason;
+
+export interface CapitalChangeOutcome {
+  applied: boolean;
+  reason?: CapitalChangeSkipReason;
+  orders: number;
+  grossUsdt: number;
 }
 
 export interface MomentumStatus {
@@ -161,6 +180,52 @@ export class MomentumAutoTradeService implements OnModuleInit {
       .update(botState)
       .set({ notifyChatId: chatId, updatedAt: new Date() })
       .where(eq(botState.id, BOT_STATE_ID));
+  }
+
+  /**
+   * Пересобрать размер портфеля под только что записанный депозит/вывод
+   * (HR-M9 п.6). Гейты те же, что у ребаланса: выключенный или заблокированный
+   * бот новых ордеров не шлёт. Если ребаланс и так на ближайшем тике — он
+   * учтёт новый банк сам, а два прогона подряд лишь удвоили бы комиссии.
+   *
+   * На время пересайза поднимаем `tickRunning`: дневной тик и пересайз читают и
+   * пишут одни и те же позиции, параллельно им работать нельзя.
+   *
+   * Ledger уже записан — сбой здесь не должен выглядеть как несостоявшаяся
+   * запись банка, поэтому исключение превращается в `failed` и аудит.
+   */
+  async applyCapitalChange(
+    ledgerEntryId: string,
+  ): Promise<CapitalChangeOutcome> {
+    const none = { applied: false, orders: 0, grossUsdt: 0 };
+    if (this.tickRunning) return { ...none, reason: 'tick_running' };
+    const state = await this.readState();
+    if (!state?.autoTradeEnabled) return { ...none, reason: 'autotrade_off' };
+    if (state.blockedReason) return { ...none, reason: 'blocked' };
+    if (this.isRebalanceDue(state.nextRebalanceAt)) {
+      return { ...none, reason: 'rebalance_due' };
+    }
+
+    this.tickRunning = true;
+    try {
+      const outcome = await this.rebalance.resizeToEquity(ledgerEntryId);
+      if (!outcome.executed) return { ...none, reason: outcome.reason };
+      return {
+        applied: true,
+        orders: outcome.plans.length,
+        grossUsdt: outcome.grossUsdt,
+      };
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      this.log.error(`Пересайз портфеля упал: ${msg}`);
+      await this.audit.log('error', 'resize_failed', {
+        ledgerEntryId,
+        error: msg,
+      });
+      return { ...none, reason: 'failed' };
+    } finally {
+      this.tickRunning = false;
+    }
   }
 
   async getRuntimeStatus(): Promise<MomentumRuntimeStatus> {

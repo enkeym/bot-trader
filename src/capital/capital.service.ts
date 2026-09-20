@@ -56,6 +56,12 @@ export interface CapitalSnapshot {
   pnlPercent: number | null;
 }
 
+/** Итог записи в ledger: id нужен как ключ идемпотентности пересайза портфеля. */
+export interface CapitalEntryResult {
+  entryId: string;
+  summary: CapitalSummary;
+}
+
 export interface CapitalDeclarationPreview {
   /** null — ожидаемый банк недоступен, сравнивать введённую сумму не с чем. */
   classification: CapitalClassification | null;
@@ -241,9 +247,10 @@ export class CapitalService implements OnModuleInit, OnModuleDestroy {
     exchangeEquityUsdt: number | null;
     telegramId?: string;
     note?: string;
-  }): Promise<CapitalSummary> {
+  }): Promise<CapitalEntryResult> {
+    const entryId = randomUUID();
     await this.drizzle.db.insert(capitalLedger).values({
-      id: randomUUID(),
+      id: entryId,
       kind: p.kind,
       amountUsdt: Math.abs(p.amountUsdt).toFixed(8),
       declaredEquityUsdt: p.declaredUsdt.toFixed(8),
@@ -277,7 +284,7 @@ export class CapitalService implements OnModuleInit, OnModuleDestroy {
         this.log.warn(`twr reattribute: ${msg}`);
       }
     }
-    return summary;
+    return { entryId, summary };
   }
 
   /**

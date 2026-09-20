@@ -156,6 +156,25 @@ function point(p: {
   };
 }
 
+describe('CapitalService.recordEntry — результат записи', () => {
+  it('возвращает id вставленной строки ledger — ключ идемпотентности пересайза', async () => {
+    const tables = new Map<unknown, Row[]>([[capitalLedger, []]]);
+    const { service } = makeService(tables);
+
+    const out = await service.recordEntry({
+      kind: 'initial',
+      amountUsdt: 1000,
+      declaredUsdt: 1000,
+      exchangeEquityUsdt: null,
+    });
+
+    const rows = tables.get(capitalLedger) ?? [];
+    expect(rows).toHaveLength(1);
+    expect(out.entryId).toBe(rows[0].id);
+    expect(out.summary.netContributedUsdt).toBe(1000);
+  });
+});
+
 describe('CapitalService.recordEntry — поздний /bank после тика (HR-M7)', () => {
   it('точка уже с деньгами → поток относится к ней, TWR очищается от скачка', async () => {
     // Банк 1500, точка 1: 1500 (индекс 0.9). Перевод 1500 пришёл до тика,

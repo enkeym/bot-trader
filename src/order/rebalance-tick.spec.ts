@@ -1045,3 +1045,171 @@ describe('HR-M9 — срок ребаланса совпадает с ротац
     expect(scheduledAt(updated)).toBe(utcDayStart(Date.now()) + 14 * DAY);
   });
 });
+
+describe('HR-M9 п.6 — пересайз портфеля под новый банк', () => {
+  const LEDGER_ID = 'led-1';
+  const today = utcDayStart(Date.now());
+
+  /** Одна корзина A,B / E,F: при цене 100 и банке E нога = E/4 контрактов. */
+  const basketState = (over: Row = {}): Row =>
+    state({
+      shadowLongs: ['A_USDT', 'B_USDT'],
+      shadowShorts: ['E_USDT', 'F_USDT'],
+      shadowBasketAt: new Date(today - DAY),
+      nextRebalanceAt: new Date(today + 5 * DAY),
+      ...over,
+    });
+
+  const openPos = (
+    symbol: string,
+    side: 'long' | 'short',
+    contracts: number,
+  ): Row => ({
+    id: `p-${symbol}`,
+    symbol,
+    side,
+    contracts,
+    entryPrice: 100,
+    leverage: 3,
+    notionalUsdt: 100 * contracts,
+    marginUsdt: (100 * contracts) / 3,
+    liquidationPrice: null,
+    status: 'open',
+    openedAt: new Date(today - DAY),
+    fundingCollectedUsdt: 0,
+  });
+
+  /** Портфель на 2 контракта в ноге — собран под банк 800. */
+  const heldPortfolio = (): Row[] => [
+    openPos('A_USDT', 'long', 2),
+    openPos('B_USDT', 'long', 2),
+    openPos('E_USDT', 'short', 2),
+    openPos('F_USDT', 'short', 2),
+  ];
+
+  it('пополнение: доливает каждую ногу до размера под новый банк, не ранжируя заново', async () => {
+    const tables = new Map<unknown, Row[]>([
+      [botState, [basketState()]],
+      [futuresPosition, heldPortfolio()],
+      [strategyEquityDaily, []],
+    ]);
+    const { svc, futures, inserted, updated } = build({
+      tables,
+      expectedUsdt: 2000,
+    });
+
+    const out = await svc.resizeToEquity(LEDGER_ID);
+
+    expect(out.executed).toBe(true);
+    // 2000 / 4 ноги = 500 USDT = 5 контрактов; держим 2 → долить 3 в ту же сторону.
+    expect(out.plans).toHaveLength(4);
+    for (const plan of out.plans) {
+      expect(plan.action).toBe('open');
+      expect(plan.contracts).toBe(3);
+    }
+    expect(out.plans.find((p) => p.symbol === 'E_USDT')?.side).toBe('short');
+    expect(futures.submitOrder).toHaveBeenCalledWith(
+      expect.objectContaining({
+        clientOrderId: `rebal:resize:${LEDGER_ID}:A_USDT:open:long`,
+      }),
+    );
+    // Это не ребаланс: ранг не считается, точка кривой и буфер корзин не трогаются.
+    expect(futures.getKlines).not.toHaveBeenCalled();
+    expect(inserted.some((i) => i.table === strategyEquityDaily)).toBe(false);
+    expect(updated.some((u) => u.table === botState)).toBe(false);
+  });
+
+  it('вывод: закрывает часть каждой ноги, сторону не меняет', async () => {
+    const tables = new Map<unknown, Row[]>([
+      [botState, [basketState()]],
+      [futuresPosition, heldPortfolio()],
+      [strategyEquityDaily, []],
+    ]);
+    const { svc } = build({ tables, expectedUsdt: 400 });
+
+    const out = await svc.resizeToEquity(LEDGER_ID);
+
+    // 400 / 4 = 100 USDT = 1 контракт; держим 2 → закрыть 1.
+    expect(out.plans).toHaveLength(4);
+    for (const plan of out.plans) {
+      expect(plan.action).toBe('close');
+      expect(plan.contracts).toBe(1);
+    }
+    expect(out.plans.find((p) => p.symbol === 'A_USDT')?.side).toBe('long');
+  });
+
+  it('фильтр в кэше — ни одного ордера, причина in_cash', async () => {
+    const falling = [1.2, 1.1, 1.0].map((strategyIndex, i) => ({
+      id: `e${i}`,
+      date: new Date(today - (4 - i) * DAY),
+      equityUsdt: 1000,
+      strategyIndex,
+      twrIndex: 1,
+      netContributedUsdt: 1000,
+    }));
+    const tables = new Map<unknown, Row[]>([
+      [botState, [basketState({ filterInMarket: false })]],
+      [futuresPosition, []],
+      [strategyEquityDaily, falling],
+    ]);
+    const { svc, futures, auditLog } = build({ tables, expectedUsdt: 2000 });
+
+    const out = await svc.resizeToEquity(LEDGER_ID);
+
+    expect(out).toMatchObject({ executed: false, reason: 'in_cash' });
+    expect(futures.submitOrder).not.toHaveBeenCalled();
+    expect(auditLog).toHaveBeenCalledWith(
+      'info',
+      'resize_skipped',
+      expect.objectContaining({ reason: 'in_cash', ledgerEntryId: LEDGER_ID }),
+    );
+  });
+
+  it('нет цены по одной ноге — ни одного ордера, а не пересайз половины портфеля', async () => {
+    const tables = new Map<unknown, Row[]>([
+      [botState, [basketState()]],
+      [futuresPosition, heldPortfolio()],
+      [strategyEquityDaily, []],
+    ]);
+    const futures = makeFutures({
+      getTickers: jest.fn((symbols: string[]) =>
+        Promise.resolve({
+          ok: true,
+          tickers: new Map(
+            symbols
+              .filter((s) => s !== 'F_USDT')
+              .map((s) => [s, { symbol: s, lastPrice: 100, fairPrice: 100 }]),
+          ),
+        }),
+      ),
+    });
+    const { svc, auditLog } = build({ tables, futures, expectedUsdt: 2000 });
+
+    const out = await svc.resizeToEquity(LEDGER_ID);
+
+    expect(out).toMatchObject({ executed: false, reason: 'prices_incomplete' });
+    expect(futures.submitOrder).not.toHaveBeenCalled();
+    expect(auditLog).toHaveBeenCalledWith(
+      'warn',
+      'prices_incomplete',
+      expect.objectContaining({ stage: 'resize', missing: ['F_USDT'] }),
+    );
+  });
+
+  it('эквити недоступна (HR-M8) — ни одного ордера', async () => {
+    const tables = new Map<unknown, Row[]>([
+      [botState, [basketState()]],
+      [futuresPosition, heldPortfolio()],
+      [strategyEquityDaily, []],
+    ]);
+    const { svc, futures } = build({ tables, expectedUsdt: null });
+
+    const out = await svc.resizeToEquity(LEDGER_ID);
+
+    expect(out).toMatchObject({
+      executed: false,
+      reason: 'equity_unavailable',
+    });
+    expect(futures.submitOrder).not.toHaveBeenCalled();
+  });
+});

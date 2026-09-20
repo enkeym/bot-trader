@@ -33,6 +33,7 @@ import {
   bankCancelMessage,
   bankCommitMessage,
   bankDialogEnablesTrading,
+  bankDialogResizesPortfolio,
   bankPromptMessage,
   type BankDialogBotState,
   type BankPromptIntent,
@@ -886,7 +887,7 @@ export class TelegramService
     },
   ) {
     const uid = ctx.from?.id;
-    const summary = await this.capital.recordEntry({
+    const { entryId, summary } = await this.capital.recordEntry({
       kind: p.kind,
       amountUsdt: p.amountUsdt,
       declaredUsdt: p.declaredUsdt,
@@ -903,6 +904,12 @@ export class TelegramService
       await this.autoTrade.rememberNotifyChat(p.chatId);
     }
 
+    // Деньги пришли/ушли — портфель пересобирается под новый банк сразу, а не
+    // через транш (HR-M9 п.6). Итог — в том же сообщении с клавиатурой (HR-8).
+    const resize = bankDialogResizesPortfolio(p.intent, p.kind)
+      ? await this.autoTrade.applyCapitalChange(entryId)
+      : null;
+
     await ctx.reply(
       bankCommitMessage({
         intent: p.intent,
@@ -914,6 +921,7 @@ export class TelegramService
         amountUsdt: p.amountUsdt,
         netContributedUsdt: summary.netContributedUsdt,
         minWorkingBankUsdt: this.autoTrade.minWorkingBankUsdt,
+        resize,
       }),
       { reply_markup: await this.mainKeyboardForUser(ctx) },
     );

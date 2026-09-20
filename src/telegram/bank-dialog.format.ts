@@ -1,3 +1,7 @@
+import type {
+  CapitalChangeOutcome,
+  CapitalChangeSkipReason,
+} from '../autotrade/momentum-auto-trade.service';
 import type { CapitalEntryKind } from '../capital/capital-ledger.util';
 
 /**
@@ -37,6 +41,48 @@ function fmtUsd(n: number): string {
  */
 export function bankDialogEnablesTrading(intent: BankPromptIntent): boolean {
   return intent === 'start';
+}
+
+/**
+ * Пересобирать ли размер портфеля сразу после записи (HR-M9 п.6). Только
+ * реальное движение денег у РАБОТАЮЩЕГО бота: сверка и стартовый банк денег не
+ * двигают, а при запуске состав всё равно строит первый тик — пересайз до него
+ * открыл бы позиции по буферу корзин, который выключенный бот не ротировал.
+ */
+export function bankDialogResizesPortfolio(
+  intent: BankPromptIntent,
+  kind: CapitalEntryKind,
+): boolean {
+  return (
+    intent === 'reconcile' && (kind === 'deposit' || kind === 'withdrawal')
+  );
+}
+
+/** Строка про пересайз в итоговом сообщении записи банка. */
+export function resizeOutcomeLine(outcome: CapitalChangeOutcome): string {
+  if (outcome.applied) {
+    return outcome.orders > 0
+      ? `🔁 Портфель пересобран под новый банк: ${outcome.orders} ордеров, гросс ${fmtUsd(outcome.grossUsdt)} USDT.`
+      : '🔁 Портфель уже соответствует новому банку — ордеров не потребовалось.';
+  }
+  const why: Record<CapitalChangeSkipReason, string> = {
+    autotrade_off: 'бот выключен.',
+    blocked: 'бот заблокирован аварийным стопом.',
+    tick_running:
+      'дневной тик ещё идёт — новый размер подхватит ближайший ребаланс.',
+    rebalance_due: 'ребаланс уже на ближайшем тике — он учтёт новый банк сам.',
+    in_cash:
+      'фильтр в кэше, позиций нет — размер применится при возврате в рынок.',
+    no_baskets:
+      'корзин ещё нет — первый ребаланс соберёт портфель под новый банк.',
+    equity_unavailable:
+      'эквити сейчас недоступна — повторите пересверку позже или дождитесь ребаланса.',
+    prices_incomplete:
+      'нет цен по всем ногам — повторите пересверку позже или дождитесь ребаланса.',
+    failed: 'ошибка исполнения, подробности в аудите — проверьте позиции.',
+  };
+  const reason = outcome.reason ? why[outcome.reason] : 'причина не указана.';
+  return `⏸ Портфель не пересобирался: ${reason}`;
 }
 
 /** Приглашение ввести сумму. */
@@ -115,6 +161,8 @@ export function bankCommitMessage(p: {
   netContributedUsdt: number;
   /** Ниже него портфель не собирается целиком (docs/STRATEGY.md §1); 0 — не проверять. */
   minWorkingBankUsdt: number;
+  /** Итог пересайза портфеля; null — не запускался (см. bankDialogResizesPortfolio). */
+  resize?: CapitalChangeOutcome | null;
 }): string {
   const head: Record<CapitalEntryKind, string> = {
     initial: `✅ Стартовый банк: ${fmtUsd(p.declaredUsdt)} USDT`,
@@ -136,6 +184,8 @@ export function bankCommitMessage(p: {
         `нужно ≈ ${fmtUsd(p.minWorkingBankUsdt)} USDT на все ноги при текущем универсуме и гроссе.`,
     );
   }
+
+  if (p.resize) lines.push('', resizeOutcomeLine(p.resize));
 
   lines.push('');
   if (p.intent === 'start') {
