@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { and, desc, eq, isNotNull } from 'drizzle-orm';
+import { and, desc, eq } from 'drizzle-orm';
 import { randomUUID } from 'crypto';
 import { AuditService } from '../audit/audit.service';
 import { FuturesExecutionMode } from '../config/env.validation';
@@ -83,6 +83,11 @@ const KLINE_RETRY_DELAY_MS = 3_000;
  * проверена parity-тестами.
  */
 const LEG_MIN_COVERAGE = 0.75;
+/**
+ * Сколько последних точек кривой просматривать в поисках пропусков для дозаполнения:
+ * заведомо шире окна свечей `loadDailyCloses`, глубже всё равно нечем считать.
+ */
+const SHADOW_BACKFILL_MAX_ROWS = 40;
 
 /** Строка состояния бота — тип берём из схемы, чтобы не разъехаться с ней. */
 type BotStateRow = typeof botState.$inferSelect;
@@ -535,53 +540,21 @@ export class RebalanceService {
     const pendingCost = state?.shadowPendingCost ?? 0;
 
     const asOfMs = date.getTime();
-    const prevDayMs = asOfMs - DAY_MS;
-    const legReturn = (symbols: string[]): number | null => {
-      let sum = 0;
-      let n = 0;
-      for (const symbol of symbols) {
-        const byDay = closes.get(symbol);
-        const now = byDay?.get(asOfMs);
-        const past = byDay?.get(prevDayMs);
-        if (now == null || past == null || past <= 0) continue;
-        sum += now / past - 1;
-        n += 1;
-      }
-      // Ретёрн по паре доехавших имён — не ретёрн корзины. Ниже порога покрытия
-      // честнее сказать «не знаю», чем подставить число, которое выглядит как
-      // измерение (см. dailyRet ниже).
-      return n >= Math.ceil(symbols.length * LEG_MIN_COVERAGE) && n > 0
-        ? sum / n
-        : null;
-    };
-
-    // Долларно-нейтральный ретёрн за прошедший день, усреднённый по ВСЕМ живым
-    // корзинам (транши весят поровну — HR-M9). Комиссия смены корзины была
-    // отложена с прошлого ребаланса (в оракуле она относится к отрезку,
-    // начинающемуся в день ребаланса).
-    let sum = 0;
-    let covered = 0;
-    for (const b of baskets) {
-      const lr = legReturn(b.longs);
-      const sr = legReturn(b.shorts);
-      // Данных хватило не по всем корзинам — среднее по оставшимся считать
-      // нельзя: это молча поменяет вес транша (HR-M8, «нет данных ≠ ноль»).
-      if (lr == null || sr == null) {
-        covered = -1;
-        break;
-      }
-      sum += 0.5 * lr - 0.5 * sr;
-      covered += 1;
-    }
-
+    // Комиссия смены корзины была отложена с прошлого ребаланса (в оракуле она
+    // относится к отрезку, начинающемуся в день ребаланса).
+    //
     // null, а НЕ 0: раньше нехватка цен записывалась как «день без движения».
     // В просадке это систематически завышало кривую (реальные −1.6% и −2.0%
     // ушли в 0.000% 13 и 19 августа 2026), а crash-фильтр решает именно по ней —
     // то есть предохранитель молча получал приукрашенный вход. Формула верна,
     // ломался ВХОД: parity-тесты такое не ловят (HR-M6).
-    const dailyRet = covered > 0 ? sum / covered - pendingCost : null;
+    const rawRet = this.basketsDailyReturn(closes, baskets, asOfMs);
+    const dailyRet = rawRet == null ? null : rawRet - pendingCost;
 
-    const prevIndex = await this.lastStrategyIndex();
+    // Пропущенные ранее дни дозаполняем ДО сегодняшней точки: иначе сегодняшний
+    // ретёрн прицепится к индексу позавчерашнего дня, и вчерашнее движение
+    // рынка исчезнет из кривой навсегда.
+    const prevIndex = await this.backfillShadowGaps(closes, baskets, asOfMs);
     const index = alreadyRecordedToday
       ? ((await this.strategyIndexFor(date)) ?? prevIndex)
       : dailyRet == null
@@ -655,6 +628,122 @@ export class RebalanceService {
     const withToday =
       alreadyRecordedToday || index == null ? series : [...series, index];
     return { index, series: withToday };
+  }
+
+  /**
+   * Долларно-нейтральный ретёрн корзин за день `dayMs` (от закрытия
+   * предыдущего дня к закрытию этого), усреднённый по ВСЕМ переданным
+   * корзинам (транши весят поровну — HR-M9). null — данных не хватило хотя бы по
+   * одной ноге одной корзины: среднее по оставшимся молча поменяло бы вес
+   * транша (HR-M8, «нет данных ≠ ноль»).
+   */
+  private basketsDailyReturn(
+    closes: Map<string, Map<number, number>>,
+    baskets: StoredBasket[],
+    dayMs: number,
+  ): number | null {
+    const prevDayMs = dayMs - DAY_MS;
+    const legReturn = (symbols: string[]): number | null => {
+      let sum = 0;
+      let n = 0;
+      for (const symbol of symbols) {
+        const byDay = closes.get(symbol);
+        const now = byDay?.get(dayMs);
+        const past = byDay?.get(prevDayMs);
+        if (now == null || past == null || past <= 0) continue;
+        sum += now / past - 1;
+        n += 1;
+      }
+      // Ретёрн по паре доехавших имён — не ретёрн корзины. Ниже порога покрытия
+      // честнее сказать «не знаю», чем подставить число, которое выглядит как
+      // измерение.
+      return n >= Math.ceil(symbols.length * LEG_MIN_COVERAGE) && n > 0
+        ? sum / n
+        : null;
+    };
+
+    let sum = 0;
+    let covered = 0;
+    for (const b of baskets) {
+      const lr = legReturn(b.longs);
+      const sr = legReturn(b.shorts);
+      if (lr == null || sr == null) return null;
+      sum += 0.5 * lr - 0.5 * sr;
+      covered += 1;
+    }
+    return covered > 0 ? sum / covered : null;
+  }
+
+  /**
+   * Дозаполнение пропущенных дней теневой кривой (HR-M8). День без цен пишется
+   * с `strategyIndex = null`; без дозаполнения его ретёрн терялся навсегда:
+   * следующий тик цеплял свой ретёрн к последнему непустому индексу, и день, в
+   * который рынок двигался, выпадал из входа crash-фильтра. Окно `loadDailyCloses`
+   * (lookback + 5 дней) содержит обе даты пропуска, поэтому ретёрн считается
+   * постфактум — по корзинам, которые держались в тот день (`atMs` строго раньше
+   * дня: корзина, заведённая в сам день пропуска, его ретёрн ещё не несла).
+   * Вытесненную в тот день корзину буфер уже не хранит — среднее берётся по
+   * оставшимся, и событие фиксирует `basketCount`. Комиссия смены корзины
+   * (`shadowPendingCost`) сюда не входит: долг гасится первым живым ретёрном тика,
+   * как и раньше.
+   *
+   * Пропуски — подряд идущие пустые точки сразу после последнего непустого индекса,
+   * заполняются цепочкой по возрастанию даты. Первый невосстановимый день обрывает
+   * цепочку: заполнить следующий через дыру нельзя. Первая точка кривой пуста по
+   * замыслу (индекс стартует с 1.0 со следующего дня) — без непустого индекса перед
+   * ней дозаполнять нечего.
+   *
+   * Возвращает последний известный индекс после дозаполнения — то, к чему цепляется
+   * сегодняшний ретёрн.
+   */
+  private async backfillShadowGaps(
+    closes: Map<string, Map<number, number>>,
+    baskets: StoredBasket[],
+    todayMs: number,
+  ): Promise<number | null> {
+    const rows = await this.drizzle.db
+      .select({
+        id: strategyEquityDaily.id,
+        date: strategyEquityDaily.date,
+        strategyIndex: strategyEquityDaily.strategyIndex,
+      })
+      .from(strategyEquityDaily)
+      .orderBy(desc(strategyEquityDaily.date))
+      .limit(SHADOW_BACKFILL_MAX_ROWS);
+
+    const gaps: Array<{ id: string; dayMs: number }> = [];
+    let index: number | null = null;
+    for (const r of rows) {
+      const dayMs = utcDayStart(r.date.getTime());
+      if (dayMs >= todayMs) continue;
+      if (r.strategyIndex != null) {
+        index = r.strategyIndex;
+        break;
+      }
+      gaps.push({ id: r.id, dayMs });
+    }
+    if (index == null) return null;
+
+    for (const gap of gaps.reverse()) {
+      const held = baskets.filter((b) => utcDayStart(b.atMs) < gap.dayMs);
+      const ret =
+        held.length > 0
+          ? this.basketsDailyReturn(closes, held, gap.dayMs)
+          : null;
+      if (ret == null) break;
+      index = index * (1 + ret);
+      await this.drizzle.db
+        .update(strategyEquityDaily)
+        .set({ strategyIndex: index })
+        .where(eq(strategyEquityDaily.id, gap.id));
+      await this.audit.log('info', 'shadow_return_backfilled', {
+        date: new Date(gap.dayMs).toISOString().slice(0, 10),
+        dailyRet: ret,
+        basketCount: held.length,
+        strategyIndex: index,
+      });
+    }
+    return index;
   }
 
   /**
@@ -1192,6 +1281,10 @@ export class RebalanceService {
    * раз заново — натурально растёт/падает вместе с бумажными сделками, а не
    * замораживается на первом значении (именно это было причиной, почему
    * crash-фильтр и circuit breaker были в PAPER мёртвы — исправлено 2026-07-25).
+   *
+   * `expectedUsdt = null` — цены пришли не по всем ногам (HR-M8): эквити
+   * недоступна, точка кривой не пишется. Частичная сумма выглядела бы как
+   * однодневный провал TWR и могла бы дёрнуть circuit breaker.
    */
   private async resolveEquityUsdt(): Promise<number | null> {
     const assets = await this.futures.getAssets();
@@ -1206,7 +1299,9 @@ export class RebalanceService {
     }
     const snap = await this.capital.getSnapshot();
     if (snap.summary.entryCount === 0) return null;
-    return snap.expectedUsdt > 0 ? snap.expectedUsdt : null;
+    return snap.expectedUsdt != null && snap.expectedUsdt > 0
+      ? snap.expectedUsdt
+      : null;
   }
 
   /**
@@ -1225,22 +1320,6 @@ export class RebalanceService {
       .map((r) => r.strategyIndex)
       .filter((x): x is number => x != null)
       .reverse();
-  }
-
-  /**
-   * Последнее ИЗВЕСТНОЕ значение теневого индекса; null — кривой ещё нет.
-   * Берём не «последнюю строку», а последнюю с непустым индексом: день, где цен
-   * не хватило, пишется с `strategyIndex = null`, и остановка на нём вернула бы
-   * null → цепочка перезапустилась бы с 1.0, обнулив всю историю кривой.
-   */
-  private async lastStrategyIndex(): Promise<number | null> {
-    const rows = await this.drizzle.db
-      .select({ strategyIndex: strategyEquityDaily.strategyIndex })
-      .from(strategyEquityDaily)
-      .where(isNotNull(strategyEquityDaily.strategyIndex))
-      .orderBy(desc(strategyEquityDaily.date))
-      .limit(1);
-    return rows[0]?.strategyIndex ?? null;
   }
 
   /** Индекс за конкретный день (повторный тик читает уже записанное, F6). */

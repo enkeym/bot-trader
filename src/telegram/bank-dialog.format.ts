@@ -46,7 +46,8 @@ export function bankPromptMessage(p: {
   /** Эквити с биржи; null — нет ключей или биржа молчит. */
   equityUsdt: number | null;
   netContributedUsdt: number;
-  expectedUsdt: number;
+  /** null — цены не по всем ногам, ожидаемый банк не посчитан (HR-M8). */
+  expectedUsdt: number | null;
   hasPriorEntries: boolean;
 }): string {
   const lines: string[] = [];
@@ -73,7 +74,11 @@ export function bankPromptMessage(p: {
   );
   lines.push(
     p.hasPriorEntries
-      ? `Вложено ранее: ${fmtUsd(p.netContributedUsdt)} USDT · ожидаемый банк: ${fmtUsd(p.expectedUsdt)} USDT`
+      ? `Вложено ранее: ${fmtUsd(p.netContributedUsdt)} USDT · ожидаемый банк: ${
+          p.expectedUsdt != null
+            ? `${fmtUsd(p.expectedUsdt)} USDT`
+            : 'недоступен (нет цен по открытым позициям)'
+        }`
       : 'Это первая запись — она станет точкой отсчёта прибыли.',
   );
   lines.push('', 'Пришлите число сообщением. Отмена — /cancel');

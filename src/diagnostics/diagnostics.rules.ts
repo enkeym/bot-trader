@@ -154,7 +154,9 @@ function bankBaseUsdt(s: DiagnosticsSnapshot): number | null {
   if (s.capital.equityUsdt != null && s.capital.equityUsdt > 0) {
     return s.capital.equityUsdt;
   }
-  return s.capital.expectedUsdt > 0 ? s.capital.expectedUsdt : null;
+  return s.capital.expectedUsdt != null && s.capital.expectedUsdt > 0
+    ? s.capital.expectedUsdt
+    : null;
 }
 
 /** Тик обязан идти, пока есть что защищать ИЛИ пока торговля разрешена (HR-4). */
@@ -1021,7 +1023,14 @@ const bankNotInitialized: Rule = (s) => {
 
 const equityDrift: Rule = (s) => {
   const { equityUsdt, expectedUsdt, entryCount } = s.capital;
-  if (equityUsdt == null || entryCount === 0 || expectedUsdt <= 0) return null;
+  if (
+    equityUsdt == null ||
+    entryCount === 0 ||
+    expectedUsdt == null ||
+    expectedUsdt <= 0
+  ) {
+    return null;
+  }
   const diff = Math.abs(equityUsdt - expectedUsdt);
   const tolerance = Math.max(
     (expectedUsdt * EQUITY_DRIFT_PERCENT) / 100,
