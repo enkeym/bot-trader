@@ -13,3 +13,11 @@
    перестанет находить проблему, показывая «всё корректно». Целевые события
    momentum: `rebalance_executed, position_opened, position_closed,
    crash_filter_flip, equity_snapshot, circuit_breaker`.
+3. **Поля `meta`, по которым решают правила дебага** (`diagnostics.rules.ts`),
+   — тоже контракт: `crash_filter_flip.{to, lane, lanesInMarket}` и
+   `portfolio_resized.{resizeReason: 'crash_filter_flip' | 'bank_change', lanes}`
+   сверяются попарно правилом `lane_flip_without_resize` (флип части траншей в
+   кэш без пересайза тем же днём = HR-4 нарушен); `lane_curves_unavailable`
+   читается как «фильтр стоит на общей кривой». Переименовал поле или изменил
+   `lanesInMarket` на что-то, кроме числа лейнов в рынке ПОСЛЕ флипа, — правило
+   молча перестанет находить пары.

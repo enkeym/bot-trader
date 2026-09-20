@@ -19,7 +19,11 @@ export interface ReportPosition {
 export interface PortfolioReportInput {
   state: 'ON' | 'OFF' | 'BLOCKED';
   blockReason: string | null;
+  /** Сводка: в рынке хотя бы один транш (HR-M12 п.4). */
   inMarket: boolean;
+  /** Сколько траншей в рынке по своим кривым из `tranches`; при `tranches = 1` — прежний текст «в рынке / в кэше». */
+  lanesInMarket: number;
+  tranches: number;
   equityUsdt: number | null;
   equityMa: number | null;
   peakEquityUsdt: number | null;
@@ -114,7 +118,7 @@ export function formatPortfolioReport(p: PortfolioReportInput): string {
 
   lines.push('');
   lines.push(
-    `🛡 Crash-фильтр: ${p.inMarket ? 'в рынке' : 'в кэше'}` +
+    `🛡 Crash-фильтр: ${filterState(p)}` +
       (p.equityMa != null ? ` · SMA эквити ${fmt(p.equityMa)}` : ''),
   );
   lines.push(`🔁 Ребаланс: ${rebalanceEta(p.nextRebalanceAt, p.now)}`);
@@ -272,6 +276,18 @@ function stateLine(p: PortfolioReportInput): string {
   return p.inMarket
     ? '▶️ Работает · в рынке'
     : '▶️ Работает · фильтр в кэше (позиций нет)';
+}
+
+/**
+ * Фильтр решает по кривой КАЖДОГО транша (HR-M12), поэтому «в рынке» — это
+ * доля: транш в кэше при остальных в рынке — штатное состояние, а не сбой, и
+ * портфель в это время меньше полного. Один транш — прежний текст.
+ */
+function filterState(p: PortfolioReportInput): string {
+  if (p.tranches <= 1) return p.inMarket ? 'в рынке' : 'в кэше';
+  return p.lanesInMarket > 0
+    ? `в рынке ${p.lanesInMarket} из ${p.tranches} траншей`
+    : `в кэше (0 из ${p.tranches} траншей)`;
 }
 
 /**

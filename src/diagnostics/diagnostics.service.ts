@@ -11,6 +11,7 @@ import {
   rebalanceLog,
   strategyEquityDaily,
 } from '../drizzle/schema';
+import { asFlagVector } from '../order/rebalance.service';
 import {
   TradeExportService,
   type TradeExportBundle,
@@ -54,6 +55,10 @@ const WATCHED_ACTIONS = [
   'resize_failed',
   'prices_incomplete',
   'shadow_return_unavailable',
+  // HR-M12: фильтр стоит на общей кривой, пока лейн-кривые не набрали окно;
+  // пересайз после флипа одного лейна — доказательство, что выход не ждал ребаланса (HR-4).
+  'lane_curves_unavailable',
+  'portfolio_resized',
 ];
 
 /** Файл выгрузки: секции, которые всегда идут вместе с находками. */
@@ -202,6 +207,9 @@ export class DiagnosticsService {
       .map((r) => r.twrIndex)
       .filter((x): x is number => x != null && x > 0);
 
+    const tranches = Math.max(1, this.cfgNum('momentum.tranches', 5));
+    const filterInMarket = state?.filterInMarket ?? true;
+
     return {
       nowMs,
       executionMode:
@@ -213,7 +221,7 @@ export class DiagnosticsService {
         lookbackDays: this.cfgNum('momentum.lookbackDays', 21),
         quantile: this.cfgNum('momentum.quantile', 0.33),
         rebalanceDays: this.cfgNum('momentum.rebalanceDays', 14),
-        tranches: this.cfgNum('momentum.tranches', 3),
+        tranches,
         equityMaDays: this.cfgNum('momentum.equityMaDays', 30),
         filterFloor: this.cfgNum('momentum.filterFloor', 0),
         grossExposure: this.cfgNum('momentum.grossExposure', 1),
@@ -230,7 +238,13 @@ export class DiagnosticsService {
         exists: state != null,
         autoTradeEnabled: state?.autoTradeEnabled ?? false,
         blockedReason: state?.blockedReason ?? null,
-        filterInMarket: state?.filterInMarket ?? true,
+        filterInMarket,
+        // То же чтение вектора, что у тика и `/stats`: пустой лейн берёт сводку.
+        lanesInMarket: asFlagVector(
+          state?.laneFilterInMarket,
+          tranches,
+          filterInMarket,
+        ).filter(Boolean).length,
         nextRebalanceAtMs: state?.nextRebalanceAt?.getTime() ?? null,
         shadowBasketAtMs: state?.shadowBasketAt?.getTime() ?? null,
         shadowLegs:
@@ -242,6 +256,7 @@ export class DiagnosticsService {
         equityUsdt: r.equityUsdt,
         equityMa: r.equityMa,
         strategyIndex: r.strategyIndex,
+        laneIndexes: laneIndexesOf(r.laneIndexes),
         twrIndex: r.twrIndex,
         inMarket: r.inMarket,
       })),
@@ -337,6 +352,18 @@ export class DiagnosticsService {
       rebalances,
     };
   }
+}
+
+/**
+ * Лейн-кривые из jsonb. Не массив — строка старше перехода (`null`); внутри
+ * массива всё, что не число, остаётся `null`: правила считают пропуски, и подмена
+ * пропуска числом спрятала бы ровно то, что они ищут (HR-M8).
+ */
+function laneIndexesOf(raw: unknown): (number | null)[] | null {
+  if (!Array.isArray(raw)) return null;
+  return raw.map((x: unknown) =>
+    typeof x === 'number' && Number.isFinite(x) ? x : null,
+  );
 }
 
 /** Длина jsonb-массива символов; всё, что не массив строк, считается пустым. */

@@ -1511,4 +1511,62 @@ describe('HR-M12 — crash-фильтр решает по кривой КАЖД�
       expect.anything(),
     );
   });
+
+  it('на прогреве буфера долг лейна списывается один раз, а не за каждый день ребаланса', async () => {
+    // Вчера завели корзину лейна 0 и отложили её комиссию; сегодня буфер всё
+    // ещё не полон (1 из 3), тик снова идёт в ветку ребаланса и заводит лейн 1.
+    // Долг лейна 0 уже вычтен из его сегодняшнего ретёрна — в сохранённом
+    // векторе он обязан обнулиться, иначе завтра лейн заплатит ту же комиссию
+    // второй раз (найдено бэкфиллом шага 8: реплей не сходился с прод-кривой).
+    const laneFee = 2 * (0.06 / 100);
+    const tables = new Map<unknown, Row[]>([
+      [
+        botState,
+        [
+          state({
+            baskets: [
+              {
+                longs: ['A_USDT'],
+                shorts: ['F_USDT'],
+                atMs: today - 2 * DAY,
+                lane: 0,
+              },
+            ],
+            laneFilterInMarket: [true, true, true],
+            lanePendingCost: [laneFee, 0, 0],
+            shadowPendingCost: laneFee / 3,
+          }),
+        ],
+      ],
+      [
+        strategyEquityDaily,
+        curve(
+          RISING,
+          RISING.map((r) => [r, null, null]),
+        ),
+      ],
+      [futuresPosition, []],
+    ]);
+    const futures = futuresWithDrifts({
+      A_USDT: 0.02,
+      F_USDT: -0.02,
+      B_USDT: 0.01,
+      E_USDT: -0.01,
+    });
+    const { svc } = build({
+      tables,
+      futures,
+      config: makeConfig({ 'momentum.tranches': 3 }),
+    });
+
+    await svc.dailyEquityUpdate();
+
+    const saved = tables.get(botState)?.[0];
+    expect(saved?.baskets).toHaveLength(2);
+    const lanePending = saved?.lanePendingCost as number[];
+    // Лейн 0 — погашен; новый лейн 1 — полная ставка смены корзины (2 из 2 ног).
+    expect(lanePending[0]).toBe(0);
+    expect(lanePending[1]).toBeCloseTo(laneFee, 12);
+    expect(lanePending[2]).toBe(0);
+  });
 });

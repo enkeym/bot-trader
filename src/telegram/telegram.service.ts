@@ -545,6 +545,8 @@ export class TelegramService
       state: status.state,
       blockReason: status.blockReason,
       inMarket: status.inMarket,
+      lanesInMarket: momentum.lanesInMarket,
+      tranches: momentum.tranches,
       equityUsdt: this.reportEquityUsdt(snapshot),
       equityMa: momentum.equityMa,
       peakEquityUsdt: momentum.peakEquityUsdt,

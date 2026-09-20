@@ -49,8 +49,14 @@ export interface EquityDaySnap {
   createdAtMs: number;
   equityUsdt: number;
   equityMa: number | null;
-  /** Сырая кривая стратегии — вход crash-фильтра (HR-M6). */
+  /** Сырая кривая стратегии — бленд по корзинам (HR-M6). */
   strategyIndex: number | null;
+  /**
+   * Сырые кривые КАЖДОГО лейна — настоящий вход crash-фильтра (HR-M12).
+   * Элемент `null` — у лейна не было дня (нехватка цен или корзина ещё не
+   * заведена); `null` целиком — строка старше перехода на лейн-кривые.
+   */
+  laneIndexes: (number | null)[] | null;
   /** Кривая, очищенная от вводов/выводов — вход circuit breaker (HR-M7). */
   twrIndex: number | null;
   inMarket: boolean;
@@ -103,7 +109,10 @@ export interface BotStateSnap {
   exists: boolean;
   autoTradeEnabled: boolean;
   blockedReason: string | null;
+  /** Сводка: в рынке хотя бы один транш (HR-M12 п.4). */
   filterInMarket: boolean;
+  /** Сколько траншей в рынке по своим кривым (из `params.tranches`). */
+  lanesInMarket: number;
   nextRebalanceAtMs: number | null;
   shadowBasketAtMs: number | null;
   /** Сколько символов в теневой корзине (лонги + шорты). */
@@ -146,6 +155,9 @@ export interface DiagnosticsSummary {
   state: 'ON' | 'OFF' | 'BLOCKED';
   blockedReason: string | null;
   inMarket: boolean;
+  /** «В рынке N из M траншей» — шапка читается так же, как `/stats`. */
+  lanesInMarket: number;
+  tranches: number;
   equityUsdt: number | null;
   netContributedUsdt: number;
   openPositions: number;
