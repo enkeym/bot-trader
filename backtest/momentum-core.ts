@@ -206,3 +206,70 @@ export function equityFilterCore(
   }
   return out;
 }
+
+/**
+ * Экспозиция ОДНОЙ сырой кривой по дням — то же правило, что внутри
+ * `equityFilterCore`, но выданное наружу: пер-траншевому фильтру нужны сами
+ * экспозиции (их пишет прод, по ним считается оборот флипов), а не только
+ * готовый ретёрн. `equityFilterCore` остаётся точкой сверки: произведение
+ * экспозиции на ретёрн обязано давать его ряд день в день.
+ */
+export function exposureCore(
+  rets: DailyRet[],
+  maLen: number,
+  floor: number,
+): number[] {
+  const out: number[] = [];
+  const eqS: number[] = [];
+  let eq = 1;
+  for (let i = 0; i < rets.length; i += 1) {
+    let exp = 1;
+    if (i >= maLen) {
+      const ma = eqS.slice(i - maLen, i).reduce((s, x) => s + x, 0) / maLen;
+      exp = eqS[i - 1] > ma ? 1 : floor;
+    }
+    out.push(exp);
+    eq *= 1 + rets[i].r;
+    eqS.push(eq);
+  }
+  return out;
+}
+
+export interface LaneFilterResult {
+  /** Ретёрн портфеля: сумма лейнов с их экспозициями, каждый весом 1/N. */
+  rets: DailyRet[];
+  /** Экспозиция каждого лейна по дням — ряд на лейн, в порядке входа. */
+  exposures: number[][];
+}
+
+/**
+ * Фильтр краха НА КАЖДЫЙ ТРАНШ (`docs/STRATEGY_TRANCHE_FILTER_PLAN.md`):
+ * лейн решает «в рынке / в кэше» по СВОЕЙ сырой кривой, портфель складывается
+ * из лейнов с их собственными экспозициями.
+ *
+ * Отличие от `equityFilterCore` по бленду — не косметическое: блендованная
+ * кривая усредняет просадку лейнов и выводит из рынка либо всё сразу, либо
+ * ничего, тогда как здесь в кэш уходит именно тот транш, чья корзина сыпется.
+ *
+ * `lanes.length === 1` обязан давать ровно `equityFilterCore` — это тот же
+ * инвариант, что `MOM_TRANCHES=1` у прода (HR-M9 п.4).
+ *
+ * Издержек флипа тут нет: вход фильтра — СЫРАЯ кривая лейна (HR-M6), а
+ * комиссия за выход в кэш платится на бирже и живёт в эквити счёта, не в ней.
+ * Бэктест считает эту комиссию отдельно, поверх `exposures`.
+ */
+export function laneFilterCore(
+  lanes: DailyRet[][],
+  maLen: number,
+  floor: number,
+): LaneFilterResult {
+  const exposures = lanes.map((lane) => exposureCore(lane, maLen, floor));
+  const n = lanes.length;
+  const rets: DailyRet[] = [];
+  for (let i = 0; i < lanes[0].length; i += 1) {
+    let r = 0;
+    for (let j = 0; j < n; j += 1) r += (exposures[j][i] * lanes[j][i].r) / n;
+    rets.push({ t: lanes[0][i].t, r });
+  }
+  return { rets, exposures };
+}

@@ -1,6 +1,6 @@
 # План: crash-фильтр на каждый транш (вариант B)
 
-Статус: **шаг 1 пройдён** (гейт зелёный, выбрано N = 5), создан 2026-09-20.
+Статус: **шаги 1–2 закрыты** (гейт зелёный, выбрано N = 5), создан 2026-09-20.
 Рассчитан на несколько сессий — это
 рабочий документ, а не история. Закончил шаг — пометь его `[x]` и допиши, чем
 проверил.
@@ -155,10 +155,14 @@
    (`phaseSet`, `blend`, `median`, `percentile`, `mulberry32`, `bootstrapPath`)
    переехали в `momentum-detailed.ts`, копии из `momentum-tranches.ts` и
    `momentum-montecarlo.ts` удалены. **Выбрано N = 5.** Числа — в журнале.
-2. **[ ] Reference-ядро.** В `backtest/momentum-core.ts` — `laneFilterCore`
+2. **[x] Reference-ядро.** В `backtest/momentum-core.ts` — `laneFilterCore`
    (N сырых серий → N экспозиций → блендованный ретёрн), рядом с
    `equityFilterCore`. BT-скрипты шага 1 переводятся на него, чтобы прод потом
    сверялся с тем же кодом, что печатал числа.
+   Сделано 2026-09-20: `laneFilterCore` + `exposureCore` в `momentum-core.ts`
+   (старые функции не тронуты), `momentum-tranche-filter.ts` считает вариант B
+   только через них и проверяет инвариант «один лейн ≡ `equityFilterCore`»
+   на каждом прогоне; строка в `docs/links/parity.md`.
 3. **[ ] Схема и миграция `0016`.** Аддитивно: `strategyEquityDaily.laneIndexes
    jsonb` (сырые индексы лейнов, элемент может быть `null`) и `laneExposure
    jsonb`; `botState.laneFilterInMarket jsonb`, `botState.lanePendingCost jsonb`;
@@ -240,3 +244,8 @@
   только при банке ≈**1600 USDT** (верхняя оценка — на бирже позиция нетто и
   крупнее слайса). Меньше этого банка выбор придётся пересмотреть на N = 3
   с учётом того, что его запас до лимита практически нулевой.
+- 2026-09-20 — **шаг 2 закрыт.** `laneFilterCore`/`exposureCore` в оракуле рядом с
+  `equityFilterCore`, скрипт шага 1 считает вариант B только через них.
+  Проверено: вывод гейта до и после перевода совпал символ в символ (`diff`
+  двух прогонов пуст), `npx jest src/strategy` — 34 зелёных, `npx tsc --noEmit`
+  и eslint чисто.
