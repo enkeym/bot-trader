@@ -34,9 +34,12 @@ export interface MomentumStatus {
   autoTradeEnabled: boolean;
   blockedReason: string | null;
   inMarket: boolean;
+  /** Последняя точка дневной кривой — до сегодняшних движений денег. */
   equityUsdt: number | null;
   equityMa: number | null;
+  /** Пик TWR-индекса, пересчитанный в USDT при текущем капитале (HR-M7). */
   peakEquityUsdt: number | null;
+  /** Просадка TWR-индекса от пика — та же, что видит circuit breaker. */
   drawdownPercent: number | null;
   openPositions: number;
   nextRebalanceAt: Date | null;
@@ -331,7 +334,7 @@ export class MomentumAutoTradeService implements OnModuleInit {
   }
 
   async getStatus(): Promise<MomentumStatus> {
-    const [state, lastEquity, peak, openPositions] = await Promise.all([
+    const [state, lastEquity, openPositions] = await Promise.all([
       this.readState(),
       this.drizzle.db
         .select()
@@ -339,21 +342,28 @@ export class MomentumAutoTradeService implements OnModuleInit {
         .orderBy(desc(strategyEquityDaily.date))
         .limit(1)
         .then((r) => r[0] ?? null),
-      this.peakEquityUsdt(),
       this.countOpenPositions(),
     ]);
     const equityUsdt = lastEquity?.equityUsdt ?? null;
-    const drawdownPercent =
-      peak != null && peak > 0 && equityUsdt != null
-        ? ((peak - equityUsdt) / peak) * 100
-        : null;
+    // Просадка и пик — по TWR-индексу, ровно как у circuit breaker'а (HR-M7):
+    // по сырой USDT-кривой пополнение банка на следующий день становилось бы
+    // новым «пиком», а вывод — «просадкой» и запретом вывода в `/withdraw`.
+    // Пик показываем в сегодняшних деньгах: эквити × пик/текущий — сколько
+    // было бы на счёте при текущем капитале, стой индекс на максимуме.
+    const { peak, current } = await this.twrCurve(
+      state?.breakerResetAt ?? null,
+    );
+    const hasCurve = peak != null && current != null && peak > 0 && current > 0;
+    const drawdownPercent = hasCurve ? ((peak - current) / peak) * 100 : null;
+    const peakEquityUsdt =
+      hasCurve && equityUsdt != null ? (equityUsdt * peak) / current : null;
     return {
       autoTradeEnabled: state?.autoTradeEnabled ?? false,
       blockedReason: state?.blockedReason ?? null,
       inMarket: state?.filterInMarket ?? true,
       equityUsdt,
       equityMa: lastEquity?.equityMa ?? null,
-      peakEquityUsdt: peak,
+      peakEquityUsdt,
       drawdownPercent,
       openPositions,
       nextRebalanceAt: state?.nextRebalanceAt ?? null,
@@ -367,15 +377,6 @@ export class MomentumAutoTradeService implements OnModuleInit {
   private isRebalanceDue(nextRebalanceAt: Date | null): boolean {
     if (nextRebalanceAt == null) return true;
     return nextRebalanceAt.getTime() <= Date.now() + 60_000;
-  }
-
-  private async peakEquityUsdt(): Promise<number | null> {
-    const rows = await this.drizzle.db
-      .select({ equityUsdt: strategyEquityDaily.equityUsdt })
-      .from(strategyEquityDaily)
-      .orderBy(desc(strategyEquityDaily.equityUsdt))
-      .limit(1);
-    return rows[0]?.equityUsdt ?? null;
   }
 
   /**

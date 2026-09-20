@@ -244,6 +244,22 @@ describe('formatWithdrawalReport', () => {
     expect(text).not.toContain('Выведено всего с начала торговли');
   });
 
+  it('после пополнения банк выше старого пика в USDT, но TWR в просадке — вывод не рекомендуется', () => {
+    // Регресс 2026-09-20: 1500 → пополнение до 3000 при просадке индекса 8,3%.
+    // Сравнение «эквити < пик» здесь молчит (3000 > любого прежнего пика),
+    // а стратегия всё ещё ниже своего максимума.
+    const text = formatWithdrawalReport(
+      withdrawalInput({
+        equityUsdt: 3000,
+        peakEquityUsdt: 1510,
+        drawdownPercent: 8.3,
+        netContributedUsdt: 3036,
+      }),
+    );
+    expect(text).toContain('Процент просадки: 8,3% (ВЫВОД НЕ РЕКОМЕНДУЕТСЯ)');
+    expect(text).not.toContain('Рекомендуется к выводу');
+  });
+
   it('показывает сколько уже выведено с начала торговли', () => {
     const text = formatWithdrawalReport(
       withdrawalInput({ totalWithdrawnUsdt: 443 }),

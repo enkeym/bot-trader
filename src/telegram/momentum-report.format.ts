@@ -40,7 +40,7 @@ export interface WithdrawalReportInput {
   minWorkingBankUsdt: number;
   /** `MOM_MAX_EQUITY_DRAWDOWN_PCT`; 0 = гейт выключен (HR-1). */
   maxDrawdownPercent: number;
-  /** Тот же % просадки, что видит circuit breaker (`autoTrade.getStatus().drawdownPercent`), не пересчитывается локально. */
+  /** Тот же % просадки по TWR, что видит circuit breaker (`autoTrade.getStatus().drawdownPercent`); > 0 = в просадке, вывод не рекомендуется. */
   drawdownPercent: number | null;
   /** `CapitalSummary.withdrawalsUsdt` — сколько уже выведено с первой записи банка. */
   totalWithdrawnUsdt: number;
@@ -213,10 +213,11 @@ export function formatWithdrawalReport(p: WithdrawalReportInput): string {
   // Рекомендация — меньшее из двух: нельзя вывести больше, чем позволяет буфер
   // под будущую просадку, и нельзя вывести больше, чем реально заработано.
   const recommendedWithdrawal = Math.min(safeWithdrawal, profitUsdt);
-  // Банк ниже своего пика — сейчас идёт просадка, выводить не время, даже
-  // если формально буфер ещё не пробит и SafeWithdrawal больше нуля.
-  const inDrawdown =
-    p.peakEquityUsdt != null && p.equityUsdt < p.peakEquityUsdt;
+  // Индекс ниже своего пика — сейчас идёт просадка, выводить не время, даже
+  // если формально буфер ещё не пробит и SafeWithdrawal больше нуля. Именно по
+  // TWR-проценту, а не «эквити < пик»: после пополнения банк в USDT выше
+  // любого прежнего пика, хотя стратегия всё ещё в просадке (HR-M7).
+  const inDrawdown = p.drawdownPercent != null && p.drawdownPercent > 0;
 
   lines.push('');
   lines.push(

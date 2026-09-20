@@ -20,7 +20,10 @@ import {
   formatWithdrawalReport,
   type ReportPosition,
 } from './momentum-report.format';
-import { CapitalService } from '../capital/capital.service';
+import {
+  CapitalService,
+  type CapitalSnapshot,
+} from '../capital/capital.service';
 import {
   CapitalEntryKind,
   parseBankAmount,
@@ -541,9 +544,7 @@ export class TelegramService
       state: status.state,
       blockReason: status.blockReason,
       inMarket: status.inMarket,
-      // Эквити берём с биржи (она включает нереализованный PnL); если ключей
-      // нет — падаем на последнюю точку собственной кривой стратегии.
-      equityUsdt: snapshot.equityUsdt ?? momentum.equityUsdt,
+      equityUsdt: this.reportEquityUsdt(snapshot),
       equityMa: momentum.equityMa,
       peakEquityUsdt: momentum.peakEquityUsdt,
       drawdownPercent: momentum.drawdownPercent,
@@ -563,9 +564,7 @@ export class TelegramService
       this.capital.getSnapshot(),
     ]);
     return formatWithdrawalReport({
-      // Тот же приоритет источника эквити, что в /stats: биржа (с нереализованным
-      // PnL), иначе последняя точка собственной кривой стратегии.
-      equityUsdt: snapshot.equityUsdt ?? momentum.equityUsdt,
+      equityUsdt: this.reportEquityUsdt(snapshot),
       peakEquityUsdt: momentum.peakEquityUsdt,
       minWorkingBankUsdt: this.autoTrade.minWorkingBankUsdt,
       maxDrawdownPercent:
@@ -574,6 +573,20 @@ export class TelegramService
       totalWithdrawnUsdt: snapshot.summary.withdrawalsUsdt,
       netContributedUsdt: snapshot.summary.netContributedUsdt,
     });
+  }
+
+  /**
+   * Эквити для отчётов: биржа (уже с нереализованным PnL), иначе — живой
+   * пересчёт «вложено + реализовано + нереализовано», тот же, что кормит
+   * дневной тик в PAPER (HR-M2). Последняя точка дневной кривой сюда не
+   * годится: она сделана до сегодняшних движений денег, и после пополнения
+   * через `/bank` отчёт сутки показывал бы вчерашний банк против нового
+   * «вложено» — то есть пополнение как убыток (баг 2026-09-20).
+   */
+  private reportEquityUsdt(snapshot: CapitalSnapshot): number | null {
+    if (snapshot.equityUsdt != null) return snapshot.equityUsdt;
+    if (snapshot.summary.entryCount === 0) return null;
+    return snapshot.expectedUsdt > 0 ? snapshot.expectedUsdt : null;
   }
 
   /** `/history` — закрытые позиции и журнал ребалансов. */

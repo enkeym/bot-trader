@@ -534,6 +534,64 @@ describe('MomentumAutoTradeService — подтверждённый пик эк�
   });
 });
 
+describe('MomentumAutoTradeService — getStatus: просадка по TWR, не по USDT', () => {
+  const point = (twrIndex: number, equityUsdt: number) => ({
+    equityUsdt,
+    equityMa: null,
+    twrIndex,
+    createdAt: new Date(),
+  });
+
+  it('пополнение банка (эквити выросла, TWR — нет) не обнуляет просадку и не становится пиком', async () => {
+    // Регресс 2026-09-20: банк 1500 → пополнение до ~3000 при TWR 0.917.
+    // По сырой USDT-кривой 3000 стал бы новым пиком с просадкой 0%, хотя
+    // стратегия всё ещё на 8,3% ниже своего максимума.
+    const { svc } = build({
+      equity: [point(0.917, 3000), point(1.0, 1500)],
+    });
+
+    const status = await svc.getStatus();
+
+    expect(status.drawdownPercent).toBeCloseTo(8.3, 1);
+    expect(status.peakEquityUsdt).toBeCloseTo(3000 / 0.917, 2);
+  });
+
+  it('вывод банка (эквити упала, TWR — нет) не выглядит просадкой', async () => {
+    const { svc } = build({
+      equity: [point(1.0, 800), point(1.0, 1000)],
+    });
+
+    const status = await svc.getStatus();
+
+    expect(status.drawdownPercent).toBe(0);
+    expect(status.peakEquityUsdt).toBe(800);
+  });
+
+  it('точки до сброса breaker не участвуют в пике — как у самого breaker', async () => {
+    const resetAt = new Date('2026-09-10T00:00:00Z');
+    const { svc } = build({
+      state: state({ breakerResetAt: resetAt }),
+      equity: [
+        { ...point(0.9, 900), date: new Date('2026-09-12T00:00:00Z') },
+        { ...point(1.2, 1200), date: new Date('2026-09-01T00:00:00Z') },
+      ],
+    });
+
+    const status = await svc.getStatus();
+
+    expect(status.drawdownPercent).toBe(0);
+  });
+
+  it('без точек кривой просадка и пик неизвестны, а не нули', async () => {
+    const { svc } = build({ equity: [] });
+
+    const status = await svc.getStatus();
+
+    expect(status.drawdownPercent).toBeNull();
+    expect(status.peakEquityUsdt).toBeNull();
+  });
+});
+
 describe('MomentumAutoTradeService — setEnabled', () => {
   it('снятие drawdown-блокировки сбрасывает якорь breaker (breakerResetAt)', async () => {
     const { svc, updates } = build({
