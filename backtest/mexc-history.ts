@@ -208,24 +208,47 @@ export async function fetchHistory(
   fromMs: number,
   toMs: number,
 ): Promise<KlineCandle[]> {
-  if (!existsSync(CACHE_DIR)) mkdirSync(CACHE_DIR, { recursive: true });
-  const cacheFile = join(
-    CACHE_DIR,
+  const mexcSymbol = MEXC_HISTORY_SYMBOL[symbol];
+  return cachedCandles(
     `${symbol}${historySourceTag(symbol)}-${interval}-${fromMs}-${toMs}.json`,
+    () =>
+      mexcSymbol
+        ? fetchMexcCandles(mexcSymbol, interval, fromMs, toMs)
+        : fetchBinanceCandles(symbol, interval, fromMs, toMs),
   );
+}
+
+/** Кэш на диске вокруг загрузчика: дедуп по openTime (пагинация может дать перехлёст) + сортировка старые→новые. */
+async function cachedCandles(
+  fileName: string,
+  load: () => Promise<KlineCandle[]>,
+): Promise<KlineCandle[]> {
+  if (!existsSync(CACHE_DIR)) mkdirSync(CACHE_DIR, { recursive: true });
+  const cacheFile = join(CACHE_DIR, fileName);
   if (existsSync(cacheFile)) {
     return JSON.parse(readFileSync(cacheFile, 'utf8')) as KlineCandle[];
   }
-
-  const mexcSymbol = MEXC_HISTORY_SYMBOL[symbol];
-  const out = mexcSymbol
-    ? await fetchMexcCandles(mexcSymbol, interval, fromMs, toMs)
-    : await fetchBinanceCandles(symbol, interval, fromMs, toMs);
-
-  // Дедуп по openTime (пагинация может дать перехлёст) + сортировка старые→новые.
   const byTime = new Map<number, KlineCandle>();
-  for (const c of out) byTime.set(c.openTime, c);
+  for (const c of await load()) byTime.set(c.openTime, c);
   const candles = [...byTime.values()].sort((a, b) => a.openTime - b.openTime);
   writeFileSync(cacheFile, JSON.stringify(candles));
   return candles;
+}
+
+/**
+ * Свечи contract-API MEXC по тикеру ПРОДА (`FILECOIN_USDT`), с тем же кэшем.
+ * Нужны там, где ряд должен совпасть с тем, что видел бот, до последнего знака
+ * (бэкфилл лейн-кривых): Binance для этого не годится — «практически
+ * идентичные» цены дают расхождение индекса в третьем-четвёртом знаке.
+ */
+export async function fetchMexcHistory(
+  mexcSymbol: string,
+  interval: McInterval,
+  fromMs: number,
+  toMs: number,
+): Promise<KlineCandle[]> {
+  return cachedCandles(
+    `${mexcSymbol}.mexc-${interval}-${fromMs}-${toMs}.json`,
+    () => fetchMexcCandles(mexcSymbol, interval, fromMs, toMs),
+  );
 }
