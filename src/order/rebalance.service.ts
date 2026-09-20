@@ -355,7 +355,7 @@ export class RebalanceService {
     const target = this.portfolio.buildFromBaskets(
       baskets,
       equityUsdt,
-      exposureMult,
+      baskets.map(() => exposureMult),
       {
         quantile: cfg.quantile,
         grossExposure: cfg.grossExposure,
@@ -461,7 +461,7 @@ export class RebalanceService {
     const target = this.portfolio.buildFromBaskets(
       baskets,
       equityUsdt,
-      exposureMult,
+      baskets.map(() => exposureMult),
       {
         quantile: cfg.quantile,
         grossExposure: cfg.grossExposure,
@@ -1063,7 +1063,7 @@ export class RebalanceService {
     const intended = this.portfolio.buildFromBaskets(
       baskets,
       last.grossExposureUsdt,
-      1,
+      baskets.map(() => 1),
       {
         quantile: cfg.quantile,
         grossExposure: 1,

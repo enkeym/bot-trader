@@ -36,7 +36,7 @@ describe('PortfolioService — перекрывающиеся корзины', (
       shorts: syms.slice(-k).map((r) => r.symbol),
     };
 
-    const tranched = svc.buildFromBaskets([basket], 1000, 1, CFG);
+    const tranched = svc.buildFromBaskets([basket], 1000, [1], CFG);
 
     expect(tranched.grossUsdt).toBeCloseTo(legacy.grossUsdt, 9);
     const norm = (t: typeof legacy) =>
@@ -52,7 +52,7 @@ describe('PortfolioService — перекрывающиеся корзины', (
       { longs: ['A', 'B'], shorts: ['E', 'F'] },
       { longs: ['A', 'C'], shorts: ['E', 'F'] },
     ];
-    const t = svc.buildFromBaskets(baskets, 900, 1, CFG);
+    const t = svc.buildFromBaskets(baskets, 900, [1, 1, 1], CFG);
     const leg = (s: string) => t.legs.find((l) => l.symbol === s);
 
     // Полная нога = 0.5 * 900 / 2 = 225. C есть только в одной корзине из трёх.
@@ -66,7 +66,7 @@ describe('PortfolioService — перекрывающиеся корзины', (
       { longs: ['X', 'A'], shorts: ['E', 'F'] },
       { longs: ['B', 'C'], shorts: ['X', 'F'] },
     ];
-    const t = svc.buildFromBaskets(baskets, 800, 1, CFG);
+    const t = svc.buildFromBaskets(baskets, 800, [1, 1], CFG);
     // X: +200/2 в одной корзине и −200/2 в другой → ровно ноль.
     expect(t.legs.find((l) => l.symbol === 'X')).toBeUndefined();
     expect(t.droppedDust?.map((d) => d.symbol)).toContain('X');
@@ -78,7 +78,7 @@ describe('PortfolioService — перекрывающиеся корзины', (
       { longs: ['B', 'C'], shorts: ['F', 'G'] },
       { longs: ['C', 'D'], shorts: ['G', 'H'] },
     ];
-    const t = svc.buildFromBaskets(baskets, 1200, 1, {
+    const t = svc.buildFromBaskets(baskets, 1200, [1, 1, 1], {
       ...CFG,
       minLegNotionalUsdt: 0,
     });
@@ -90,12 +90,54 @@ describe('PortfolioService — перекрывающиеся корзины', (
   });
 
   it('пустой буфер — портфель пуст, а не построен наугад', () => {
-    expect(svc.buildFromBaskets([], 1000, 1, CFG).legs).toEqual([]);
+    expect(svc.buildFromBaskets([], 1000, [], CFG).legs).toEqual([]);
   });
 
   it('экспозиция 0 (фильтр в кэше) обнуляет портфель', () => {
     const baskets: Basket[] = [{ longs: ['A'], shorts: ['F'] }];
-    expect(svc.buildFromBaskets(baskets, 1000, 0, CFG).legs).toEqual([]);
+    expect(svc.buildFromBaskets(baskets, 1000, [0], CFG).legs).toEqual([]);
+  });
+
+  it('равные экспозиции дают ровно тот же портфель, что общий множитель', () => {
+    const baskets: Basket[] = [
+      { longs: ['A', 'B'], shorts: ['E', 'F'] },
+      { longs: ['B', 'C'], shorts: ['F', 'G'] },
+      { longs: ['C', 'D'], shorts: ['G', 'H'] },
+    ];
+    // До пер-траншевого фильтра экспозиция была одна на весь портфель: 0.5
+    // на каждой корзине обязано дать тот же размер, что прежние 0.5 на всё.
+    const half = svc.buildFromBaskets(baskets, 1200, [0.5, 0.5, 0.5], CFG);
+    const full = svc.buildFromBaskets(baskets, 1200, [1, 1, 1], CFG);
+
+    expect(half.grossUsdt).toBeCloseTo(full.grossUsdt / 2, 9);
+    for (const leg of half.legs) {
+      const twin = full.legs.find((l) => l.symbol === leg.symbol);
+      expect(twin?.side).toBe(leg.side);
+      expect(leg.notionalUsdt).toBeCloseTo((twin?.notionalUsdt ?? 0) / 2, 9);
+    }
+  });
+
+  it('в кэше ОДИН транш — портфель теряет его долю, а не строится заново', () => {
+    const baskets: Basket[] = [
+      { longs: ['A', 'B'], shorts: ['E', 'F'] },
+      { longs: ['C', 'D'], shorts: ['G', 'H'] },
+    ];
+    const both = svc.buildFromBaskets(baskets, 1000, [1, 1], CFG);
+    const firstOnly = svc.buildFromBaskets(baskets, 1000, [1, 0], CFG);
+
+    // Ушедший в кэш транш убирает только СВОИ ноги; оставшийся транш держит
+    // свою 1/N гросса, а НЕ раздувается на весь банк.
+    expect(firstOnly.legs.map((l) => l.symbol).sort()).toEqual([
+      'A',
+      'B',
+      'E',
+      'F',
+    ]);
+    expect(firstOnly.grossUsdt).toBeCloseTo(both.grossUsdt / 2, 9);
+    for (const leg of firstOnly.legs) {
+      const twin = both.legs.find((l) => l.symbol === leg.symbol);
+      expect(leg.notionalUsdt).toBeCloseTo(twin?.notionalUsdt ?? 0, 9);
+    }
   });
 });
 
