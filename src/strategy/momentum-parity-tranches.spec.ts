@@ -189,11 +189,16 @@ describe('parity траншей (пинованные ряды): нетто-по
         return acc + 0.5 * l - 0.5 * sh;
       }, 0) / baskets.length;
 
-    const target = portfolio.buildFromBaskets(baskets, 1, 1, {
-      quantile: QUANTILE,
-      grossExposure: 1,
-      minLegNotionalUsdt: 0,
-    });
+    const target = portfolio.buildFromBaskets(
+      baskets,
+      1,
+      baskets.map(() => 1),
+      {
+        quantile: QUANTILE,
+        grossExposure: 1,
+        minLegNotionalUsdt: 0,
+      },
+    );
     const netted = target.legs.reduce(
       (s, leg) =>
         s +

@@ -70,44 +70,58 @@ export class PortfolioService {
 
   /**
    * Портфель из НЕСКОЛЬКИХ перекрывающихся корзин (транши, HR-M9). Каждая
-   * корзина весит 1/N гросса; итоговая позиция по символу — НЕТТО по всем
-   * корзинам, потому что на бирже позиция по символу одна.
+   * корзина весит 1/N гросса СО СВОЕЙ экспозицией; итоговая позиция по
+   * символу — НЕТТО по всем корзинам, потому что на бирже позиция по
+   * символу одна.
+   *
+   * Своя экспозиция у каждой корзины — это пер-траншевый crash-фильтр
+   * (`docs/STRATEGY_TRANCHE_FILTER_PLAN.md`): в кэш уходит тот транш, чья кривая
+   * ушла под SMA, а не весь портфель сразу.
    *
    * Неттинг не меняет доходность (встречные ноги дают ноль и так, и так), зато
    * снижает и оборот, и занятую маржу — поэтому бэктест, считающий транши
    * независимыми книгами, даёт консервативную оценку издержек.
    *
-   * Одна корзина на входе обязана дать ровно то же, что `build()` — инвариант
-   * под тестом: иначе включение траншей молча поменяло бы базовый режим.
+   * Два инварианта под тестом: одна корзина даёт ровно `build()`, а РАВНЫЕ
+   * экспозиции дают ровно прежний портфель с одним множителем — иначе
+   * переход на вектор молча поменял бы размер позиций.
+   *
+   * @param exposures множитель 0..1 на КАЖДУЮ корзину, в том же порядке.
+   *   Корзина без своего значения считается СТОЯЩЕЙ В КЭШЕ (0): лучше
+   *   не торговать её, чем торговать на догадке о решении фильтра.
    */
   buildFromBaskets(
     baskets: Basket[],
     equityUsdt: number,
-    exposureMult: number,
+    exposures: number[],
     cfg: PortfolioConfig,
   ): PortfolioTarget {
-    const usable = baskets.filter(
-      (b) => b.longs.length > 0 && b.shorts.length > 0,
-    );
-    if (usable.length === 0 || exposureMult <= 0 || equityUsdt <= 0) {
+    const usable = baskets
+      .map((b, i) => ({ basket: b, exposure: exposures[i] ?? 0 }))
+      .filter(
+        (x) =>
+          x.basket.longs.length > 0 &&
+          x.basket.shorts.length > 0 &&
+          x.exposure > 0,
+      );
+    if (usable.length === 0 || equityUsdt <= 0) {
       return { legs: [], grossUsdt: 0, droppedDust: [] };
     }
 
-    const grossUsdt = cfg.grossExposure * equityUsdt * exposureMult;
     // Делим на ЗАЯВЛЕННОЕ число корзин, а не на доехавшие: пока буфер
     // набирается после старта, экспозиция должна расти постепенно, а не
     // грузить весь банк в первую же корзину (иначе первые дни бот стоит
     // одной фазой на полном плече — ровно та ставка, от которой уходим).
-    const perBasketGross = grossUsdt / baskets.length;
+    const basketGross = (cfg.grossExposure * equityUsdt) / baskets.length;
 
     const net = new Map<string, number>();
-    for (const b of usable) {
+    for (const { basket, exposure } of usable) {
       const add = (symbol: string, dir: number, k: number): void => {
-        const perLeg = (0.5 * perBasketGross) / k;
+        const perLeg = (0.5 * basketGross * exposure) / k;
         net.set(symbol, (net.get(symbol) ?? 0) + dir * perLeg);
       };
-      for (const s of b.longs) add(s, 1, b.longs.length);
-      for (const s of b.shorts) add(s, -1, b.shorts.length);
+      for (const s of basket.longs) add(s, 1, basket.longs.length);
+      for (const s of basket.shorts) add(s, -1, basket.shorts.length);
     }
 
     const legs: TargetLeg[] = [];
