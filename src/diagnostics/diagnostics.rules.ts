@@ -40,8 +40,13 @@ const LEG_SKIP_WARN_COUNT = 2;
 const TOP_UP_WARN_COUNT = 3;
 /** Предупреждаем, когда просадка съела 80% лимита circuit breaker. */
 const DRAWDOWN_WARN_RATIO = 0.8;
-/** Больше 4 флипов фильтра за месяц — кривая шумит, а комиссии капают. */
-const FILTER_FLIP_WARN_COUNT = 4;
+/**
+ * Больше 4 флипов НА ЛЕЙН за месяц — кривая шумит, а комиссии капают. Каждый
+ * транш флипает по своей кривой (HR-M12), поэтому порог масштабируется на число
+ * траншей: гейт плана намерил ≈33 флипа на лейн-год (≈три в месяц) — это норма,
+ * а не тревога.
+ */
+const FILTER_FLIP_WARN_COUNT_PER_LANE = 4;
 /**
  * Расхождение эквити биржи с ожидаемой: % от банка, но не меньше 5 USDT. Шире,
  * чем допуск диалога банка (`CAPITAL_DIFF_TOLERANCE_PCT`=1%), и это намеренно:
@@ -70,8 +75,14 @@ const VALIDATED = {
   lookbackDays: 21,
   quantile: 0.33,
   rebalanceDays: 14,
-  /** BT-10: 3 перекрывающиеся корзины (HR-M9). 1 — прежний одно-корзинный режим. */
-  tranches: 3,
+  /**
+   * 5 перекрывающихся корзин (HR-M9), каждая с crash-фильтром по СВОЕЙ кривой
+   * (HR-M12, гейт шага 1 `docs/STRATEGY_TRANCHE_FILTER_PLAN.md`): при 3 худшая
+   * просадка за вычетом флипов — 25.0%, впритык к лимиту breaker. Что фильтр
+   * ДЕЙСТВИТЕЛЬНО решает по лейн-кривым, а не стоит на бленде, проверяют
+   * `laneCurvesUnavailable` и `laneCurveFrozen`. 1 — прежний одно-корзинный режим.
+   */
+  tranches: 5,
   equityMaDays: 30,
   filterFloor: 0,
   maxLeverage: 3,
@@ -120,6 +131,25 @@ function metaString(e: AuditEventSnap | undefined, key: string): string | null {
 
 function day(ms: number): string {
   return new Date(ms).toISOString().slice(0, 10);
+}
+
+/** Сколько последних точек кривой подряд равны последней (0 — точек нет). */
+function frozenTail(values: number[]): number {
+  if (values.length === 0) return 0;
+  const last = values[values.length - 1];
+  let same = 1;
+  for (let i = values.length - 2; i >= 0; i -= 1) {
+    if (Math.abs(values[i] - last) > CURVE_EPS) break;
+    same += 1;
+  }
+  return same;
+}
+
+/** Кривая одного лейна по дням снимка, без пропусков. */
+function laneValues(s: DiagnosticsSnapshot, lane: number): number[] {
+  return s.equityDays
+    .map((d) => d.laneIndexes?.[lane] ?? null)
+    .filter((x): x is number => x != null);
 }
 
 /** Портфель, каким его видит биржа: суммы нотионала по сторонам. */
@@ -270,23 +300,50 @@ const curveFrozen: Rule = (s) => {
     .map((d) => d.strategyIndex)
     .filter((x): x is number => x != null);
   if (values.length < CURVE_FROZEN_DAYS) return null;
-  const last = values[values.length - 1];
-  let same = 1;
-  for (let i = values.length - 2; i >= 0; i -= 1) {
-    if (Math.abs(values[i] - last) > CURVE_EPS) break;
-    same += 1;
-  }
+  const same = frozenTail(values);
   if (same < CURVE_FROZEN_DAYS) return null;
+  const last = values[values.length - 1];
   return {
     id: 'curve_frozen',
     severity: 'error',
     title: 'Кривая стратегии замерла',
     detail:
       `Индекс стратегии не менялся ${same} дней подряд (значение ${num(last, 4)}). ` +
-      'Crash-фильтр сравнивает эту кривую с её же средней: на замершей кривой ' +
-      'условие возврата в рынок не выполнится никогда, и бот останется в кэше навсегда.',
+      'Общая кривая — бленд всех корзин: замерла она — значит, не двигается ни одна, ' +
+      'и кривые траншей, по которым решает crash-фильтр, стоят тоже. На замершей ' +
+      'кривой условие возврата в рынок не выполнится никогда, и бот останется в кэше навсегда.',
     recommendation:
-      'Остановить бота и прислать выгрузку — теневая корзина не обновляется.',
+      'Остановить бота и прислать выгрузку — теневые корзины не обновляются.',
+    sections: ['strategyEquity', 'auditLog', 'rebalances'],
+    sinceMs: null,
+  };
+};
+
+/**
+ * То же по кривой КАЖДОГО лейна (HR-M12): фильтр транша решает по ней, а не по
+ * бленду. Замершая кривая одного лейна запирает в кэше именно его, а общая при
+ * этом продолжает двигаться и `curve_frozen` не сработает.
+ */
+const laneCurveFrozen: Rule = (s) => {
+  if (s.params.tranches <= 1) return null;
+  const frozen: string[] = [];
+  for (let lane = 0; lane < s.params.tranches; lane += 1) {
+    const values = laneValues(s, lane);
+    if (values.length < CURVE_FROZEN_DAYS) continue;
+    const same = frozenTail(values);
+    if (same >= CURVE_FROZEN_DAYS) frozen.push(`${lane} (${same} дн.)`);
+  }
+  if (frozen.length === 0) return null;
+  return {
+    id: 'lane_curve_frozen',
+    severity: 'error',
+    title: 'Кривая транша замерла',
+    detail:
+      `Не двигается кривая транша ${frozen.join(', ')} из ${s.params.tranches}. ` +
+      'Каждый транш решает «в рынке / в кэше» по своей кривой: замершая держит его ' +
+      'в текущем состоянии навсегда — в кэше без возврата или в рынке без защиты.',
+    recommendation:
+      'Остановить бота и прислать выгрузку — корзина этого транша не обновляется.',
     sections: ['strategyEquity', 'auditLog', 'rebalances'],
     sinceMs: null,
   };
@@ -390,6 +447,67 @@ const curveMissingIndex: Rule = (s) => {
       'Прислать выгрузку — рядом с этой датой смотреть события shadow_return_unavailable/prices_incomplete.',
     sections: ['strategyEquity', 'auditLog'],
     sinceMs: null,
+  };
+};
+
+/**
+ * Пропуск в кривой лейна — как `curveMissingIndex`, но полейнно: у лейнов свои
+ * символы, и нехватка цен по одной ноге дырявит один лейн, оставляя бленд целым.
+ * Первая точка лейна закономерно пуста (корзина заводится ПОСЛЕ расчёта ретёрна,
+ * см. `updateShadowCurve`); дыра — пропуск ПОСЛЕ первого значения. Лейн без
+ * единой точки — не дыра, а прогрев; его ловит `laneCurvesUnavailable`.
+ */
+const laneCurveMissingIndex: Rule = (s) => {
+  if (s.params.tranches <= 1) return null;
+  const window = s.equityDays.slice(-s.params.equityMaDays);
+  const holes: string[] = [];
+  for (let lane = 0; lane < s.params.tranches; lane += 1) {
+    const first = s.equityDays.find((d) => d.laneIndexes?.[lane] != null);
+    if (first == null) continue;
+    const missing = window.filter(
+      (d) => d.dateMs > first.dateMs && (d.laneIndexes?.[lane] ?? null) == null,
+    ).length;
+    if (missing > 0) holes.push(`транш ${lane} — ${missing}`);
+  }
+  if (holes.length === 0) return null;
+  return {
+    id: 'lane_curve_missing_index',
+    severity: 'warn',
+    title: 'В кривой транша есть точки без значения',
+    detail:
+      `В окне средней (${window.length} точек) пропуски: ${holes.join('; ')}. ` +
+      'Пропущенная точка выбрасывается из средней этого транша, и его фильтр ' +
+      'решает по укороченной серии — не так, как в бэктесте.',
+    recommendation:
+      'Прислать выгрузку — рядом с этими датами смотреть shadow_return_unavailable с номером лейна.',
+    sections: ['strategyEquity', 'auditLog'],
+    sinceMs: null,
+  };
+};
+
+/**
+ * Фильтр стоит на общей кривой — деградация из HR-M12 п.1: ни у одного лейна нет
+ * окна SMA. После деплоя с бэкфиллом лейн-кривых этого события быть не должно:
+ * пока оно есть, бот защищён как до перехода — с той самой просадкой за лимитом.
+ */
+const laneCurvesUnavailable: Rule = (s) => {
+  if (s.params.tranches <= 1) return null;
+  const events = eventsOf(s, 'lane_curves_unavailable', EXECUTION_WINDOW_DAYS);
+  if (events.length === 0) return null;
+  return {
+    id: 'lane_curves_unavailable',
+    severity: 'warn',
+    title: 'Crash-фильтр решает по общей кривой, а не по траншам',
+    detail:
+      `${events.length} дн. из последних ${EXECUTION_WINDOW_DAYS} ни у одного из ${s.params.tranches} траншей ` +
+      `не было кривой длиной в окно средней (${s.params.equityMaDays} дн.), и фильтр работал ` +
+      'как до перехода — одной кривой на весь портфель. Защита не выключена, но худшая ' +
+      'просадка в таком режиме на истории выходила за лимит аварийного стопа.',
+    recommendation:
+      'Если бот только что обновлён — прислать выгрузку: восстановление кривых траншей не ' +
+      'применилось. Если база новая — дождаться, пока кривые наберут окно.',
+    sections: ['strategyEquity', 'auditLog'],
+    sinceMs: since(s, EXECUTION_WINDOW_DAYS),
   };
 };
 
@@ -542,19 +660,76 @@ const filterCashWithPositions: Rule = (s) => {
 
 const filterFlipChurn: Rule = (s) => {
   const flips = eventsOf(s, 'crash_filter_flip', RARE_EVENT_WINDOW_DAYS);
-  if (flips.length <= FILTER_FLIP_WARN_COUNT) return null;
+  const tranches = Math.max(1, s.params.tranches);
+  const limit = FILTER_FLIP_WARN_COUNT_PER_LANE * tranches;
+  if (flips.length <= limit) return null;
   return {
     id: 'filter_flip_churn',
     severity: 'warn',
     title: 'Фильтр слишком часто входит и выходит',
     detail:
-      `${flips.length} переключений «рынок ↔ кэш» за ${RARE_EVENT_WINDOW_DAYS} дней. ` +
-      'Каждое переключение — это полный вход/выход портфеля и комиссии, а частые ' +
-      'переключения означают, что кривая колеблется вокруг своей средней.',
+      `${flips.length} переключений траншей «рынок ↔ кэш» за ${RARE_EVENT_WINDOW_DAYS} дней ` +
+      `при норме до ${limit} (по ${FILTER_FLIP_WARN_COUNT_PER_LANE} на каждый из ${tranches} траншей). ` +
+      'Каждое переключение — пересборка доли портфеля и комиссии, а частые ' +
+      'переключения означают, что кривые траншей колеблются вокруг своих средних.',
     recommendation:
-      'Прислать выгрузку — стоит посмотреть на кривую и издержки.',
+      'Прислать выгрузку — стоит посмотреть на кривые и издержки.',
     sections: ['strategyEquity', 'auditLog', 'futuresPositions'],
     sinceMs: since(s, RARE_EVENT_WINDOW_DAYS),
+  };
+};
+
+/**
+ * Флип ЧАСТИ траншей в кэш обязан пересобрать портфель тем же тиком (HR-4,
+ * HR-M12 п.2): без пересайза транш в кэше стоит в рынке до ребаланса, и просадка
+ * возвращается к уровню до перехода. Повтора на следующий день нет: флип — это
+ * переход состояния, и сорвавшийся пересайз (нет цен по ноге) никто не доделает.
+ * Флип ВСЕХ траншей закрывает позиции целиком — его ловит `filterCashWithPositions`.
+ */
+const laneFlipWithoutResize: Rule = (s) => {
+  if (s.params.tranches <= 1) return null;
+  const resizes = eventsOf(
+    s,
+    'portfolio_resized',
+    EXECUTION_WINDOW_DAYS,
+  ).filter((e) => metaString(e, 'resizeReason') === 'crash_filter_flip');
+  const unresized = eventsOf(s, 'crash_filter_flip', EXECUTION_WINDOW_DAYS)
+    .filter((e) => {
+      const lanesLeft = e.meta?.lanesInMarket;
+      return (
+        metaString(e, 'to') === 'cash' &&
+        typeof e.meta?.lane === 'number' &&
+        typeof lanesLeft === 'number' &&
+        lanesLeft > 0
+      );
+    })
+    .filter((flip) => {
+      const lane = flip.meta?.lane;
+      return !resizes.some((r) => {
+        const lanes = r.meta?.lanes;
+        return (
+          r.tsMs >= flip.tsMs &&
+          day(r.tsMs) === day(flip.tsMs) &&
+          Array.isArray(lanes) &&
+          lanes.includes(lane)
+        );
+      });
+    });
+  if (unresized.length === 0) return null;
+  const last = unresized[unresized.length - 1];
+  return {
+    id: 'lane_flip_without_resize',
+    severity: 'error',
+    title: 'Транш ушёл в кэш, но портфель не пересобран',
+    detail:
+      `${unresized.length} флип(а) траншей в кэш за ${EXECUTION_WINDOW_DAYS} дней без пересборки ` +
+      `портфеля тем же тиком, последний — транш ${String(last.meta?.lane)} ${day(last.tsMs)}. ` +
+      'Уход транша в кэш обязан уменьшить портфель сразу — именно на этом держится ' +
+      'сокращение просадки. Пока пересборки нет, его ноги стоят в рынке без защиты.',
+    recommendation:
+      'Прислать выгрузку — рядом с флипом смотреть prices_incomplete и resize_skipped.',
+    sections: ['auditLog', 'futuresPositions', 'orders', 'strategyEquity'],
+    sinceMs: since(s, EXECUTION_WINDOW_DAYS),
   };
 };
 
@@ -1071,12 +1246,16 @@ const RULES: Rule[] = [
   tickFailures,
   watchdogStale,
   curveFrozen,
+  laneCurveFrozen,
   shadowBasketStale,
   curveZeroDays,
   curveGaps,
   curveMissingIndex,
+  laneCurveMissingIndex,
+  laneCurvesUnavailable,
   twrMissing,
   filterCashWithPositions,
+  laneFlipWithoutResize,
   rebalanceNeverRan,
   rebalanceOverdue,
   liveWithoutKeys,
@@ -1113,6 +1292,8 @@ function buildSummary(s: DiagnosticsSnapshot): DiagnosticsSummary {
         : 'OFF',
     blockedReason: s.botState.blockedReason,
     inMarket: s.botState.filterInMarket,
+    lanesInMarket: s.botState.lanesInMarket,
+    tranches: s.params.tranches,
     equityUsdt: s.capital.equityUsdt ?? last?.equityUsdt ?? null,
     netContributedUsdt: s.capital.netContributedUsdt,
     openPositions: s.openPositions.length,

@@ -19,6 +19,8 @@ const DAY = 24 * 60 * 60 * 1000;
 /** 2026-08-01 12:00 UTC — полдень, чтобы утренняя точка кривой была свежей. */
 const NOW = Date.UTC(2026, 7, 1, 12, 0, 0);
 const LAST_CURVE_DAY = Date.UTC(2026, 7, 1);
+/** Валидированное число траншей — у каждого своя кривая (HR-M12). */
+const TRANCHES = 5;
 
 function curve(days: number): EquityDaySnap[] {
   const out: EquityDaySnap[] = [];
@@ -32,6 +34,11 @@ function curve(days: number): EquityDaySnap[] {
       equityUsdt: 600 + step,
       equityMa: 1.01,
       strategyIndex: 1 + step * 0.001,
+      // Кривые лейнов двигаются каждый день, каждая своим шагом.
+      laneIndexes: Array.from(
+        { length: TRANCHES },
+        (_, lane) => 1 + step * 0.001 * (lane + 1),
+      ),
       twrIndex: 1 + step * 0.001,
       inMarket: true,
     });
@@ -66,7 +73,7 @@ function healthy(): DiagnosticsSnapshot {
       lookbackDays: 21,
       quantile: 0.33,
       rebalanceDays: 14,
-      tranches: 3,
+      tranches: TRANCHES,
       equityMaDays: 30,
       filterFloor: 0,
       grossExposure: 1,
@@ -81,6 +88,7 @@ function healthy(): DiagnosticsSnapshot {
       autoTradeEnabled: true,
       blockedReason: null,
       filterInMarket: true,
+      lanesInMarket: TRANCHES,
       nextRebalanceAtMs: NOW + 6 * DAY,
       shadowBasketAtMs: lastRebalanceMs,
       shadowLegs: 16,
@@ -121,8 +129,12 @@ function ids(s: DiagnosticsSnapshot): string[] {
   return evaluateDiagnostics(s).findings.map((f) => f.id);
 }
 
-function event(action: string, tsMs: number): AuditEventSnap {
-  return { tsMs, level: 'error', action, meta: null };
+function event(
+  action: string,
+  tsMs: number,
+  meta: Record<string, unknown> | null = null,
+): AuditEventSnap {
+  return { tsMs, level: 'error', action, meta };
 }
 
 describe('evaluateDiagnostics', () => {
@@ -152,6 +164,99 @@ describe('evaluateDiagnostics', () => {
     // Пропуск цен по ногам где-то посреди истории — это уже не бутстрап.
     s.equityDays[s.equityDays.length - 3].strategyIndex = null;
     expect(ids(s)).toContain('curve_missing_index');
+  });
+
+  it('замершая кривая ОДНОГО транша — ошибка, даже если общая двигается (HR-M12)', () => {
+    const s = healthy();
+    // Бленд живой — остальные четыре лейна его двигают, а фильтр лейна 2 решает
+    // по замершей серии: старое правило по бленду этого не видит.
+    for (const d of s.equityDays.slice(-8)) d.laneIndexes![2] = 1.02;
+    const found = ids(s);
+    expect(found).toContain('lane_curve_frozen');
+    expect(found).not.toContain('curve_frozen');
+  });
+
+  it('первая точка лейна без значения — прогрев, не дыра', () => {
+    const s = healthy();
+    // Корзина лейна 4 заведена позже остальных: до неё его кривой не было вовсе.
+    for (const d of s.equityDays.slice(0, 20)) d.laneIndexes![4] = null;
+    expect(ids(s)).not.toContain('lane_curve_missing_index');
+  });
+
+  it('null после первой точки лейна — дыра в кривой транша', () => {
+    const s = healthy();
+    // Общая кривая цела (цены остальных корзин доехали), дыра только у лейна 1.
+    s.equityDays[s.equityDays.length - 3].laneIndexes![1] = null;
+    const found = ids(s);
+    expect(found).toContain('lane_curve_missing_index');
+    expect(found).not.toContain('curve_missing_index');
+  });
+
+  it('фильтр на общей кривой (lane_curves_unavailable) — предупреждение', () => {
+    const s = healthy();
+    s.audit = [event('lane_curves_unavailable', NOW - DAY)];
+    expect(ids(s)).toContain('lane_curves_unavailable');
+  });
+
+  it('флип транша в кэш без пересборки тем же тиком — ошибка (HR-4)', () => {
+    const s = healthy();
+    const flipAt = NOW - DAY;
+    const flip = event('crash_filter_flip', flipAt, {
+      to: 'cash',
+      lane: 2,
+      lanesInMarket: 4,
+    });
+    s.audit = [flip];
+    expect(ids(s)).toContain('lane_flip_without_resize');
+
+    // Тот же флип, но следом пересайз именно этого лейна — норма.
+    s.audit = [
+      flip,
+      event('portfolio_resized', flipAt + 60_000, {
+        resizeReason: 'crash_filter_flip',
+        lanes: [2],
+      }),
+    ];
+    expect(ids(s)).not.toContain('lane_flip_without_resize');
+
+    // Ушли ВСЕ транши — позиции закрываются целиком, пересайза не бывает.
+    s.audit = [
+      event('crash_filter_flip', flipAt, {
+        to: 'cash',
+        lane: 2,
+        lanesInMarket: 0,
+      }),
+    ];
+    expect(ids(s)).not.toContain('lane_flip_without_resize');
+  });
+
+  it('порог частых флипов считается на транш, а не на портфель', () => {
+    const s = healthy();
+    const flips = (n: number) =>
+      Array.from({ length: n }, (_, i) =>
+        event('crash_filter_flip', NOW - (i + 1) * 3_600_000, {
+          to: 'market',
+          lane: i % TRANCHES,
+          lanesInMarket: TRANCHES,
+        }),
+      );
+    // По три возврата на лейн за месяц — норма для пяти независимых кривых.
+    s.audit = flips(15);
+    expect(ids(s)).not.toContain('filter_flip_churn');
+    s.audit = flips(21);
+    expect(ids(s)).toContain('filter_flip_churn');
+  });
+
+  it('при одном транше правила лейнов молчат (HR-M9 п.4)', () => {
+    const s = healthy();
+    s.params.tranches = 1;
+    s.botState.lanesInMarket = 1;
+    for (const d of s.equityDays) d.laneIndexes = null;
+    s.audit = [event('lane_curves_unavailable', NOW - DAY)];
+    const found = ids(s);
+    expect(found).not.toContain('lane_curves_unavailable');
+    expect(found).not.toContain('lane_curve_frozen');
+    expect(found).not.toContain('lane_curve_missing_index');
   });
 
   it('молчащий тик при открытых позициях — ошибка', () => {
@@ -275,13 +380,13 @@ describe('evaluateDiagnostics', () => {
     expect(ids(s)).not.toContain('rebalance_never_ran');
   });
 
-  it('каденция траншей (4–5 дн.) дрейфом не считается', () => {
+  it('каденция траншей (14/5 → 2–3 дн.) дрейфом не считается', () => {
     const s = healthy();
     const proto = s.rebalances[0];
     const t = NOW - DAY;
     s.rebalances = [
-      { ...proto, tsMs: t - 10 * DAY },
       { ...proto, tsMs: t - 5 * DAY },
+      { ...proto, tsMs: t - 3 * DAY },
       { ...proto, tsMs: t },
     ];
     expect(ids(s)).not.toContain('rebalance_drift');

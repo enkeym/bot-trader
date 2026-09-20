@@ -25,6 +25,8 @@ function input(over: Partial<PortfolioReportInput> = {}): PortfolioReportInput {
     state: 'ON',
     blockReason: null,
     inMarket: true,
+    lanesInMarket: 1,
+    tranches: 1,
     equityUsdt: 1100,
     equityMa: 1050,
     peakEquityUsdt: 1200,
@@ -70,9 +72,25 @@ describe('formatPortfolioReport', () => {
   });
 
   it('фильтр в кэше виден в первой строке', () => {
-    const text = formatPortfolioReport(input({ inMarket: false }));
+    const text = formatPortfolioReport(
+      input({ inMarket: false, lanesInMarket: 0 }),
+    );
     expect(text).toContain('фильтр в кэше');
     expect(text).toContain('Crash-фильтр: в кэше');
+  });
+
+  it('при нескольких траншах фильтр показывает долю в рынке (HR-M12)', () => {
+    // Транш в кэше при остальных в рынке — штатно: портфель меньше полного, и
+    // владелец должен видеть это без выгрузки.
+    const text = formatPortfolioReport(
+      input({ inMarket: true, lanesInMarket: 3, tranches: 5 }),
+    );
+    expect(text).toContain('Crash-фильтр: в рынке 3 из 5 траншей');
+
+    const cash = formatPortfolioReport(
+      input({ inMarket: false, lanesInMarket: 0, tranches: 5 }),
+    );
+    expect(cash).toContain('Crash-фильтр: в кэше (0 из 5 траншей)');
   });
 
   it('перекос ног помечается как нарушение нейтральности', () => {

@@ -2376,7 +2376,7 @@ function asIndexVector(value: unknown, size: number): (number | null)[] {
  * первый же тик после апгрейда счёл бы все лейны «вышедшими из рынка» и
  * продал портфель на ровном месте (прецедент из HR-M9 п.1).
  */
-function asFlagVector(
+export function asFlagVector(
   value: unknown,
   size: number,
   fallback: boolean,

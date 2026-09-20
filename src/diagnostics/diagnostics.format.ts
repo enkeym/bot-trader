@@ -57,7 +57,15 @@ function stateLine(s: DiagnosticsSummary): string {
       : s.state === 'ON'
         ? 'включён'
         : 'выключен';
-  return `Режим: ${s.executionMode} · бот ${state} · фильтр ${s.inMarket ? 'в рынке' : 'в кэше'}`;
+  // Та же формулировка, что в `/stats`: при нескольких траншах «в рынке» —
+  // это доля, транш в кэше при остальных в рынке — штатное состояние (HR-M12).
+  const filter =
+    s.tranches > 1
+      ? `в рынке ${s.lanesInMarket} из ${s.tranches} траншей`
+      : s.inMarket
+        ? 'в рынке'
+        : 'в кэше';
+  return `Режим: ${s.executionMode} · бот ${state} · фильтр ${filter}`;
 }
 
 /** Ключевые числа — их полезно видеть и когда всё зелено. */

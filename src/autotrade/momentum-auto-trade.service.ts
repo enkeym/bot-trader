@@ -12,6 +12,7 @@ import {
 } from '../drizzle/schema';
 import {
   RebalanceService,
+  asFlagVector,
   type ResizeSkipReason,
 } from '../order/rebalance.service';
 import { mainKeyboardLayout } from '../telegram/telegram-buttons.const';
@@ -52,7 +53,11 @@ export interface CapitalChangeOutcome {
 export interface MomentumStatus {
   autoTradeEnabled: boolean;
   blockedReason: string | null;
+  /** Сводка: в рынке хотя бы один транш (HR-M12 п.4). */
   inMarket: boolean;
+  /** Сколько траншей сейчас в рынке по своим кривым — из `MOM_TRANCHES`. */
+  lanesInMarket: number;
+  tranches: number;
   /** Последняя точка дневной кривой — до сегодняшних движений денег. */
   equityUsdt: number | null;
   equityMa: number | null;
@@ -422,10 +427,24 @@ export class MomentumAutoTradeService implements OnModuleInit {
     const drawdownPercent = hasCurve ? ((peak - current) / peak) * 100 : null;
     const peakEquityUsdt =
       hasCurve && equityUsdt != null ? (equityUsdt * peak) / current : null;
+    const inMarket = state?.filterInMarket ?? true;
+    // То же чтение вектора, что у тика: пустой лейн берёт сводку, иначе отчёт до
+    // первого тика после апгрейда показал бы «0 из N» при открытом портфеле.
+    const tranches = Math.max(
+      1,
+      this.config.get<number>('momentum.tranches') ?? 1,
+    );
+    const lanesInMarket = asFlagVector(
+      state?.laneFilterInMarket,
+      tranches,
+      inMarket,
+    ).filter(Boolean).length;
     return {
       autoTradeEnabled: state?.autoTradeEnabled ?? false,
       blockedReason: state?.blockedReason ?? null,
-      inMarket: state?.filterInMarket ?? true,
+      inMarket,
+      lanesInMarket,
+      tranches,
       equityUsdt,
       equityMa: lastEquity?.equityMa ?? null,
       peakEquityUsdt,
