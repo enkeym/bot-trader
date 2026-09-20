@@ -1,5 +1,6 @@
 import 'reflect-metadata';
 import type { ConfigService } from '@nestjs/config';
+import { Column, Param } from 'drizzle-orm';
 import {
   RebalanceService,
   isTrancheRebalanceDay,
@@ -48,12 +49,19 @@ function makeDrizzle(tables: Map<unknown, Row[]>) {
     let table: unknown = null;
     let limit: number | null = null;
     let sortKey: string | null = null;
+    let filter: EqFilter | null = null;
     const b = {
       from(t: unknown) {
         table = t;
         return b;
       },
-      where: () => b,
+      where(cond?: unknown) {
+        // Понимаем только `eq(table.id, x)` и `eq(table.date, x)`: без этого
+        // «точка за сегодня уже есть» была бы истиной при любой непустой кривой.
+        // Остальные условия (status, isNotNull) по-прежнему не фильтруют.
+        filter = eqFilter(cond);
+        return b;
+      },
       orderBy: (key?: unknown) => {
         // Все запросы сервиса сортируют по убыванию даты — эмулируем это,
         // чтобы «последняя точка кривой» действительно была последней.
@@ -65,7 +73,15 @@ function makeDrizzle(tables: Map<unknown, Row[]>) {
         return b;
       },
       rows(): Row[] {
-        const all = [...(tables.get(table) ?? [])];
+        let all = [...(tables.get(table) ?? [])];
+        if (filter != null) {
+          const { column, value } = filter;
+          all = all.filter((r) =>
+            column === 'date'
+              ? Number(r.date) === Number(value)
+              : r[column] === value,
+          );
+        }
         if (sortKey != null) {
           all.sort((x, y) => {
             const a = x.date ?? x.ts ?? 0;
@@ -113,10 +129,18 @@ function makeDrizzle(tables: Map<unknown, Row[]>) {
     update: (table: unknown) => ({
       set(values: Row) {
         return {
-          where() {
+          where(cond?: unknown) {
             updated.push({ table, values });
             const rows = tables.get(table) ?? [];
-            for (const r of rows) Object.assign(r, values);
+            // `eq(table.id, x)` сужаем до одной строки, когда такая есть: дозаполнение
+            // кривой правит одну точку, а не всю таблицу. Строки без id (старые
+            // фикстуры) обновляются как раньше — все разом.
+            const f = eqFilter(cond);
+            const target =
+              f?.column === 'id' && rows.some((r) => r.id === f.value)
+                ? rows.filter((r) => r.id === f.value)
+                : rows;
+            for (const r of target) Object.assign(r, values);
             return Promise.resolve();
           },
         };
@@ -124,6 +148,22 @@ function makeDrizzle(tables: Map<unknown, Row[]>) {
     }),
   };
   return { drizzle: { db } as unknown as DrizzleService, inserted, updated };
+}
+
+interface EqFilter {
+  column: 'id' | 'date';
+  value: unknown;
+}
+
+/** Разбор `eq(table.id | table.date, value)`; null — другое условие или без него. */
+function eqFilter(cond: unknown): EqFilter | null {
+  const chunks = (cond as { queryChunks?: unknown[] } | undefined)?.queryChunks;
+  if (!Array.isArray(chunks)) return null;
+  const column = chunks.find((c) => c instanceof Column);
+  const param = chunks.find((c) => c instanceof Param);
+  if (!(column instanceof Column) || !(param instanceof Param)) return null;
+  if (column.name !== 'id' && column.name !== 'date') return null;
+  return { column: column.name, value: param.value };
 }
 
 function makeConfig(over: Record<string, unknown> = {}): ConfigService {
@@ -221,7 +261,8 @@ function build(
     tables?: Map<unknown, Row[]>;
     config?: ConfigService;
     futures?: FuturesStub;
-    expectedUsdt?: number;
+    /** null — цены не по всем ногам, ожидаемый банк недоступен (HR-M8). */
+    expectedUsdt?: number | null;
     netContributedUsdt?: number;
   } = {},
 ): Built {
@@ -235,7 +276,7 @@ function build(
         entryCount: 1,
         netContributedUsdt: p.netContributedUsdt ?? 1000,
       },
-      expectedUsdt: p.expectedUsdt ?? 1000,
+      expectedUsdt: p.expectedUsdt === undefined ? 1000 : p.expectedUsdt,
     }),
     getSummary: jest.fn().mockResolvedValue({
       entryCount: 1,
@@ -513,6 +554,107 @@ describe('Пропавшие цены не выдаются за нулевой 
       expect.objectContaining({ missing: ['F_USDT'] }),
     );
   }, 20_000);
+
+  it('пропущенный день дозаполняется следующим тиком, ретёрн не теряется', async () => {
+    const today = utcDayStart(Date.now());
+    const tables = new Map<unknown, Row[]>([
+      [
+        botState,
+        [
+          state({
+            shadowLongs: ['A_USDT'],
+            shadowShorts: ['F_USDT'],
+            shadowBasketAt: new Date(today - 10 * DAY),
+          }),
+        ],
+      ],
+      [
+        strategyEquityDaily,
+        [
+          {
+            id: 'known',
+            date: new Date(today - 3 * DAY),
+            equityUsdt: 1000,
+            strategyIndex: 1,
+            twrIndex: 1,
+            netContributedUsdt: 1000,
+          },
+          // Вчерашний тик цен не дождался — точка есть, индекса нет.
+          {
+            id: 'gap',
+            date: new Date(today - 2 * DAY),
+            equityUsdt: 1000,
+            strategyIndex: null,
+            twrIndex: 1,
+            netContributedUsdt: 1000,
+          },
+        ],
+      ],
+      [futuresPosition, []],
+    ]);
+    // Лонг +1%/день, шорт −1%/день → корзина даёт ровно +1% каждый день.
+    const futures = makeFutures({
+      getKlines: jest.fn().mockImplementation((symbol: string) =>
+        Promise.resolve({
+          ok: true,
+          candles: klinesFor(symbol, symbol === 'A_USDT' ? 0.01 : -0.01),
+        }),
+      ),
+    });
+    const { svc, auditLog, inserted, tables: t } = build({ tables, futures });
+
+    await svc.dailyEquityUpdate();
+
+    const gap = t.get(strategyEquityDaily)!.find((r) => r.id === 'gap')!;
+    expect(gap.strategyIndex).toBeCloseTo(1.01, 9);
+    // Без дозаполнения сегодняшняя точка была бы 1 × 1.01 — день выпал бы.
+    const point = inserted.find((i) => i.table === strategyEquityDaily);
+    expect(point?.values.strategyIndex).toBeCloseTo(1.01 * 1.01, 9);
+    expect(auditLog).toHaveBeenCalledWith(
+      'info',
+      'shadow_return_backfilled',
+      expect.objectContaining({
+        date: new Date(today - 2 * DAY).toISOString().slice(0, 10),
+        basketCount: 1,
+      }),
+    );
+  }, 20_000);
+});
+
+describe('HR-M8 — эквити без цен по ногам не становится точкой кривой', () => {
+  it('expectedUsdt = null → equity_snapshot unavailable, точка не пишется', async () => {
+    const today = utcDayStart(Date.now());
+    const tables = new Map<unknown, Row[]>([
+      [botState, [state()]],
+      [
+        strategyEquityDaily,
+        [
+          {
+            id: 'p1',
+            date: new Date(today - 2 * DAY),
+            equityUsdt: 1000,
+            strategyIndex: 1,
+            twrIndex: 1,
+            netContributedUsdt: 1000,
+          },
+        ],
+      ],
+      [futuresPosition, []],
+    ]);
+    const { svc, inserted, auditLog } = build({ tables, expectedUsdt: null });
+
+    const out = await svc.dailyEquityUpdate();
+
+    expect(out.equityUsdt).toBeNull();
+    expect(
+      inserted.find((i) => i.table === strategyEquityDaily),
+    ).toBeUndefined();
+    expect(auditLog).toHaveBeenCalledWith(
+      'warn',
+      'equity_snapshot',
+      expect.objectContaining({ outcome: 'unavailable' }),
+    );
+  });
 });
 
 describe('F4 — TWR-кривая очищена от денежных потоков', () => {

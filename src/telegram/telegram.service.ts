@@ -586,7 +586,9 @@ export class TelegramService
   private reportEquityUsdt(snapshot: CapitalSnapshot): number | null {
     if (snapshot.equityUsdt != null) return snapshot.equityUsdt;
     if (snapshot.summary.entryCount === 0) return null;
-    return snapshot.expectedUsdt > 0 ? snapshot.expectedUsdt : null;
+    return snapshot.expectedUsdt != null && snapshot.expectedUsdt > 0
+      ? snapshot.expectedUsdt
+      : null;
   }
 
   /** `/history` — закрытые позиции и журнал ребалансов. */
@@ -675,6 +677,17 @@ export class TelegramService
 
     const preview = await this.capital.previewDeclaration(declared);
     const { classification, equityUsdt, expectedUsdt } = preview;
+    // Ожидаемый банк не посчитан (цены не по всем ногам, HR-M8) — диалог
+    // остаётся открытым: классифицировать сумму по неполному PnL значит
+    // записать пропущенную ногу как пополнение или вывод.
+    if (classification == null) {
+      await ctx.reply(
+        '⚠️ Цены по открытым позициям сейчас недоступны — ожидаемый банк не посчитать, ' +
+          'а без него не отличить пополнение от результата торговли. ' +
+          'Пришлите сумму ещё раз через минуту. Отмена — /cancel',
+      );
+      return;
+    }
 
     // Первая запись и сверка не двигают капитал — подтверждать нечего.
     if (classification.kind === 'initial' || classification.kind === 'sync') {
@@ -703,7 +716,10 @@ export class TelegramService
     const isDeposit = classification.kind === 'deposit';
     const lines = [
       `Введено: ${fmtUsd(declared)} USDT`,
-      `Ожидалось: ${fmtUsd(expectedUsdt)} USDT (вложено ${fmtUsd(preview.summary.netContributedUsdt)} + результат торговли)`,
+      // До сюда доходят только deposit/withdrawal — у них ожидаемый банк всегда посчитан.
+      expectedUsdt != null
+        ? `Ожидалось: ${fmtUsd(expectedUsdt)} USDT (вложено ${fmtUsd(preview.summary.netContributedUsdt)} + результат торговли)`
+        : '',
       equityUsdt != null ? `На бирже: ${fmtUsd(equityUsdt)} USDT` : '',
       '',
       isDeposit

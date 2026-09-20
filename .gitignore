@@ -4,3 +4,6 @@ dist
 .env
 
 /generated/prisma
+
+# Выгрузки бота для сверки форварда (backtest/momentum-forward-check.ts)
+backtest/.forward/

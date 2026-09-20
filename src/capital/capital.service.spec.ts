@@ -4,13 +4,20 @@ import { CapitalService } from './capital.service';
 import type { AuditService } from '../audit/audit.service';
 import type { DrizzleService } from '../drizzle/drizzle.service';
 import type { MexcFuturesService } from '../mexc/mexc-futures.service';
-import { capitalLedger, strategyEquityDaily } from '../drizzle/schema';
+import {
+  capitalLedger,
+  futuresPosition,
+  strategyEquityDaily,
+} from '../drizzle/schema';
 
 /**
- * LIVE-ловушка позднего `/bank` (HR-M7): перевод пришёл на биржу ДО дневного
- * тика, а в ledger записан ПОСЛЕ. Точка кривой уже содержит деньги при
- * `flow = 0`, и без правки TWR получает фальшивый скачок, который следующий
- * тик превращает в фальшивую просадку и ложный circuit breaker.
+ * Два блока:
+ * - HR-M7 — LIVE-ловушка позднего `/bank`: перевод пришёл на биржу ДО дневного
+ *   тика, а в ledger записан ПОСЛЕ. Точка кривой уже содержит деньги при
+ *   `flow = 0`, и без правки TWR получает фальшивый скачок, который следующий
+ *   тик превращает в фальшивую просадку и ложный circuit breaker.
+ * - HR-M8 — нереализованный PnL без цены по ноге — это null, а не «ноль»: в
+ *   PAPER он кормит точку эквити, TWR и circuit breaker.
  */
 
 interface Row {
@@ -83,18 +90,46 @@ function makeDrizzle(tables: Map<unknown, Row[]>) {
   return { drizzle: { db } as unknown as DrizzleService, updated };
 }
 
-function makeService(tables: Map<unknown, Row[]>) {
+function makeService(
+  tables: Map<unknown, Row[]>,
+  futuresOver: Record<string, jest.Mock> = {},
+) {
   const { drizzle, updated } = makeDrizzle(tables);
   const audit = { log: jest.fn().mockResolvedValue(undefined) };
   const config = { get: () => undefined } as unknown as ConfigService;
-  const futures = {} as unknown as MexcFuturesService;
+  const futures = {
+    getAssets: jest.fn().mockResolvedValue({ ok: false, error: 'no keys' }),
+    getTickers: jest.fn().mockResolvedValue({ ok: true, tickers: new Map() }),
+    ...futuresOver,
+  };
   const service = new CapitalService(
     config,
     drizzle,
-    futures,
+    futures as unknown as MexcFuturesService,
     audit as unknown as AuditService,
   );
-  return { service, audit, updated };
+  return { service, audit, updated, futures };
+}
+
+function openPosition(p: {
+  symbol: string;
+  side: 'long' | 'short';
+  entryPrice: number;
+  notionalUsdt: number;
+}): Row {
+  return { ...p, status: 'open', realizedPnlUsdt: 0 };
+}
+
+function tickers(prices: Record<string, number>) {
+  return {
+    ok: true,
+    tickers: new Map(
+      Object.entries(prices).map(([symbol, price]) => [
+        symbol,
+        { symbol, lastPrice: price, fairPrice: price },
+      ]),
+    ),
+  };
 }
 
 function ledgerInitial(amountUsdt: number): Row {
@@ -332,5 +367,129 @@ describe('CapitalService.recordEntry — поздний /bank после тик�
     });
 
     expect(updated).toHaveLength(0);
+  });
+});
+
+describe('CapitalService.getSnapshot — нереализованный PnL без цены = null (HR-M8)', () => {
+  const positions = () => [
+    openPosition({
+      symbol: 'A_USDT',
+      side: 'long',
+      entryPrice: 100,
+      notionalUsdt: 500,
+    }),
+    openPosition({
+      symbol: 'B_USDT',
+      side: 'short',
+      entryPrice: 10,
+      notionalUsdt: 500,
+    }),
+  ];
+
+  it('цены по всем ногам одним пакетным запросом → сумма и ожидаемый банк', async () => {
+    const tables = new Map<unknown, Row[]>([
+      [capitalLedger, [ledgerInitial(1500)]],
+      [futuresPosition, positions()],
+    ]);
+    const { service, futures, audit } = makeService(tables, {
+      getTickers: jest
+        .fn()
+        .mockResolvedValue(tickers({ A_USDT: 110, B_USDT: 9 })),
+    });
+
+    const snap = await service.getSnapshot();
+
+    // Лонг +10% на 500 = +50, шорт −10% на 500 = +50.
+    expect(snap.unrealizedPnlUsdt).toBeCloseTo(100, 8);
+    expect(snap.expectedUsdt).toBeCloseTo(1600, 8);
+    expect(futures.getTickers).toHaveBeenCalledTimes(1);
+    expect(futures.getTickers).toHaveBeenCalledWith(['A_USDT', 'B_USDT']);
+    expect(audit.log).not.toHaveBeenCalledWith(
+      'warn',
+      'prices_incomplete',
+      expect.anything(),
+    );
+  });
+
+  it('пакетный запрос отказал → null и prices_incomplete, а не «ноль»', async () => {
+    const tables = new Map<unknown, Row[]>([
+      [capitalLedger, [ledgerInitial(1500)]],
+      [futuresPosition, positions()],
+    ]);
+    const { service, audit } = makeService(tables, {
+      getTickers: jest.fn().mockResolvedValue({ ok: false, error: 'code 510' }),
+    });
+
+    const snap = await service.getSnapshot();
+
+    expect(snap.unrealizedPnlUsdt).toBeNull();
+    expect(snap.expectedUsdt).toBeNull();
+    expect(audit.log).toHaveBeenCalledWith(
+      'warn',
+      'prices_incomplete',
+      expect.objectContaining({ stage: 'unrealized_pnl', error: 'code 510' }),
+    );
+  });
+
+  it('нет цены по одной ноге → null целиком, частичная сумма не считается', async () => {
+    const tables = new Map<unknown, Row[]>([
+      [capitalLedger, [ledgerInitial(1500)]],
+      [futuresPosition, positions()],
+    ]);
+    const { service, audit } = makeService(tables, {
+      getTickers: jest.fn().mockResolvedValue(tickers({ A_USDT: 110 })),
+    });
+
+    const snap = await service.getSnapshot();
+
+    expect(snap.unrealizedPnlUsdt).toBeNull();
+    expect(snap.expectedUsdt).toBeNull();
+    expect(audit.log).toHaveBeenCalledWith(
+      'warn',
+      'prices_incomplete',
+      expect.objectContaining({
+        stage: 'unrealized_pnl',
+        missing: ['B_USDT'],
+      }),
+    );
+  });
+
+  it('открытых позиций нет → 0 без похода в биржу', async () => {
+    const tables = new Map<unknown, Row[]>([
+      [capitalLedger, [ledgerInitial(1500)]],
+    ]);
+    const { service, futures } = makeService(tables);
+
+    const snap = await service.getSnapshot();
+
+    expect(snap.unrealizedPnlUsdt).toBe(0);
+    expect(snap.expectedUsdt).toBe(1500);
+    expect(futures.getTickers).not.toHaveBeenCalled();
+  });
+
+  it('previewDeclaration без ожидаемого банка не классифицирует сумму', async () => {
+    const tables = new Map<unknown, Row[]>([
+      [capitalLedger, [ledgerInitial(1500)]],
+      [futuresPosition, positions()],
+    ]);
+    const { service } = makeService(tables, {
+      getTickers: jest.fn().mockResolvedValue({ ok: false, error: 'code 510' }),
+    });
+
+    const preview = await service.previewDeclaration(3000);
+
+    expect(preview.classification).toBeNull();
+    expect(preview.expectedUsdt).toBeNull();
+  });
+
+  it('первая запись банка классифицируется и без цен', async () => {
+    const tables = new Map<unknown, Row[]>([[futuresPosition, positions()]]);
+    const { service } = makeService(tables, {
+      getTickers: jest.fn().mockResolvedValue({ ok: false, error: 'code 510' }),
+    });
+
+    const preview = await service.previewDeclaration(1500);
+
+    expect(preview.classification?.kind).toBe('initial');
   });
 });

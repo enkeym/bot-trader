@@ -41,19 +41,26 @@ export interface CapitalSnapshot {
   equityUsdt: number | null;
   /** Заработано ботом по закрытым позициям. */
   realizedPnlUsdt: number;
-  /** Бумажный PnL открытого портфеля. */
-  unrealizedPnlUsdt: number;
-  /** Сколько должно быть на счёте, если деньги двигала только торговля. */
-  expectedUsdt: number;
+  /**
+   * Бумажный PnL открытого портфеля. null — цены пришли не по всем ногам:
+   * нет данных, а не «ноль» (HR-M8).
+   */
+  unrealizedPnlUsdt: number | null;
+  /**
+   * Сколько должно быть на счёте, если деньги двигала только торговля.
+   * null — не посчитать без полного нереализованного PnL.
+   */
+  expectedUsdt: number | null;
   /** Прибыль от банка: эквити − вложенный капитал. */
   pnlUsdt: number | null;
   pnlPercent: number | null;
 }
 
 export interface CapitalDeclarationPreview {
-  classification: CapitalClassification;
+  /** null — ожидаемый банк недоступен, сравнивать введённую сумму не с чем. */
+  classification: CapitalClassification | null;
   equityUsdt: number | null;
-  expectedUsdt: number;
+  expectedUsdt: number | null;
   summary: CapitalSummary;
 }
 
@@ -169,11 +176,14 @@ export class CapitalService implements OnModuleInit, OnModuleDestroy {
       this.log.warn(`Эквити недоступно: ${equity.error}`);
     }
 
-    const expectedUsdt = expectedEquityUsdt({
-      netContributedUsdt: summary.netContributedUsdt,
-      realizedPnlUsdt,
-      unrealizedPnlUsdt,
-    });
+    const expectedUsdt =
+      unrealizedPnlUsdt == null
+        ? null
+        : expectedEquityUsdt({
+            netContributedUsdt: summary.netContributedUsdt,
+            realizedPnlUsdt,
+            unrealizedPnlUsdt,
+          });
 
     const pnl =
       equityUsdt != null
@@ -202,13 +212,20 @@ export class CapitalService implements OnModuleInit, OnModuleDestroy {
     declaredUsdt: number,
   ): Promise<CapitalDeclarationPreview> {
     const snap = await this.getSnapshot();
-    const classification = classifyCapitalDeclaration({
-      declaredUsdt,
-      expectedUsdt: snap.expectedUsdt,
-      hasPriorEntries: snap.summary.entryCount > 0,
-      tolerancePercent: this.tolerancePercent,
-      minToleranceUsdt: this.minToleranceUsdt,
-    });
+    const hasPriorEntries = snap.summary.entryCount > 0;
+    // Первой записи сравнивать не с чем — ожидаемый банк ей не нужен. Дальше
+    // без него нельзя: классификация по неполному PnL записала бы в ledger
+    // депозит/вывод размером с пропущенную ногу.
+    const classification =
+      hasPriorEntries && snap.expectedUsdt == null
+        ? null
+        : classifyCapitalDeclaration({
+            declaredUsdt,
+            expectedUsdt: snap.expectedUsdt ?? 0,
+            hasPriorEntries,
+            tolerancePercent: this.tolerancePercent,
+            minToleranceUsdt: this.minToleranceUsdt,
+          });
     return {
       classification,
       equityUsdt: snap.equityUsdt,
@@ -356,12 +373,18 @@ export class CapitalService implements OnModuleInit, OnModuleDestroy {
    * Нереализованный PnL по открытому портфелю. Считается через нотионал,
    * а не через контракты: `notional × (mark/entry − 1) × направление` даёт то
    * же число, но не требует спек контракта (contractSize уже зашит в нотионал
-   * на момент входа) — на один сетевой запрос на символ меньше.
+   * на момент входа).
+   *
+   * Цены — ОДНИМ пакетным запросом (HR-M8): цикл одиночных `getTicker` на
+   * 16 ног ловил code 510, и вклад отказавшей ноги молча считался нулём. В
+   * PAPER это число — вход `resolveEquityUsdt` → точка эквити → TWR → circuit
+   * breaker, то есть пропуск одной ноги рисовал ложный однодневный провал
+   * кривой. Нет цены хотя бы по одной ноге → null, а не частичная сумма.
    *
    * Читаем таблицу напрямую, а не через RebalanceService: OrderModule
    * импортирует CapitalModule, и обратная зависимость замкнула бы цикл.
    */
-  private async getUnrealizedPnlUsdt(): Promise<number> {
+  private async getUnrealizedPnlUsdt(): Promise<number | null> {
     const rows = await this.drizzle.db
       .select({
         symbol: futuresPosition.symbol,
@@ -371,16 +394,40 @@ export class CapitalService implements OnModuleInit, OnModuleDestroy {
       })
       .from(futuresPosition)
       .where(eq(futuresPosition.status, 'open'));
+    const legs = rows.filter((r) => r.entryPrice > 0 && r.notionalUsdt > 0);
+    if (legs.length === 0) return 0;
+
+    const symbols = [...new Set(legs.map((r) => r.symbol))];
+    const res = await this.futures.getTickers(symbols);
+    if (!res.ok) {
+      await this.audit.log('warn', 'prices_incomplete', {
+        stage: 'unrealized_pnl',
+        requested: symbols.length,
+        loaded: 0,
+        error: res.error,
+      });
+      return null;
+    }
+
+    const marks = new Map<string, number>();
+    for (const [symbol, t] of res.tickers) {
+      const mark = t.fairPrice || t.lastPrice;
+      if (mark > 0) marks.set(symbol, mark);
+    }
+    const missing = symbols.filter((s) => !marks.has(s));
+    if (missing.length > 0) {
+      await this.audit.log('warn', 'prices_incomplete', {
+        stage: 'unrealized_pnl',
+        requested: symbols.length,
+        loaded: marks.size,
+        missing,
+      });
+      return null;
+    }
 
     let total = 0;
-    for (const r of rows) {
-      if (!(r.entryPrice > 0) || !(r.notionalUsdt > 0)) continue;
-      const tick = await this.futures.getTicker(r.symbol);
-      // Цена недоступна — считаем вклад позиции нулевым, а не роняем весь расчёт:
-      // это оценка для отчёта, эквити берётся с биржи отдельно.
-      if (!tick.ok) continue;
-      const mark = tick.ticker.fairPrice || tick.ticker.lastPrice;
-      if (!(mark > 0)) continue;
+    for (const r of legs) {
+      const mark = marks.get(r.symbol) ?? 0;
       const dir = r.side === 'short' ? -1 : 1;
       total += r.notionalUsdt * (mark / r.entryPrice - 1) * dir;
     }

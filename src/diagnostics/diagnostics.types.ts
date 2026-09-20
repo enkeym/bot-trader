@@ -115,8 +115,8 @@ export interface CapitalSnap {
   netContributedUsdt: number;
   /** Эквити с биржи; null — нет ключей или биржа молчит. */
   equityUsdt: number | null;
-  /** Сколько должно быть, если деньги двигала только торговля. */
-  expectedUsdt: number;
+  /** Сколько должно быть, если деньги двигала только торговля; null — нет цен по ногам. */
+  expectedUsdt: number | null;
   realizedPnlUsdt: number;
 }
 
