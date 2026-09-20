@@ -603,6 +603,7 @@ export class RebalanceService {
         inMarket,
         exposureApplied: exposureMult,
         strategyIndex: shadow.index,
+        laneIndexes: shadow.laneIndexes,
         netContributedUsdt: twr.netContributedUsdt,
         twrIndex: twr.index,
         createdAt: new Date(),
@@ -668,10 +669,15 @@ export class RebalanceService {
     closes: Map<string, Map<number, number>>,
     date: Date,
     alreadyRecordedToday: boolean,
-  ): Promise<{ index: number | null; series: number[] }> {
+  ): Promise<{
+    index: number | null;
+    series: number[];
+    laneIndexes: (number | null)[];
+  }> {
     const state = await this.readBotState();
     const baskets = this.readBaskets(state);
     const pendingCost = state?.shadowPendingCost ?? 0;
+    const lanePending = asCostVector(state?.lanePendingCost, cfg.tranches);
 
     const asOfMs = date.getTime();
     // Комиссия смены корзины была отложена с прошлого ребаланса (в оракуле она
@@ -685,21 +691,58 @@ export class RebalanceService {
     const rawRet = this.basketsDailyReturn(closes, baskets, asOfMs);
     const dailyRet = rawRet == null ? null : rawRet - pendingCost;
 
+    // То же по КАЖДОМУ лейну отдельно: именно своя кривая, а не общая, будет
+    // входом crash-фильтра транша. Комиссия смены корзины вычитается СВОЯ:
+    // внутри лейна оборачивается вся его корзина, а не 1/N портфеля.
+    const laneRets = new Array<number | null>(cfg.tranches).fill(null);
+    for (const b of baskets) {
+      if (b.lane < 0 || b.lane >= laneRets.length) continue;
+      const raw = this.basketDailyReturn(closes, b, asOfMs);
+      laneRets[b.lane] = raw == null ? null : raw - (lanePending[b.lane] ?? 0);
+    }
+
     // Пропущенные ранее дни дозаполняем ДО сегодняшней точки: иначе сегодняшний
     // ретёрн прицепится к индексу позавчерашнего дня, и вчерашнее движение
     // рынка исчезнет из кривой навсегда.
-    const prevIndex = await this.backfillShadowGaps(closes, baskets, asOfMs);
+    const prev = await this.backfillShadowGaps(
+      closes,
+      baskets,
+      asOfMs,
+      cfg.tranches,
+    );
+    const prevIndex = prev.index;
     const index = alreadyRecordedToday
       ? ((await this.strategyIndexFor(date)) ?? prevIndex)
       : dailyRet == null
         ? null
         : (prevIndex ?? 1) * (1 + dailyRet);
 
-    if (dailyRet == null && !alreadyRecordedToday && baskets.length > 0) {
-      await this.audit.log('warn', 'shadow_return_unavailable', {
-        basketCount: baskets.length,
-        date: date.toISOString().slice(0, 10),
-      });
+    // Кривая лейна тянется от его собственного последнего значения: лейны
+    // пропускают дни независимо друг от друга (у каждого свои символы).
+    const laneIndexes = alreadyRecordedToday
+      ? await this.laneIndexesFor(date, cfg.tranches)
+      : laneRets.map((r, lane) =>
+          r == null ? null : (prev.lanes[lane] ?? 1) * (1 + r),
+        );
+
+    if (!alreadyRecordedToday) {
+      if (dailyRet == null && baskets.length > 0) {
+        await this.audit.log('warn', 'shadow_return_unavailable', {
+          basketCount: baskets.length,
+          date: date.toISOString().slice(0, 10),
+        });
+      }
+      // Пропуск ПО ЛЕЙНУ — отдельное событие: по одной общей записи не видно,
+      // чья кривая осталась без дня, а фильтр этого лейна решает именно по ней.
+      for (const b of baskets) {
+        if (b.lane < 0 || b.lane >= laneRets.length) continue;
+        if (laneRets[b.lane] != null) continue;
+        await this.audit.log('warn', 'shadow_return_unavailable', {
+          lane: b.lane,
+          basketCount: baskets.length,
+          date: date.toISOString().slice(0, 10),
+        });
+      }
     }
 
     // Обновление корзины — ПОСЛЕ расчёта ретёрна: сегодняшний ретёрн относится
@@ -737,11 +780,10 @@ export class RebalanceService {
           nextLongs.filter((s) => !(evicted?.longs ?? []).includes(s)).length +
           nextShorts.filter((s) => !(evicted?.shorts ?? []).includes(s)).length;
         const denom = nextLongs.length + nextShorts.length;
-        const cost =
-          denom > 0
-            ? ((changed / denom) * 2 * (cfg.takerFeePercent / 100)) /
-              Math.max(1, cfg.tranches)
-            : 0;
+        // Общая кривая платит 1/N: меняется одна корзина из N.
+        const laneCost =
+          denom > 0 ? (changed / denom) * 2 * (cfg.takerFeePercent / 100) : 0;
+        const cost = laneCost / Math.max(1, cfg.tranches);
         const next = evicted ? baskets.slice(1) : [...baskets];
         // Новая корзина занимает СЛОТ вытесненной — и её номер лейна тоже:
         // кривая транша обязана быть непрерывной, иначе crash-фильтр этого лейна
@@ -759,7 +801,12 @@ export class RebalanceService {
           atMs: asOfMs,
           lane,
         });
-        await this.saveBaskets(next, cfg.tranches, date, cost);
+        // А вот ЛЕЙН платит полную ставку: внутри него заменяется вся корзина.
+        // Сохранить тут 1/N значило бы систематически завышать кривые лейнов —
+        // фильтр решал бы по прикрашенному ряду (та же природа, что у F8 и HR-M8).
+        const nextLanePending = [...lanePending];
+        nextLanePending[lane] = laneCost;
+        await this.saveBaskets(next, cfg.tranches, date, cost, nextLanePending);
       } else {
         await this.audit.log('warn', 'prices_incomplete', {
           stage: 'shadow_basket',
@@ -767,28 +814,42 @@ export class RebalanceService {
           universe: cfg.universe.length,
         });
       }
-    } else if (pendingCost !== 0 && dailyRet != null) {
+    } else {
       // Комиссия уже вычтена из сегодняшнего ретёрна — второй раз не берём.
       // Если ретёрна не было, вычета тоже не было: долг оставляем на завтра.
-      await this.saveShadowPendingCost(0);
+      // У лейнов тот же счёт, но полейнно: у одного транша ретёрн может быть,
+      // а у соседнего — нет.
+      const clearedLanes = lanePending.map((c, lane) =>
+        c !== 0 && laneRets[lane] != null ? 0 : c,
+      );
+      const laneDebtChanged = clearedLanes.some(
+        (c, lane) => c !== lanePending[lane],
+      );
+      if ((pendingCost !== 0 && dailyRet != null) || laneDebtChanged) {
+        await this.saveShadowPendingCost(
+          pendingCost !== 0 && dailyRet != null ? 0 : pendingCost,
+          clearedLanes,
+        );
+      }
     }
 
     const series = await this.strategyIndexSeries(cfg.equityMaDays);
     const withToday =
       alreadyRecordedToday || index == null ? series : [...series, index];
-    return { index, series: withToday };
+    return { index, series: withToday, laneIndexes };
   }
 
   /**
-   * Долларно-нейтральный ретёрн корзин за день `dayMs` (от закрытия
-   * предыдущего дня к закрытию этого), усреднённый по ВСЕМ переданным
-   * корзинам (транши весят поровну — HR-M9). null — данных не хватило хотя бы по
-   * одной ноге одной корзины: среднее по оставшимся молча поменяло бы вес
-   * транша (HR-M8, «нет данных ≠ ноль»).
+   * Долларно-нейтральный ретёрн ОДНОЙ корзины за день `dayMs` (от закрытия
+   * предыдущего дня к закрытию этого). null — данных не хватило хотя бы по
+   * одной ноге (HR-M8, «нет данных ≠ ноль»).
+   *
+   * Это и есть сырой ретёрн ЛЕЙНА: по нему живёт кривая транша, по которой
+   * решает его crash-фильтр.
    */
-  private basketsDailyReturn(
+  private basketDailyReturn(
     closes: Map<string, Map<number, number>>,
-    baskets: StoredBasket[],
+    basket: StoredBasket,
     dayMs: number,
   ): number | null {
     const prevDayMs = dayMs - DAY_MS;
@@ -811,13 +872,29 @@ export class RebalanceService {
         : null;
     };
 
+    const lr = legReturn(basket.longs);
+    const sr = legReturn(basket.shorts);
+    if (lr == null || sr == null) return null;
+    return 0.5 * lr - 0.5 * sr;
+  }
+
+  /**
+   * То же, усреднённое по ВСЕМ переданным корзинам (транши весят поровну —
+   * HR-M9) — это общая кривая `strategyIndex`, на которой держатся отчёты и
+   * сверка форварда. null у любой корзины делает null весь день: среднее по
+   * оставшимся молча поменяло бы вес транша.
+   */
+  private basketsDailyReturn(
+    closes: Map<string, Map<number, number>>,
+    baskets: StoredBasket[],
+    dayMs: number,
+  ): number | null {
     let sum = 0;
     let covered = 0;
     for (const b of baskets) {
-      const lr = legReturn(b.longs);
-      const sr = legReturn(b.shorts);
-      if (lr == null || sr == null) return null;
-      sum += 0.5 * lr - 0.5 * sr;
+      const r = this.basketDailyReturn(closes, b, dayMs);
+      if (r == null) return null;
+      sum += r;
       covered += 1;
     }
     return covered > 0 ? sum / covered : null;
@@ -849,29 +926,39 @@ export class RebalanceService {
     closes: Map<string, Map<number, number>>,
     baskets: StoredBasket[],
     todayMs: number,
-  ): Promise<number | null> {
+    tranches: number,
+  ): Promise<{ index: number | null; lanes: (number | null)[] }> {
     const rows = await this.drizzle.db
       .select({
         id: strategyEquityDaily.id,
         date: strategyEquityDaily.date,
         strategyIndex: strategyEquityDaily.strategyIndex,
+        laneIndexes: strategyEquityDaily.laneIndexes,
       })
       .from(strategyEquityDaily)
       .orderBy(desc(strategyEquityDaily.date))
       .limit(SHADOW_BACKFILL_MAX_ROWS);
 
     const gaps: Array<{ id: string; dayMs: number }> = [];
+    // Лейн мог пропустить день, когда остальные его не пропускали (у каждого
+    // свои символы), поэтому последнее известное значение ищется ПО КАЖДОМУ
+    // лейну отдельно, а не по одной общей строке.
+    const lanes = new Array<number | null>(Math.max(0, tranches)).fill(null);
     let index: number | null = null;
     for (const r of rows) {
       const dayMs = utcDayStart(r.date.getTime());
       if (dayMs >= todayMs) continue;
+      const rowLanes = asIndexVector(r.laneIndexes, tranches);
+      for (let lane = 0; lane < lanes.length; lane += 1) {
+        if (lanes[lane] == null) lanes[lane] = rowLanes[lane];
+      }
       if (r.strategyIndex != null) {
         index = r.strategyIndex;
         break;
       }
       gaps.push({ id: r.id, dayMs });
     }
-    if (index == null) return null;
+    if (index == null) return { index: null, lanes };
 
     for (const gap of gaps.reverse()) {
       const held = baskets.filter((b) => utcDayStart(b.atMs) < gap.dayMs);
@@ -881,18 +968,33 @@ export class RebalanceService {
           : null;
       if (ret == null) break;
       index = index * (1 + ret);
+      // Лейны дозаполняются тем же ретёрном своей корзины; лейн, по
+      // которому данных нет, остаётся `null` в строке и тянет своё последнее
+      // значение дальше — нуля в кривой не появляется нигде (HR-M8).
+      const gapLanes = new Array<number | null>(lanes.length).fill(null);
+      for (const b of held) {
+        if (b.lane < 0 || b.lane >= lanes.length) continue;
+        const laneRet = this.basketDailyReturn(closes, b, gap.dayMs);
+        if (laneRet == null) continue;
+        const base = lanes[b.lane] ?? 1;
+        gapLanes[b.lane] = base * (1 + laneRet);
+        lanes[b.lane] = gapLanes[b.lane];
+      }
       await this.drizzle.db
         .update(strategyEquityDaily)
-        .set({ strategyIndex: index })
+        .set({ strategyIndex: index, laneIndexes: gapLanes })
         .where(eq(strategyEquityDaily.id, gap.id));
       await this.audit.log('info', 'shadow_return_backfilled', {
         date: new Date(gap.dayMs).toISOString().slice(0, 10),
         dailyRet: ret,
         basketCount: held.length,
         strategyIndex: index,
+        lanes: gapLanes
+          .map((x, lane) => (x == null ? null : lane))
+          .filter((lane): lane is number => lane != null),
       });
     }
-    return index;
+    return { index, lanes };
   }
 
   /**
@@ -1471,6 +1573,20 @@ export class RebalanceService {
       .reverse();
   }
 
+  /** Индексы лейнов за конкретный день (повторный тик не пересчитывает кривые). */
+  private async laneIndexesFor(
+    date: Date,
+    tranches: number,
+  ): Promise<(number | null)[]> {
+    const row = await this.drizzle.db
+      .select({ laneIndexes: strategyEquityDaily.laneIndexes })
+      .from(strategyEquityDaily)
+      .where(eq(strategyEquityDaily.date, date))
+      .limit(1)
+      .then((r) => r[0] ?? null);
+    return asIndexVector(row?.laneIndexes, tranches);
+  }
+
   /** Индекс за конкретный день (повторный тик читает уже записанное, F6). */
   private async strategyIndexFor(date: Date): Promise<number | null> {
     const row = await this.drizzle.db
@@ -1539,6 +1655,7 @@ export class RebalanceService {
     tranches: number,
     at: Date,
     pendingCost: number,
+    lanePendingCost: number[],
   ): Promise<void> {
     const kept = baskets.slice(-Math.max(1, tranches));
     const newest = kept[kept.length - 1];
@@ -1552,6 +1669,7 @@ export class RebalanceService {
         shadowShorts: newest.shorts,
         shadowBasketAt: at,
         shadowPendingCost: pendingCost,
+        lanePendingCost,
         updatedAt: new Date(),
       })
       .where(eq(botState.id, 'default'));
@@ -1575,10 +1693,17 @@ export class RebalanceService {
       .where(eq(botState.id, 'default'));
   }
 
-  private async saveShadowPendingCost(cost: number): Promise<void> {
+  private async saveShadowPendingCost(
+    cost: number,
+    lanePendingCost: number[],
+  ): Promise<void> {
     await this.drizzle.db
       .update(botState)
-      .set({ shadowPendingCost: cost, updatedAt: new Date() })
+      .set({
+        shadowPendingCost: cost,
+        lanePendingCost,
+        updatedAt: new Date(),
+      })
       .where(eq(botState.id, 'default'));
   }
 
@@ -1963,6 +2088,34 @@ function asSymbolList(value: unknown): string[] {
   return value.filter(
     (x): x is string => typeof x === 'string' && x.length > 0,
   );
+}
+
+/**
+ * Вектор отложенных комиссий по лейнам из jsonb. Отсутствующий элемент — 0:
+ * это не измерение рынка, а накопленный долг, и его отсутствие означает ноль.
+ */
+function asCostVector(value: unknown, size: number): number[] {
+  const out = new Array<number>(Math.max(0, size)).fill(0);
+  if (!Array.isArray(value)) return out;
+  for (let i = 0; i < out.length; i += 1) {
+    const x: unknown = value[i];
+    if (typeof x === 'number' && Number.isFinite(x)) out[i] = x;
+  }
+  return out;
+}
+
+/**
+ * Вектор индексов лейнов из jsonb. Здесь, наоборот, пропуск остаётся `null`:
+ * замена на 0 или 1 дала бы фильтру выдуманную точку кривой (HR-M8).
+ */
+function asIndexVector(value: unknown, size: number): (number | null)[] {
+  const out = new Array<number | null>(Math.max(0, size)).fill(null);
+  if (!Array.isArray(value)) return out;
+  for (let i = 0; i < out.length; i += 1) {
+    const x: unknown = value[i];
+    if (typeof x === 'number' && Number.isFinite(x)) out[i] = x;
+  }
+  return out;
 }
 
 function sleep(ms: number): Promise<void> {
