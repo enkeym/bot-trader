@@ -410,3 +410,94 @@ export async function loadHistory(
   );
   return { series, dates, fromMs, toMs, splitMs };
 }
+
+// ── Статистика, фазы и бутстрап: общее для BT-скриптов ──────────────────────
+// Раньше эти функции жили копиями в momentum-tranches.ts и momentum-montecarlo.ts.
+// Копия статистики — тот же класс ошибки, что копия цикла симуляции (HR-M1):
+// разойдутся — и два скрипта напечатают несравнимые числа под одними именами.
+
+export function median(values: number[]): number {
+  const a = [...values].sort((x, y) => x - y);
+  const mid = Math.floor(a.length / 2);
+  return a.length % 2 === 0 ? (a[mid - 1] + a[mid]) / 2 : a[mid];
+}
+
+/** Перцентиль по ближайшему рангу: `q` в долях (0.05 — 5-й перцентиль). */
+export function percentile(values: number[], q: number): number {
+  const a = [...values].sort((x, y) => x - y);
+  const idx = Math.min(
+    a.length - 1,
+    Math.max(0, Math.round(q * (a.length - 1))),
+  );
+  return a[idx];
+}
+
+/**
+ * Фазы одного транш-набора: `n` сдвигов, разложенных по циклу как можно ровнее.
+ * Зеркало сетки оракула (`rebalanceDayIndex`): инстант i приходится на
+ * `round(i * cycle / n)`, поэтому набор фаз и дни ребаланса прода описывают одно
+ * и то же расписание. Иное сопоставление развело бы parity.
+ */
+export function phaseSet(
+  offset: number,
+  n: number,
+  cycle: number = REF.rebalDays,
+): number[] {
+  const out = new Set<number>();
+  for (let i = 0; i < n; i += 1) {
+    out.add((offset + Math.round((i * cycle) / n)) % cycle);
+  }
+  return [...out].sort((a, b) => a - b);
+}
+
+/**
+ * Дневной ретёрн портфеля из равных долей — среднее по траншам. Веса держатся
+ * равными (капитал перекладывается между траншами при каждом ребалансе), иначе
+ * со временем портфель сползёт в тот транш, которому повезло, и мы вернёмся к
+ * ставке на одну фазу.
+ */
+export function blend(perPhase: DailyRet[][], phases: number[]): DailyRet[] {
+  const len = perPhase[phases[0]].length;
+  const out: DailyRet[] = [];
+  for (let i = 0; i < len; i += 1) {
+    let s = 0;
+    for (const p of phases) s += perPhase[p][i].r;
+    out.push({ t: perPhase[phases[0]][i].t, r: s / phases.length });
+  }
+  return out;
+}
+
+/** Детерминированный PRNG — прогон воспроизводим (как в momentum-universe.ts). */
+export function mulberry32(seed: number): () => number {
+  let s = seed;
+  return () => {
+    s |= 0;
+    s = (s + 0x6d2b79f5) | 0;
+    let t = Math.imul(s ^ (s >>> 15), 1 | s);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/**
+ * Block-bootstrap: склеиваем путь из случайных блоков подряд идущих дней.
+ * Источников может быть несколько (по одному на фазу ребаланса) — тогда блок
+ * берётся из случайной фазы: прод стартует с произвольного дня, а фаза сильно
+ * меняет глубину просадки (BT-4).
+ */
+export function bootstrapPath(
+  sources: number[][],
+  len: number,
+  block: number,
+  rng: () => number,
+): number[] {
+  const out: number[] = [];
+  while (out.length < len) {
+    const src = sources[Math.floor(rng() * sources.length) % sources.length];
+    const start = Math.floor(rng() * Math.max(1, src.length - block));
+    for (let i = 0; i < block && out.length < len; i += 1) {
+      out.push(src[(start + i) % src.length]);
+    }
+  }
+  return out;
+}
