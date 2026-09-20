@@ -708,6 +708,7 @@ describe('MomentumAutoTradeService — пересайз под новый бан
       return {
         equityUsdt: 1000,
         exposureMult: 1,
+        laneExposure: [1],
         inMarket: true,
         flippedToCash: false,
       };

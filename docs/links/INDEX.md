@@ -12,7 +12,7 @@
 | Хранилище | `storage.md` | новая таблица, `schema.ts`, `Makefile` (`clean-data`/`prepare-live`), `TradeExportService.buildBundle` |
 | Аудит | `audit.md` | имя события, `audit.log(...)`, `WATCHED_ACTIONS`, читатели выгрузки и `/stats` |
 | Предохранители | `protection.md` | гейты входов, пауза ребалансов, просадка, пик, TWR, `CapitalLedger`, `/bank`, `/withdraw`, `checkCircuitBreaker` |
-| Crash-фильтр | `crash-filter.md` | `CrashFilterService`, `resolveEquityUsdt`, длина SMA, `strategyEquityDaily`, `updateShadowCurve`, теневая корзина, дневной тик |
+| Crash-фильтр | `crash-filter.md` | `CrashFilterService`, `resolveEquityUsdt`, длина SMA, `strategyEquityDaily`, `updateShadowCurve`, теневая корзина, дневной тик, лейн-кривые (`laneIndexes`, `laneExposures`, `resizeToLaneExposure`) |
 | Telegram | `telegram.md` | обработчик, меняющий состояние, любая клавиатура, диалог банка, `BankPrompt.intent`, `bankDialogEnablesTrading`, `handleBankAmount` |
 | Parity с оракулом | `parity.md` | параметр стратегии (lookback, quantile, rebalanceDays, equityMaDays, gross), `momentum-core.ts`, parity-тесты, фикстуры и `PARITY_FIXTURES`, `diagnostics.rules.ts` |
 | Транши | `tranches.md` | `botState.baskets`, `executeRebalance`, `buildFromBaskets`, `scheduleNextRebalance`, `resizeToEquity` |
