@@ -9,6 +9,12 @@ import {
   type CoreSeries,
   type DailyRet,
 } from '../../backtest/momentum-core';
+import { historySourceTag } from '../../backtest/mexc-history';
+import {
+  DAY,
+  STALE_HISTORY_DAYS,
+  UNIVERSE,
+} from '../../backtest/momentum-detailed';
 
 /**
  * PARITY-ТЕСТ на РЕАЛЬНЫХ данных (дополняет синтетический momentum-parity.spec.ts).
@@ -31,7 +37,13 @@ interface RawCandle {
   close: number;
 }
 
-/** Берёт для символа кэш-файл 1d с самым широким покрытием (fromMs..toMs в имени). */
+/**
+ * Берёт для символа кэш-файл 1d с самым широким покрытием (fromMs..toMs в
+ * имени), при равной ширине — самый свежий по `toMs`. Без второго признака
+ * прогоны разных дат дают файлы одинаковой ширины, порядок `readdirSync`
+ * решает, какой возьмётся, и символы приезжают из РАЗНЫХ поколений кэша —
+ * ряды кончаются в разные дни, и это выглядит как обрыв истории.
+ */
 function pickWidestCacheFile(symbol: string): string | null {
   let files: string[];
   try {
@@ -39,14 +51,20 @@ function pickWidestCacheFile(symbol: string): string | null {
   } catch {
     return null;
   }
-  const prefix = `${symbol}-1d-`;
-  let best: { file: string; span: number } | null = null;
+  // Метка источника отсекает кэш делистнутого символа со старого источника.
+  const prefix = `${symbol}${historySourceTag(symbol)}-1d-`;
+  let best: { file: string; span: number; toMs: number } | null = null;
   for (const f of files) {
     if (!f.startsWith(prefix) || !f.endsWith('.json')) continue;
     const m = /-1d-(\d+)-(\d+)\.json$/.exec(f);
     if (!m) continue;
-    const span = Number(m[2]) - Number(m[1]);
-    if (best == null || span > best.span) best = { file: f, span };
+    const toMs = Number(m[2]);
+    const span = toMs - Number(m[1]);
+    const better =
+      best == null ||
+      span > best.span ||
+      (span === best.span && toMs > best.toMs);
+    if (better) best = { file: f, span, toMs };
   }
   return best ? join(CACHE_DIR, best.file) : null;
 }
@@ -138,36 +156,6 @@ function productionDailyReturns(
   return filtered;
 }
 
-const UNIVERSE = [
-  'BTCUSDT',
-  'ETHUSDT',
-  'BNBUSDT',
-  'XRPUSDT',
-  'SOLUSDT',
-  'ADAUSDT',
-  'DOGEUSDT',
-  'LTCUSDT',
-  'LINKUSDT',
-  'BCHUSDT',
-  'ETCUSDT',
-  'DOTUSDT',
-  'ATOMUSDT',
-  'AVAXUSDT',
-  'NEARUSDT',
-  'FILUSDT',
-  'UNIUSDT',
-  'AAVEUSDT',
-  'INJUSDT',
-  'ZECUSDT',
-  'APTUSDT',
-  'ARBUSDT',
-  'OPUSDT',
-  'SUIUSDT',
-  'TRUMPUSDT',
-  'ETHFIUSDT',
-  'XMRUSDT',
-];
-
 const series = loadRealSeries(UNIVERSE);
 const hasCache = series.length >= 6;
 const d = hasCache
@@ -192,6 +180,24 @@ const d = hasCache
 
     it(`загружено символов с историей: ${series.length}/${UNIVERSE.length}`, () => {
       expect(series.length).toBeGreaterThanOrEqual(6);
+    });
+
+    // Регресс на находку 20.09.2026: Binance делистнул XMR 20.02.2024, кэш
+    // обрывался на этой дате, и символ молча выпадал из ранга оракула, оставаясь
+    // в универсуме прода. Сравниваем с концом самого свежего ряда, а не с
+    // «сегодня»: тест не должен краснеть просто оттого, что кэш давно не грели.
+    it('история каждого символа доходит до конца кэша — источник не обрывает ряд молча', () => {
+      const lastMs = (s: CoreSeries): number => Math.max(...s.close.keys());
+      const newest = Math.max(...series.map(lastMs));
+
+      const stale = series
+        .filter((s) => lastMs(s) < newest - STALE_HISTORY_DAYS * DAY)
+        .map(
+          (s) =>
+            `${s.symbol} (до ${new Date(lastMs(s)).toISOString().slice(0, 10)})`,
+        );
+
+      expect(stale).toEqual([]);
     });
 
     it('дневные доходности продакшн-пути == simulateCore+equityFilterCore на реальной истории (|Δ|<1e-9)', () => {

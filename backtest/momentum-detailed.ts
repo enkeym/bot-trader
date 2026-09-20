@@ -86,6 +86,13 @@ export const COST = Number(process.env.MOM_COST ?? 0.0006);
 export const MA_LEN = Number(process.env.MOM_EQUITY_MA_DAYS ?? 30);
 export const FILTER_FLOOR = Number(process.env.MOM_FILTER_FLOOR ?? 0);
 
+/**
+ * На сколько дней последняя свеча символа может отстать от конца окна, прежде
+ * чем считать, что источник перестал его отдавать. Недели хватает: сутки-двое
+ * отставания даёт обычная дыра в данных, месяцы — делистинг.
+ */
+export const STALE_HISTORY_DAYS = 7;
+
 export interface Series {
   symbol: string;
   close: Map<number, number>;
@@ -363,12 +370,19 @@ export async function loadHistory(
   const fromMs = toMs - days * DAY;
   const splitMs = toMs - testDays * DAY;
   const series: Series[] = [];
+  const stale: string[] = [];
   for (const symbol of symbols) {
     try {
       const c = await fetchHistory(symbol, '1d', fromMs - 50 * DAY, toMs);
       if (c.length < 200) {
         console.log(`  ${symbol}: мало истории (${c.length}д) — пропуск`);
         continue;
+      }
+      const lastMs = c[c.length - 1].openTime;
+      if (lastMs < toMs - STALE_HISTORY_DAYS * DAY) {
+        stale.push(
+          `${symbol} (до ${new Date(lastMs).toISOString().slice(0, 10)})`,
+        );
       }
       series.push({
         symbol,
@@ -380,6 +394,16 @@ export async function loadHistory(
         `  ${symbol}: ошибка — ${e instanceof Error ? e.message : String(e)}`,
       );
     }
+  }
+  if (stale.length > 0) {
+    console.log(
+      [
+        `\n  ВНИМАНИЕ: история обрывается задолго до конца окна — ${stale.join(', ')}.`,
+        '  Символ остаётся в MOM_UNIVERSE прода, но в ранге оракула его нет:',
+        '  источник перестал его отдавать (делистинг). Лечится записью в',
+        '  MEXC_HISTORY_SYMBOL (backtest/mexc-history.ts), а НЕ удалением из UNIVERSE.\n',
+      ].join('\n'),
+    );
   }
   const dates = [...new Set(series.flatMap((s) => [...s.close.keys()]))].sort(
     (a, b) => a - b,
