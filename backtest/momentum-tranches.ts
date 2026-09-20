@@ -1,11 +1,14 @@
 import { equityFilterCore, type DailyRet } from './momentum-core';
 import {
   assertParityWithCore,
+  blend,
   COST,
   FILTER_FLOOR,
   loadHistory,
   MA_LEN,
+  median,
   metrics,
+  phaseSet,
   REF,
   runBreaker,
   simulateDetailed,
@@ -42,38 +45,6 @@ import {
 
 const LIMIT_PCT = Number(process.env.MOM_MAX_EQUITY_DRAWDOWN_PCT ?? 25);
 const PHASES = REF.rebalDays;
-
-function median(values: number[]): number {
-  const a = [...values].sort((x, y) => x - y);
-  const mid = Math.floor(a.length / 2);
-  return a.length % 2 === 0 ? (a[mid - 1] + a[mid]) / 2 : a[mid];
-}
-
-/** Фазы одного транш-набора: N сдвигов, разложенных по циклу как можно ровнее. */
-function phaseSet(offset: number, n: number): number[] {
-  const out = new Set<number>();
-  for (let i = 0; i < n; i += 1) {
-    out.add((offset + Math.round((i * PHASES) / n)) % PHASES);
-  }
-  return [...out].sort((a, b) => a - b);
-}
-
-/**
- * Дневной ретёрн портфеля из равных долей — среднее по траншам. Веса держатся
- * равными (капитал перекладывается между траншами при каждом ребалансе), иначе
- * со временем портфель сползёт в тот транш, которому повезло, и мы вернёмся к
- * ставке на одну фазу.
- */
-function blend(perPhase: DailyRet[][], phases: number[]): DailyRet[] {
-  const len = perPhase[phases[0]].length;
-  const out: DailyRet[] = [];
-  for (let i = 0; i < len; i += 1) {
-    let s = 0;
-    for (const p of phases) s += perPhase[p][i].r;
-    out.push({ t: perPhase[phases[0]][i].t, r: s / phases.length });
-  }
-  return out;
-}
 
 interface Row {
   n: number;

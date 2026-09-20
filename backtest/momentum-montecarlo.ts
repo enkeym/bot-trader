@@ -1,11 +1,14 @@
 import { equityFilterCore, type DailyRet } from './momentum-core';
 import {
   assertParityWithCore,
+  bootstrapPath,
   COST,
   FILTER_FLOOR,
   loadHistory,
   MA_LEN,
   metrics,
+  mulberry32,
+  percentile,
   REF,
   runBreaker,
   simulateDetailed,
@@ -34,50 +37,6 @@ const LIMIT_PCT = Number(process.env.MOM_MAX_EQUITY_DRAWDOWN_PCT ?? 25);
 const PATHS = Number(process.env.BT_MC_PATHS ?? 1000);
 const BLOCK = Number(process.env.BT_MC_BLOCK ?? 21);
 const SEED = Number(process.env.BT_MC_SEED ?? 20260726);
-
-/** Детерминированный PRNG — прогон воспроизводим (как в momentum-universe.ts). */
-function mulberry32(seed: number): () => number {
-  let s = seed;
-  return () => {
-    s |= 0;
-    s = (s + 0x6d2b79f5) | 0;
-    let t = Math.imul(s ^ (s >>> 15), 1 | s);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
-/**
- * Block-bootstrap: склеиваем путь из случайных блоков подряд идущих дней.
- * Источников может быть несколько (по одному на фазу ребаланса) — тогда блок
- * берётся из случайной фазы: прод стартует с произвольного дня, а фаза сильно
- * меняет глубину просадки (BT-4).
- */
-function bootstrapPath(
-  sources: number[][],
-  len: number,
-  block: number,
-  rng: () => number,
-): number[] {
-  const out: number[] = [];
-  while (out.length < len) {
-    const src = sources[Math.floor(rng() * sources.length) % sources.length];
-    const start = Math.floor(rng() * Math.max(1, src.length - block));
-    for (let i = 0; i < block && out.length < len; i += 1) {
-      out.push(src[(start + i) % src.length]);
-    }
-  }
-  return out;
-}
-
-function pct(values: number[], q: number): number {
-  const a = [...values].sort((x, y) => x - y);
-  const idx = Math.min(
-    a.length - 1,
-    Math.max(0, Math.round(q * (a.length - 1))),
-  );
-  return a[idx];
-}
 
 async function main(): Promise<void> {
   const { series, dates } = await loadHistory();
@@ -162,16 +121,16 @@ async function main(): Promise<void> {
   );
   console.log('='.repeat(88));
   console.log(
-    `  годовая доходность:  медиана ${pct(anns, 0.5).toFixed(1)}%   ` +
-      `5-й перц. ${pct(anns, 0.05).toFixed(1)}%   95-й ${pct(anns, 0.95).toFixed(1)}%`,
+    `  годовая доходность:  медиана ${percentile(anns, 0.5).toFixed(1)}%   ` +
+      `5-й перц. ${percentile(anns, 0.05).toFixed(1)}%   95-й ${percentile(anns, 0.95).toFixed(1)}%`,
   );
   console.log(
-    `  Sharpe:              медиана ${pct(sharpes, 0.5).toFixed(2)}    ` +
-      `5-й перц. ${pct(sharpes, 0.05).toFixed(2)}    95-й ${pct(sharpes, 0.95).toFixed(2)}`,
+    `  Sharpe:              медиана ${percentile(sharpes, 0.5).toFixed(2)}    ` +
+      `5-й перц. ${percentile(sharpes, 0.05).toFixed(2)}    95-й ${percentile(sharpes, 0.95).toFixed(2)}`,
   );
   console.log(
-    `  макс. просадка:      медиана ${pct(dds, 0.5).toFixed(1)}%   ` +
-      `95-й перц. ${pct(dds, 0.95).toFixed(1)}%`,
+    `  макс. просадка:      медиана ${percentile(dds, 0.5).toFixed(1)}%   ` +
+      `95-й перц. ${percentile(dds, 0.95).toFixed(1)}%`,
   );
   console.log(
     `  P(maxDD > 15%) = ${share(dds.filter((x) => x > 15).length)}   ` +
