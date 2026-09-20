@@ -4,9 +4,9 @@ import { CrashFilterService } from './crash-filter.service';
 import {
   simulateCore,
   equityFilterCore,
-  type CoreSeries,
   type DailyRet,
 } from '../../backtest/momentum-core';
+import { syntheticParitySeries } from '../../backtest/parity-fixtures';
 
 /**
  * PARITY-ТЕСТ (гейт Фазы 2, HR-M1): продакшн-сервисы Signal/Portfolio/CrashFilter,
@@ -15,53 +15,12 @@ import {
  * тест: деплоим ровно то, что валидировали.
  */
 
-const DAY = 24 * 60 * 60 * 1000;
 const LOOKBACK = 21;
 const REBAL = 14;
 const QUANTILE = 0.33;
 const COST = 0.0006;
 const MA_LEN = 30;
 const FLOOR = 0;
-
-function mulberry32(seed: number): () => number {
-  let s = seed;
-  return () => {
-    s |= 0;
-    s = (s + 0x6d2b79f5) | 0;
-    let t = Math.imul(s ^ (s >>> 15), 1 | s);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
-/** Детерминированный датасет: N символов, D дней, общий фактор + идиосинкразия. */
-function makeDataset(nSymbols: number, nDays: number, start: number) {
-  const rng = mulberry32(20260725);
-  const closesBySymbol = new Map<string, Map<number, number>>();
-  const series: CoreSeries[] = [];
-  const dates: number[] = [];
-  for (let d = 0; d < nDays; d += 1) dates.push(start + d * DAY);
-
-  const market: number[] = [1];
-  for (let d = 1; d < nDays; d += 1) {
-    market.push(market[d - 1] * (1 + (rng() - 0.5) * 0.04));
-  }
-  for (let i = 0; i < nSymbols; i += 1) {
-    const drift = (rng() - 0.5) * 0.01; // разный тренд → дисперсия для XS
-    const closes = new Map<number, number>();
-    let px = 10 + rng() * 90;
-    for (let d = 0; d < nDays; d += 1) {
-      const idio = (rng() - 0.5) * 0.06;
-      const mkt = d > 0 ? market[d] / market[d - 1] - 1 : 0;
-      px *= 1 + drift + 0.5 * mkt + idio;
-      if (px < 0.01) px = 0.01;
-      closes.set(dates[d], px);
-    }
-    closesBySymbol.set(`SYM${i}`, closes);
-    series.push({ symbol: `SYM${i}`, close: closes });
-  }
-  return { closesBySymbol, series, dates };
-}
 
 /** Продакшн-путь: те же сервисы, скомпонованные как ребаланс-цикл. */
 function productionDailyReturns(
@@ -142,7 +101,7 @@ describe('momentum parity: продакшн-сервисы == reference-ядро
   const signal = new MomentumSignalService();
   const portfolio = new PortfolioService();
   const filter = new CrashFilterService();
-  const { closesBySymbol, series, dates } = makeDataset(
+  const { closesBySymbol, series, dates } = syntheticParitySeries(
     12,
     500,
     Date.UTC(2024, 0, 1),

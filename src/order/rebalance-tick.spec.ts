@@ -1213,3 +1213,302 @@ describe('HR-M9 п.6 — пересайз портфеля под новый б�
     expect(futures.submitOrder).not.toHaveBeenCalled();
   });
 });
+
+describe('HR-M12 — crash-фильтр решает по кривой КАЖДОГО лейна', () => {
+  const today = utcDayStart(Date.now());
+
+  /** Два лейна: 0 = A/F, 1 = B/E. Растущий A и падающий F двигают лейн 0 вверх. */
+  const twoLaneState = (over: Row = {}): Row =>
+    state({
+      baskets: [
+        {
+          longs: ['A_USDT'],
+          shorts: ['F_USDT'],
+          atMs: today - 2 * DAY,
+          lane: 0,
+        },
+        { longs: ['B_USDT'], shorts: ['E_USDT'], atMs: today - DAY, lane: 1 },
+      ],
+      laneFilterInMarket: [true, true],
+      nextRebalanceAt: new Date(today + 5 * DAY),
+      ...over,
+    });
+
+  /** Точки кривой за три дня: общая и по лейнам. */
+  const curve = (
+    strategyIndex: number[],
+    laneIndexes?: Array<(number | null)[]>,
+  ): Row[] =>
+    strategyIndex.map((idx, i) => ({
+      id: `e${i}`,
+      date: new Date(today - (4 - i) * DAY),
+      equityUsdt: 1000,
+      strategyIndex: idx,
+      laneIndexes: laneIndexes?.[i] ?? null,
+      twrIndex: 1,
+      netContributedUsdt: 1000,
+    }));
+
+  const openPos = (symbol: string, side: 'long' | 'short'): Row => ({
+    id: `p-${symbol}`,
+    symbol,
+    side,
+    contracts: 2,
+    entryPrice: 100,
+    leverage: 3,
+    notionalUsdt: 200,
+    marginUsdt: 200 / 3,
+    liquidationPrice: null,
+    status: 'open',
+    openedAt: new Date(today - DAY),
+    fundingCollectedUsdt: 0,
+  });
+  const heldPortfolio = (): Row[] => [
+    openPos('A_USDT', 'long'),
+    openPos('F_USDT', 'short'),
+    openPos('B_USDT', 'long'),
+    openPos('E_USDT', 'short'),
+  ];
+
+  /** Свечи по дрейфам символов; символы вне карты стоят на месте. */
+  const futuresWithDrifts = (drifts: Record<string, number>): FuturesStub =>
+    makeFutures({
+      getKlines: jest.fn().mockImplementation((symbol: string) =>
+        Promise.resolve({
+          ok: true,
+          candles: klinesFor(symbol, drifts[symbol] ?? 0),
+        }),
+      ),
+    });
+
+  const FALLING = [1.2, 1.1, 1.0];
+  const RISING = [0.95, 0.97, 1.05];
+  const config = () => makeConfig({ 'momentum.tranches': 2 });
+
+  it('флип ОДНОГО лейна не закрывает портфель, а пересайзит его тем же тиком (HR-4)', async () => {
+    const tables = new Map<unknown, Row[]>([
+      [botState, [twoLaneState()]],
+      [
+        strategyEquityDaily,
+        curve(
+          [1.05, 1.03, 1.02],
+          FALLING.map((f, i) => [f, RISING[i]]),
+        ),
+      ],
+      [futuresPosition, heldPortfolio()],
+    ]);
+    // Лейн 0 (A/F) падает дальше, лейн 1 (B/E) растёт.
+    const futures = futuresWithDrifts({
+      A_USDT: -0.02,
+      F_USDT: 0.02,
+      B_USDT: 0.01,
+      E_USDT: -0.01,
+    });
+    const { svc, auditLog } = build({ tables, futures, config: config() });
+
+    const out = await svc.dailyEquityUpdate();
+
+    expect(out.laneExposure).toEqual([0, 1]);
+    expect(out.inMarket).toBe(true);
+    expect(out.flippedToCash).toBe(false);
+    expect(auditLog).toHaveBeenCalledWith(
+      'warn',
+      'crash_filter_flip',
+      expect.objectContaining({ to: 'cash', lane: 0, lanesInMarket: 1 }),
+    );
+    expect(auditLog).not.toHaveBeenCalledWith(
+      'warn',
+      'crash_filter_flip',
+      expect.objectContaining({ lane: 1 }),
+    );
+    // Ноги ушедшего лейна закрываются, ноги живого — остаются.
+    const closed = futures.submitOrder.mock.calls
+      .map((c: [{ clientOrderId: string }]) => c[0].clientOrderId)
+      .filter((id: string) => id.includes(':close:'));
+    expect(closed).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(/^rebal:flip:\d{4}-\d{2}-\d{2}:0:A_USDT:close:/),
+        expect.stringMatching(/^rebal:flip:\d{4}-\d{2}-\d{2}:0:F_USDT:close:/),
+      ]),
+    );
+    expect(closed.some((id: string) => /B_USDT|E_USDT/.test(id))).toBe(false);
+    expect(auditLog).toHaveBeenCalledWith(
+      'warn',
+      'portfolio_resized',
+      expect.objectContaining({
+        resizeReason: 'crash_filter_flip',
+        lanes: [0],
+      }),
+    );
+    expect(auditLog).not.toHaveBeenCalledWith(
+      'warn',
+      'lane_curves_unavailable',
+      expect.anything(),
+    );
+  });
+
+  it('флип ВСЕХ лейнов закрывает позиции целиком', async () => {
+    const tables = new Map<unknown, Row[]>([
+      [botState, [twoLaneState()]],
+      [
+        strategyEquityDaily,
+        curve(
+          FALLING,
+          FALLING.map((f) => [f, f]),
+        ),
+      ],
+      [futuresPosition, heldPortfolio()],
+    ]);
+    const futures = futuresWithDrifts({
+      A_USDT: -0.02,
+      F_USDT: 0.02,
+      B_USDT: -0.02,
+      E_USDT: 0.02,
+    });
+    const { svc, auditLog } = build({ tables, futures, config: config() });
+
+    const out = await svc.dailyEquityUpdate();
+
+    expect(out.laneExposure).toEqual([0, 0]);
+    expect(out.inMarket).toBe(false);
+    expect(out.flippedToCash).toBe(true);
+    for (const lane of [0, 1]) {
+      expect(auditLog).toHaveBeenCalledWith(
+        'warn',
+        'crash_filter_flip',
+        expect.objectContaining({ to: 'cash', lane, lanesInMarket: 0 }),
+      );
+    }
+    expect(auditLog).not.toHaveBeenCalledWith(
+      'warn',
+      'portfolio_resized',
+      expect.anything(),
+    );
+    const closed = futures.submitOrder.mock.calls
+      .map((c: [{ symbol: string; clientOrderId: string }]) => c[0])
+      .filter((o: { clientOrderId: string }) =>
+        o.clientOrderId.includes(':close:'),
+      )
+      .map((o: { symbol: string }) => o.symbol)
+      .sort();
+    expect(closed).toEqual(['A_USDT', 'B_USDT', 'E_USDT', 'F_USDT']);
+  });
+
+  it('нет цен по ноге одного лейна → его точка null, соседний лейн считается (HR-M8)', async () => {
+    const tables = new Map<unknown, Row[]>([
+      [botState, [twoLaneState()]],
+      [
+        strategyEquityDaily,
+        curve(
+          RISING,
+          RISING.map((r) => [r, r]),
+        ),
+      ],
+      [futuresPosition, []],
+    ]);
+    const futures = makeFutures({
+      getKlines: jest
+        .fn()
+        .mockImplementation((symbol: string) =>
+          Promise.resolve(
+            symbol === 'E_USDT'
+              ? { ok: false, error: 'code 510' }
+              : { ok: true, candles: klinesFor(symbol, 0.01) },
+          ),
+        ),
+    });
+    const { svc, auditLog, inserted } = build({
+      tables,
+      futures,
+      config: config(),
+    });
+
+    await svc.dailyEquityUpdate();
+
+    const point = inserted.find((i) => i.table === strategyEquityDaily);
+    expect(point).toBeDefined();
+    const laneIndexes = point?.values.laneIndexes as (number | null)[];
+    expect(typeof laneIndexes[0]).toBe('number');
+    expect(laneIndexes[1]).toBeNull();
+    expect(auditLog).toHaveBeenCalledWith(
+      'warn',
+      'shadow_return_unavailable',
+      expect.objectContaining({ lane: 1 }),
+    );
+  }, 20_000);
+
+  it('лейн-кривых нет → решает общая кривая и пишется lane_curves_unavailable', async () => {
+    const tables = new Map<unknown, Row[]>([
+      [botState, [twoLaneState()]],
+      // Точки без laneIndexes — база младше перехода, бэкфилл не прошёл.
+      [strategyEquityDaily, curve(FALLING)],
+      [futuresPosition, heldPortfolio()],
+    ]);
+    const futures = futuresWithDrifts({
+      A_USDT: -0.02,
+      F_USDT: 0.02,
+      B_USDT: 0.01,
+      E_USDT: -0.01,
+    });
+    const { svc, auditLog } = build({ tables, futures, config: config() });
+
+    const out = await svc.dailyEquityUpdate();
+
+    // Прежнее поведение: падающая общая кривая уводит в кэш ВСЕ лейны —
+    // даже лейн 1, который по своей (ещё не набранной) кривой растёт.
+    expect(out.laneExposure).toEqual([0, 0]);
+    expect(out.flippedToCash).toBe(true);
+    expect(auditLog).toHaveBeenCalledWith(
+      'warn',
+      'lane_curves_unavailable',
+      // Три точки в БД плюс сегодняшняя — окно SMA(3) у общей кривой набрано.
+      expect.objectContaining({ tranches: 2, blendedPoints: 4 }),
+    );
+  });
+
+  it('MOM_TRANCHES=1 с лейн-кривой: прежнее решение без деградации (HR-M9 п.4)', async () => {
+    const tables = new Map<unknown, Row[]>([
+      [
+        botState,
+        [
+          state({
+            baskets: [
+              {
+                longs: ['A_USDT'],
+                shorts: ['F_USDT'],
+                atMs: today - DAY,
+                lane: 0,
+              },
+            ],
+            laneFilterInMarket: [true],
+          }),
+        ],
+      ],
+      [
+        strategyEquityDaily,
+        curve(
+          FALLING,
+          FALLING.map((f) => [f]),
+        ),
+      ],
+      [futuresPosition, []],
+    ]);
+    const futures = futuresWithDrifts({ A_USDT: -0.02, F_USDT: 0.02 });
+    const { svc, auditLog } = build({
+      tables,
+      futures,
+      config: makeConfig({ 'momentum.tranches': 1 }),
+    });
+
+    const out = await svc.dailyEquityUpdate();
+
+    expect(out.laneExposure).toEqual([0]);
+    expect(out.inMarket).toBe(false);
+    expect(out.flippedToCash).toBe(true);
+    expect(auditLog).not.toHaveBeenCalledWith(
+      'warn',
+      'lane_curves_unavailable',
+      expect.anything(),
+    );
+  });
+});
