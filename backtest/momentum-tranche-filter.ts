@@ -1,4 +1,9 @@
-import { equityFilterCore, type DailyRet } from './momentum-core';
+import {
+  equityFilterCore,
+  exposureCore,
+  laneFilterCore,
+  type DailyRet,
+} from './momentum-core';
 import {
   assertParityWithCore,
   blend,
@@ -73,42 +78,23 @@ const COUNTS = [1, 2, 3, 5, 7];
 const DD_MARGIN_PCT = num('BT_TF_DD_MARGIN', 5);
 
 /**
- * Экспозиция по дням — та же формула, что `equityFilterCore`, но выданная
- * наружу: без неё не посчитать ни флипы, ни их оборот. Совпадение с оракулом
- * проверяется `assertExposureParity` на каждом прогоне (HR-M1).
+ * Один лейн в `laneFilterCore` обязан давать ровно `equityFilterCore` — тот же
+ * инвариант, что `MOM_TRANCHES=1` у прода (HR-M9 п.4). Не совпало — всё ниже мусор.
  */
-function exposureSeries(
-  rets: DailyRet[],
-  maLen: number,
-  floor: number,
-): number[] {
-  const out: number[] = [];
-  const eqS: number[] = [];
-  let eq = 1;
-  for (let i = 0; i < rets.length; i += 1) {
-    let exp = 1;
-    if (i >= maLen) {
-      const ma = eqS.slice(i - maLen, i).reduce((s, x) => s + x, 0) / maLen;
-      exp = eqS[i - 1] > ma ? 1 : floor;
-    }
-    out.push(exp);
-    eq *= 1 + rets[i].r;
-    eqS.push(eq);
-  }
-  return out;
-}
-
-/** `exposureSeries` × ретёрн обязан давать ровно ряд оракула, иначе всё ниже — мусор. */
-function assertExposureParity(rets: DailyRet[]): void {
+function assertLaneFilterParity(rets: DailyRet[]): void {
   const oracle = equityFilterCore(rets, MA_LEN, FILTER_FLOOR);
-  const exp = exposureSeries(rets, MA_LEN, FILTER_FLOOR);
+  const lane = laneFilterCore([rets], MA_LEN, FILTER_FLOOR);
   let maxDelta = 0;
   for (let i = 0; i < oracle.length; i += 1) {
-    maxDelta = Math.max(maxDelta, Math.abs(oracle[i].r - exp[i] * rets[i].r));
+    maxDelta = Math.max(maxDelta, Math.abs(oracle[i].r - lane.rets[i].r));
+    maxDelta = Math.max(
+      maxDelta,
+      Math.abs(oracle[i].r - lane.exposures[0][i] * rets[i].r),
+    );
   }
   if (maxDelta > 1e-12) {
     throw new Error(
-      `parity: exposureSeries разошлась с equityFilterCore (макс |Δ| = ${maxDelta})`,
+      `parity: laneFilterCore на одном лейне разошлась с equityFilterCore (макс |Δ| = ${maxDelta})`,
     );
   }
 }
@@ -137,7 +123,7 @@ function flipCost(prev: number, next: number, laneShare: number): number {
 /** Вариант A: транши смешаны, фильтр один на портфель. */
 function variantA(raw: DailyRet[][], phases: number[]): VariantRun {
   const blended = blend(raw, phases);
-  const exp = exposureSeries(blended, MA_LEN, FILTER_FLOOR);
+  const exp = exposureCore(blended, MA_LEN, FILTER_FLOOR);
   const gross: DailyRet[] = [];
   const net: DailyRet[] = [];
   let flips = 0;
@@ -163,26 +149,25 @@ function variantA(raw: DailyRet[][], phases: number[]): VariantRun {
 function variantB(raw: DailyRet[][], phases: number[]): VariantRun {
   const n = phases.length;
   const lanes = phases.map((p) => raw[p]);
-  const exps = lanes.map((r) => exposureSeries(r, MA_LEN, FILTER_FLOOR));
-  const len = lanes[0].length;
+  // Сама формула — из оракула: с ним же будет сверяться прод (шаг 7 плана),
+  // и числа гейта напечатаны тем же кодом, что будет эталоном.
+  const { rets, exposures } = laneFilterCore(lanes, MA_LEN, FILTER_FLOOR);
   const gross: DailyRet[] = [];
   const net: DailyRet[] = [];
   const prev = new Array<number>(n).fill(1);
   let flips = 0;
-  for (let i = 0; i < len; i += 1) {
-    let r = 0;
+  for (let i = 0; i < rets.length; i += 1) {
     let cost = 0;
     for (let j = 0; j < n; j += 1) {
-      r += (exps[j][i] * lanes[j][i].r) / n;
       // Лейн держит 1/N портфеля: его флип оборачивает 1/N гросса, не весь.
-      cost += flipCost(prev[j], exps[j][i], 1 / n);
-      if (exps[j][i] !== prev[j]) flips += 1;
-      prev[j] = exps[j][i];
+      cost += flipCost(prev[j], exposures[j][i], 1 / n);
+      if (exposures[j][i] !== prev[j]) flips += 1;
+      prev[j] = exposures[j][i];
     }
-    gross.push({ t: lanes[0][i].t, r });
-    net.push({ t: lanes[0][i].t, r: r - cost });
+    gross.push(rets[i]);
+    net.push({ t: rets[i].t, r: rets[i].r - cost });
   }
-  return { gross, net, flips, laneYears: (n * len) / 365 };
+  return { gross, net, flips, laneYears: (n * rets.length) / 365 };
 }
 
 interface Row {
@@ -317,7 +302,7 @@ function runWindow(label: string, history: LoadedHistory): WindowResult {
   for (let p = 0; p < REF.rebalDays; p += 1) {
     raw.push(simulateDetailed(series, dates, REF, COST, { phase: p }).rets);
   }
-  assertExposureParity(raw[0]);
+  assertLaneFilterParity(raw[0]);
 
   const a = new Map<number, Row>();
   const b = new Map<number, Row>();
