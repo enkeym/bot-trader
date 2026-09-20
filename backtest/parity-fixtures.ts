@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { CoreSeries } from './momentum-core';
+import { DAY, mulberry32 } from './momentum-detailed';
 
 /**
  * ПИНОВАННЫЕ ряды для parity-тестов (HR-M12).
@@ -90,4 +91,48 @@ export function loadParitySeries(symbols: string[]): CoreSeries[] {
     for (const c of raw) close.set(c.openTime, c.close);
     return { symbol, close };
   });
+}
+
+export interface SyntheticSeries {
+  closesBySymbol: Map<string, Map<number, number>>;
+  series: CoreSeries[];
+  dates: number[];
+}
+
+/**
+ * Детерминированный синтетический датасет для parity на формуле: N символов,
+ * D дней без пропусков, общий фактор + идиосинкразия, у каждого символа свой
+ * тренд (дисперсия для XS). Один генератор на все parity-тесты, чтобы
+ * «синтетика» в них означала один и тот же ряд.
+ */
+export function syntheticParitySeries(
+  nSymbols: number,
+  nDays: number,
+  start: number,
+): SyntheticSeries {
+  const rng = mulberry32(20260725);
+  const closesBySymbol = new Map<string, Map<number, number>>();
+  const series: CoreSeries[] = [];
+  const dates: number[] = [];
+  for (let d = 0; d < nDays; d += 1) dates.push(start + d * DAY);
+
+  const market: number[] = [1];
+  for (let d = 1; d < nDays; d += 1) {
+    market.push(market[d - 1] * (1 + (rng() - 0.5) * 0.04));
+  }
+  for (let i = 0; i < nSymbols; i += 1) {
+    const drift = (rng() - 0.5) * 0.01;
+    const closes = new Map<number, number>();
+    let px = 10 + rng() * 90;
+    for (let d = 0; d < nDays; d += 1) {
+      const idio = (rng() - 0.5) * 0.06;
+      const mkt = d > 0 ? market[d] / market[d - 1] - 1 : 0;
+      px *= 1 + drift + 0.5 * mkt + idio;
+      if (px < 0.01) px = 0.01;
+      closes.set(dates[d], px);
+    }
+    closesBySymbol.set(`SYM${i}`, closes);
+    series.push({ symbol: `SYM${i}`, close: closes });
+  }
+  return { closesBySymbol, series, dates };
 }
