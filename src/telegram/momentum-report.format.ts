@@ -83,6 +83,21 @@ export function positionPnlUsdt(p: ReportPosition): number | null {
 }
 
 /**
+ * Нога в текущих деньгах: notional × mark/entry. `notionalUsdt` из БД — по
+ * средней цене входа, а транши докупают и режут ноги частично, не открывая
+ * заново: ноги, набранные неделями раньше, по цене входа расходятся с
+ * рынком, и перекос по ним показывает дрейф цен, а не нарушение нейтральности.
+ * Ребаланс выравнивает ноги по текущей цене — так же их и сравниваем. Без
+ * марк-цены — цена входа, другой оценки нет.
+ */
+function markNotionalUsdt(p: ReportPosition): number {
+  if (p.markPrice == null || !(p.markPrice > 0) || !(p.entryPrice > 0)) {
+    return p.notionalUsdt;
+  }
+  return p.notionalUsdt * (p.markPrice / p.entryPrice);
+}
+
+/**
  * Главный экран `/stats`: состояние, банк, портфель. Порядок блоков — от
  * «работает ли бот» к деталям: при взгляде на экран первым должен читаться
  * ответ на вопрос «всё ли в порядке».
@@ -95,8 +110,8 @@ export function formatPortfolioReport(p: PortfolioReportInput): string {
   // (HR-M3). Перекос между ногами показываем явно, чтобы он не прошёл незаметно.
   const longs = p.positions.filter((x) => x.side === 'long');
   const shorts = p.positions.filter((x) => x.side === 'short');
-  const longNotional = sum(longs.map((x) => x.notionalUsdt));
-  const shortNotional = sum(shorts.map((x) => x.notionalUsdt));
+  const longNotional = sum(longs.map(markNotionalUsdt));
+  const shortNotional = sum(shorts.map(markNotionalUsdt));
 
   lines.push('');
   lines.push(
@@ -138,7 +153,7 @@ export function formatPortfolioReport(p: PortfolioReportInput): string {
     const pnlPos = positionPnlUsdt(pos);
     lines.push(
       `  ${pos.side === 'short' ? '🔻' : '🔺'} ${pos.symbol} · ${fmtNum(pos.contracts, 0)} конт. · ` +
-        `${fmt(pos.notionalUsdt)} USDT · ${pnlPos == null ? 'PnL н/д' : `${pnlDot(pnlPos)}${signed(pnlPos)} USDT`}`,
+        `${fmt(markNotionalUsdt(pos))} USDT · ${pnlPos == null ? 'PnL н/д' : `${pnlDot(pnlPos)}${signed(pnlPos)} USDT`}`,
     );
   }
   return lines.join('\n');
