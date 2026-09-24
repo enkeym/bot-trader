@@ -136,6 +136,7 @@ export class CapitalService implements OnModuleInit, OnModuleDestroy {
       .select({
         kind: capitalLedger.kind,
         amountUsdt: capitalLedger.amountUsdt,
+        declaredEquityUsdt: capitalLedger.declaredEquityUsdt,
         createdAt: capitalLedger.createdAt,
       })
       .from(capitalLedger)
@@ -145,6 +146,7 @@ export class CapitalService implements OnModuleInit, OnModuleDestroy {
       rows.map((r) => ({
         kind: r.kind as CapitalEntryKind,
         amountUsdt: Number(r.amountUsdt),
+        declaredEquityUsdt: Number(r.declaredEquityUsdt),
         createdAt: r.createdAt,
       })),
     );

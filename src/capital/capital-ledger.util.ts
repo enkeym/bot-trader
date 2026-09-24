@@ -10,7 +10,16 @@ export interface CapitalEntry {
   kind: CapitalEntryKind;
   /** Сумма операции (USDT), всегда >= 0. Для sync — 0. */
   amountUsdt: number;
+  /** Банк, который ввёл пользователь, — уже после операции. */
+  declaredEquityUsdt: number;
   createdAt: Date;
+}
+
+/** Последнее пополнение или вывод и банк сразу после него. */
+export interface CapitalLastFlow {
+  kind: 'deposit' | 'withdrawal';
+  bankUsdt: number;
+  at: Date;
 }
 
 export interface CapitalSummary {
@@ -22,6 +31,13 @@ export interface CapitalSummary {
   depositsUsdt: number;
   withdrawalsUsdt: number;
   entryCount: number;
+  /**
+   * Точка отсчёта прибыли «с последнего движения денег». Прибыль от
+   * `netContributedUsdt` тянет убыток, накопленный до пополнения, и по ней не
+   * видно, как работает текущий банк. null — после первой записи деньги не
+   * двигались, и эта прибыль совпадает с общей.
+   */
+  lastFlow: CapitalLastFlow | null;
 }
 
 export interface CapitalClassification {
@@ -48,6 +64,7 @@ export function summarizeCapitalLedger(
   let withdrawals = 0;
   let firstBankUsdt = 0;
   let firstEntryAt: Date | null = null;
+  let lastFlow: CapitalLastFlow | null = null;
 
   for (const e of sorted) {
     const amount = Number.isFinite(e.amountUsdt) ? Math.abs(e.amountUsdt) : 0;
@@ -62,6 +79,13 @@ export function summarizeCapitalLedger(
     } else if (e.kind === 'withdrawal') {
       withdrawals += amount;
     }
+    if (e.kind === 'deposit' || e.kind === 'withdrawal') {
+      lastFlow = {
+        kind: e.kind,
+        bankUsdt: round8(e.declaredEquityUsdt),
+        at: e.createdAt,
+      };
+    }
   }
 
   return {
@@ -71,6 +95,7 @@ export function summarizeCapitalLedger(
     depositsUsdt: round8(deposits),
     withdrawalsUsdt: round8(withdrawals),
     entryCount: sorted.length,
+    lastFlow,
   };
 }
 
