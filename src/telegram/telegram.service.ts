@@ -552,6 +552,7 @@ export class TelegramService
       peakEquityUsdt: momentum.peakEquityUsdt,
       drawdownPercent: momentum.drawdownPercent,
       netContributedUsdt: snapshot.summary.netContributedUsdt,
+      lastFlow: snapshot.summary.lastFlow,
       realizedPnlUsdt: snapshot.realizedPnlUsdt,
       nextRebalanceAt: momentum.nextRebalanceAt,
       executionMode:

@@ -22,8 +22,18 @@ describe('summarizeCapitalLedger', () => {
 
   it('пополнение увеличивает вложенный капитал, но не трогает первый банк', () => {
     const entries: CapitalEntry[] = [
-      { kind: 'initial', amountUsdt: 100, createdAt: at('2026-01-01') },
-      { kind: 'deposit', amountUsdt: 50, createdAt: at('2026-02-01') },
+      {
+        kind: 'initial',
+        amountUsdt: 100,
+        declaredEquityUsdt: 100,
+        createdAt: at('2026-01-01'),
+      },
+      {
+        kind: 'deposit',
+        amountUsdt: 50,
+        declaredEquityUsdt: 150,
+        createdAt: at('2026-02-01'),
+      },
     ];
     const s = summarizeCapitalLedger(entries);
     expect(s.firstBankUsdt).toBe(100);
@@ -33,13 +43,70 @@ describe('summarizeCapitalLedger', () => {
 
   it('вывод уменьшает вложенный капитал, sync — нет', () => {
     const s = summarizeCapitalLedger([
-      { kind: 'initial', amountUsdt: 100, createdAt: at('2026-01-01') },
-      { kind: 'withdrawal', amountUsdt: 30, createdAt: at('2026-02-01') },
-      { kind: 'sync', amountUsdt: 0, createdAt: at('2026-03-01') },
+      {
+        kind: 'initial',
+        amountUsdt: 100,
+        declaredEquityUsdt: 100,
+        createdAt: at('2026-01-01'),
+      },
+      {
+        kind: 'withdrawal',
+        amountUsdt: 30,
+        declaredEquityUsdt: 75,
+        createdAt: at('2026-02-01'),
+      },
+      {
+        kind: 'sync',
+        amountUsdt: 0,
+        declaredEquityUsdt: 80,
+        createdAt: at('2026-03-01'),
+      },
     ]);
     expect(s.netContributedUsdt).toBe(70);
     expect(s.withdrawalsUsdt).toBe(30);
     expect(s.entryCount).toBe(3);
+  });
+
+  it('lastFlow — банк после последнего пополнения или вывода; initial и sync его не задают', () => {
+    // Прод 2026-09: «сделай 1500» → «3000» → «6000». Банк 6000 после
+    // последнего пополнения — точка отсчёта, а не сверка после него.
+    const entries: CapitalEntry[] = [
+      {
+        kind: 'initial',
+        amountUsdt: 1500,
+        declaredEquityUsdt: 1500,
+        createdAt: at('2026-08-23'),
+      },
+      {
+        kind: 'deposit',
+        amountUsdt: 3040.4,
+        declaredEquityUsdt: 6000,
+        createdAt: at('2026-09-22'),
+      },
+      {
+        kind: 'deposit',
+        amountUsdt: 1536.42,
+        declaredEquityUsdt: 3000,
+        createdAt: at('2026-09-20'),
+      },
+      {
+        kind: 'sync',
+        amountUsdt: 0,
+        declaredEquityUsdt: 6050,
+        createdAt: at('2026-09-23'),
+      },
+    ];
+
+    const s = summarizeCapitalLedger(entries);
+
+    expect(s.lastFlow).toEqual({
+      kind: 'deposit',
+      bankUsdt: 6000,
+      at: at('2026-09-22'),
+    });
+    expect(
+      summarizeCapitalLedger([entries[0], entries[3]]).lastFlow,
+    ).toBeNull();
   });
 });
 

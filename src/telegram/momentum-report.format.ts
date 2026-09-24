@@ -4,6 +4,8 @@
  * проверить тестами, не поднимая ни биржу, ни БД.
  */
 
+import type { CapitalLastFlow } from '../capital/capital-ledger.util';
+
 /** Открытая нога портфеля с оценкой бумажного PnL. */
 export interface ReportPosition {
   symbol: string;
@@ -29,6 +31,8 @@ export interface PortfolioReportInput {
   peakEquityUsdt: number | null;
   drawdownPercent: number | null;
   netContributedUsdt: number;
+  /** `CapitalSummary.lastFlow` — от него строка «с пополнения / с вывода». */
+  lastFlow: CapitalLastFlow | null;
   realizedPnlUsdt: number;
   nextRebalanceAt: Date | null;
   executionMode: string;
@@ -83,6 +87,27 @@ export function positionPnlUsdt(p: ReportPosition): number | null {
 }
 
 /**
+ * Прибыль от банка, введённого при последнем пополнении или выводе. Общая
+ * прибыль тянет убыток, накопленный до пополнения: банк 6062 после «сделай
+ * 6000» при общей −14 читается как ошибка, хотя с пополнения это +62.
+ */
+function sinceLastFlowLine(
+  equityUsdt: number | null,
+  lastFlow: CapitalLastFlow | null,
+): string | null {
+  if (equityUsdt == null || lastFlow == null || !(lastFlow.bankUsdt > 0)) {
+    return null;
+  }
+  const pnl = equityUsdt - lastFlow.bankUsdt;
+  const pct = (pnl / lastFlow.bankUsdt) * 100;
+  const what = lastFlow.kind === 'deposit' ? 'пополнения' : 'вывода';
+  return (
+    `   ↳ с ${what} ${lastFlow.at.toISOString().slice(0, 10)} (банк ${fmt(lastFlow.bankUsdt)}): ` +
+    `${pnlDot(pnl)}${signed(pnl)} USDT (${signed(pct)}%)`
+  );
+}
+
+/**
  * Нога в текущих деньгах: notional × mark/entry. `notionalUsdt` из БД — по
  * средней цене входа, а транши докупают и режут ноги частично, не открывая
  * заново: ноги, набранные неделями раньше, по цене входа расходятся с
@@ -125,6 +150,8 @@ export function formatPortfolioReport(p: PortfolioReportInput): string {
   lines.push(
     `📈 Прибыль: ${pnlDot(pnl)}${signed(pnl)} USDT${pnlPct != null ? ` (${signed(pnlPct)}%)` : ''} · реализовано ${signed(p.realizedPnlUsdt)}`,
   );
+  const sinceFlow = sinceLastFlowLine(p.equityUsdt, p.lastFlow);
+  if (sinceFlow) lines.push(sinceFlow);
   if (p.peakEquityUsdt != null && p.drawdownPercent != null) {
     lines.push(
       `📉 Просадка: ${fmtNum(p.drawdownPercent, 1)}% от пика ${fmt(p.peakEquityUsdt)}`,

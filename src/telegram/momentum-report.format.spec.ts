@@ -32,6 +32,7 @@ function input(over: Partial<PortfolioReportInput> = {}): PortfolioReportInput {
     peakEquityUsdt: 1200,
     drawdownPercent: 8.33,
     netContributedUsdt: 1000,
+    lastFlow: null,
     realizedPnlUsdt: 50,
     nextRebalanceAt: new Date('2026-08-01T00:00:00Z'),
     executionMode: 'PAPER',
@@ -118,6 +119,43 @@ describe('formatPortfolioReport', () => {
     );
     expect(text).not.toContain('перекос');
     expect(text).toContain('1 лонг / 1 шорт');
+  });
+
+  it('прибыль с последнего пополнения — рядом с общей, от банка после него', () => {
+    // Прод 2026-09-24: вложено 6076,83, банк 6062,66 — общая −14,17, но с
+    // пополнения до 6000 это +62,66, и без этой строки экран читается как баг.
+    const text = formatPortfolioReport(
+      input({
+        equityUsdt: 6062.66,
+        netContributedUsdt: 6076.83,
+        lastFlow: {
+          kind: 'deposit',
+          bankUsdt: 6000,
+          at: new Date('2026-09-22T17:29:46Z'),
+        },
+      }),
+    );
+
+    expect(text).toContain('Прибыль: 🔴 −14,17 USDT');
+    expect(text).toMatch(
+      /↳ с пополнения 2026-09-22 \(банк 6\s000,00\): 🟢 \+62,66 USDT \(\+1,04%\)/,
+    );
+  });
+
+  it('без пополнений и выводов, и при недоступной эквити строки «с пополнения» нет', () => {
+    const flow = {
+      kind: 'withdrawal' as const,
+      bankUsdt: 900,
+      at: new Date('2026-07-20T00:00:00Z'),
+    };
+
+    expect(formatPortfolioReport(input())).not.toContain('↳');
+    expect(
+      formatPortfolioReport(input({ equityUsdt: null, lastFlow: flow })),
+    ).not.toContain('↳');
+    expect(formatPortfolioReport(input({ lastFlow: flow }))).toContain(
+      '↳ с вывода 2026-07-20',
+    );
   });
 
   it('нейтральность и сумма ноги считаются по марк-цене, а не по цене входа', () => {
