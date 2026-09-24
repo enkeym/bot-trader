@@ -120,6 +120,29 @@ describe('formatPortfolioReport', () => {
     expect(text).toContain('1 лонг / 1 шорт');
   });
 
+  it('нейтральность и сумма ноги считаются по марк-цене, а не по цене входа', () => {
+    // Транши подравнивают ноги частично, по текущей цене: лонг, набранный по
+    // 100 и выросший до 110, равен шорту на 1100 по рынку. По цене входа
+    // (1000 vs 1100) это был бы ложный «перекос 9,1%».
+    const text = formatPortfolioReport(
+      input({
+        positions: [
+          pos({ symbol: 'A_USDT', side: 'long', notionalUsdt: 1000 }),
+          pos({
+            symbol: 'B_USDT',
+            side: 'short',
+            notionalUsdt: 1100,
+            entryPrice: 110,
+          }),
+        ],
+      }),
+    );
+
+    expect(text).not.toContain('перекос');
+    // ru-RU разделяет разряды неразрывным пробелом — `\s` ловит и его.
+    expect(text).toMatch(/A_USDT · 10 конт\. · 1\s100,00 USDT/);
+  });
+
   it('нога без цены показывается как «PnL н/д»', () => {
     const text = formatPortfolioReport(
       input({ positions: [pos({ markPrice: null })] }),
