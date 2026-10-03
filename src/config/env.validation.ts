@@ -51,10 +51,6 @@ class EnvironmentVariables {
   @IsString()
   ADMIN_TELEGRAM_IDS?: string;
 
-  @IsOptional()
-  @IsString()
-  PUBLIC_BASE_URL?: string;
-
   // --- Витрина рынка и банк (не торговля) ---
 
   @IsOptional()

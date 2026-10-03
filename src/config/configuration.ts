@@ -25,7 +25,6 @@ export default () => ({
   redisUrl: process.env.REDIS_URL,
   telegramBotToken: process.env.TELEGRAM_BOT_TOKEN,
   telegramAlertChatId: process.env.TELEGRAM_ALERT_CHAT_ID,
-  publicBaseUrl: process.env.PUBLIC_BASE_URL ?? 'http://localhost:3000',
   adminTelegramIds: (process.env.ADMIN_TELEGRAM_IDS ?? '')
     .split(',')
     .map((s) => s.trim())
