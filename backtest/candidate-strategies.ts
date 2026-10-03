@@ -413,6 +413,268 @@ function simulateFundingCarry(
   return out;
 }
 
+/**
+ * Календарные месяцы UTC по знаку составного ретёрна. total — месяцы с ненулевым
+ * ретёрном; месяц целиком без позиции (прогрев, нет данных, crash-фильтр) идёт
+ * в flat — иначе кандидат с короткой историей получит ложно низкую долю.
+ */
+function positiveMonths(rets: DailyRet[]): {
+  pos: number;
+  total: number;
+  flat: number;
+} {
+  const byMonth = new Map<string, number>();
+  for (const { t, r } of rets) {
+    const key = new Date(t).toISOString().slice(0, 7);
+    byMonth.set(key, (byMonth.get(key) ?? 1) * (1 + r));
+  }
+  const eqs = [...byMonth.values()];
+  const flat = eqs.filter((e) => e === 1).length;
+  return {
+    pos: eqs.filter((e) => e > 1).length,
+    total: eqs.length - flat,
+    flat,
+  };
+}
+
+// Параметры парного трейдинга зафиксированы ДО первого прогона (Gatev et al. /
+// Engle–Granger) и после результата не подкручиваются — см. правило в
+// docs/STRATEGY_BACKTEST_GAPS_PLAN.md.
+const PAIRS_FORMATION_DAYS = 120;
+const PAIRS_ADF_CRIT = -3.37; // 5% Engle–Granger, 2 переменные
+const PAIRS_HL_MIN = 2;
+const PAIRS_HL_MAX = 30;
+const PAIRS_MAX = 10;
+const PAIRS_MAX_PER_SYMBOL = 2;
+const PAIRS_ENTRY_Z = 2;
+const PAIRS_EXIT_Z = 0.5;
+const PAIRS_STOP_Z = 4;
+const PAIRS_MAX_HOLD_HL = 2;
+
+interface PairSpec {
+  a: number;
+  b: number;
+  alpha: number;
+  beta: number;
+  mu: number;
+  sigma: number;
+  hl: number;
+  tStat: number;
+}
+
+interface PairsStats {
+  days: number;
+  openPairDays: number;
+  daysWithOpen: number;
+  trades: number;
+  stops: number;
+  formations: number;
+  selected: number;
+}
+
+/**
+ * OLS logA = α + β·logB и ADF остатка без лагов и без константы
+ * (Δe_t = γ·e_{t-1} + ε). null — регрессия вырождена или γ вне (−1, 0).
+ */
+function fitPair(y: number[], x: number[]): Omit<PairSpec, 'a' | 'b'> | null {
+  const n = y.length;
+  const mx = x.reduce((s, v) => s + v, 0) / n;
+  const my = y.reduce((s, v) => s + v, 0) / n;
+  let sxx = 0;
+  let sxy = 0;
+  for (let i = 0; i < n; i += 1) {
+    sxx += (x[i] - mx) ** 2;
+    sxy += (x[i] - mx) * (y[i] - my);
+  }
+  if (sxx <= 0) return null;
+  const beta = sxy / sxx;
+  const alpha = my - beta * mx;
+  const e = y.map((v, i) => v - alpha - beta * x[i]);
+  const mu = e.reduce((s, v) => s + v, 0) / n;
+  const sigma = Math.sqrt(e.reduce((s, v) => s + (v - mu) ** 2, 0) / n);
+  if (sigma <= 0) return null;
+  let see = 0;
+  let sde = 0;
+  for (let i = 1; i < n; i += 1) {
+    see += e[i - 1] ** 2;
+    sde += e[i - 1] * (e[i] - e[i - 1]);
+  }
+  const gamma = sde / see;
+  if (!(gamma < 0 && gamma > -1)) return null;
+  let ssr = 0;
+  for (let i = 1; i < n; i += 1) {
+    ssr += (e[i] - e[i - 1] - gamma * e[i - 1]) ** 2;
+  }
+  const se = Math.sqrt(ssr / (n - 2) / see);
+  return {
+    alpha,
+    beta,
+    mu,
+    sigma,
+    hl: -Math.LN2 / Math.log(1 + gamma),
+    tStat: gamma / se,
+  };
+}
+
+/** Отбор пар по окну [d − FORMATION + 1, d] — только данные ≤ t. */
+function formPairs(logP: number[][], d: number): PairSpec[] {
+  const from = d - PAIRS_FORMATION_DAYS + 1;
+  const found: PairSpec[] = [];
+  for (let i = 0; i < logP.length; i += 1) {
+    for (let j = i + 1; j < logP.length; j += 1) {
+      const y: number[] = [];
+      const x: number[] = [];
+      for (let k = from; k <= d; k += 1) {
+        if (Number.isFinite(logP[i][k]) && Number.isFinite(logP[j][k])) {
+          y.push(logP[i][k]);
+          x.push(logP[j][k]);
+        }
+      }
+      if (y.length < PAIRS_FORMATION_DAYS * 0.9) continue;
+      const fit = fitPair(y, x);
+      if (
+        fit == null ||
+        fit.tStat >= PAIRS_ADF_CRIT ||
+        fit.hl < PAIRS_HL_MIN ||
+        fit.hl > PAIRS_HL_MAX
+      )
+        continue;
+      found.push({ a: i, b: j, ...fit });
+    }
+  }
+  found.sort((p, q) => p.tStat - q.tStat);
+  const used = new Map<number, number>();
+  const picked: PairSpec[] = [];
+  for (const p of found) {
+    if (picked.length >= PAIRS_MAX) break;
+    if ((used.get(p.a) ?? 0) >= PAIRS_MAX_PER_SYMBOL) continue;
+    if ((used.get(p.b) ?? 0) >= PAIRS_MAX_PER_SYMBOL) continue;
+    used.set(p.a, (used.get(p.a) ?? 0) + 1);
+    used.set(p.b, (used.get(p.b) ?? 0) + 1);
+    picked.push(p);
+  }
+  return picked;
+}
+
+/**
+ * Парный трейдинг на коинтеграции. Каждые REBAL_DAYS — формирование: топ-10
+ * коинтегрированных пар за 120 дней (символ максимум в 2 парах). Между
+ * формированиями — дневная торговля спредом: вход при |z|>2, выход при
+ * возврате z за ±0.5, стоп при |z|>4 или удержании дольше 2× half-life; после
+ * стопа пара заблокирована до следующего формирования. Открытая пара, которая
+ * осталась в новом списке, держится на параметрах входа; выпавшая —
+ * закрывается. Слот = 1/10 капитала, пустой слот даёт 0. Издержки — COST на
+ * нотионал слота при входе и при выходе.
+ */
+function simulatePairs(
+  series: CoreSeries[],
+  dates: number[],
+  cost: number,
+  phaseOffset = 0,
+  stats?: PairsStats,
+): DailyRet[] {
+  const out: DailyRet[] = [];
+  const logP = series.map((s) =>
+    dates.map((t) => {
+      const c = s.close.get(t);
+      return c != null && c > 0 ? Math.log(c) : NaN;
+    }),
+  );
+  interface Slot {
+    spec: PairSpec;
+    pending?: PairSpec;
+    pos: number;
+    held: number;
+    blocked: boolean;
+  }
+  let slots: Slot[] = [];
+  const zScore = (p: PairSpec, d: number): number | null => {
+    const la = logP[p.a][d];
+    const lb = logP[p.b][d];
+    if (!Number.isFinite(la) || !Number.isFinite(lb)) return null;
+    return (la - p.alpha - p.beta * lb - p.mu) / p.sigma;
+  };
+  for (let d = 0; d < dates.length - 1; d += 1) {
+    let trades = 0;
+    if ((d + phaseOffset) % REBAL_DAYS === 0 && d >= PAIRS_FORMATION_DAYS - 1) {
+      const specs = formPairs(logP, d);
+      const next = specs.map((spec): Slot => {
+        const kept = slots.find(
+          (s) => s.pos !== 0 && s.spec.a === spec.a && s.spec.b === spec.b,
+        );
+        if (kept) return { ...kept, pending: spec };
+        return { spec, pos: 0, held: 0, blocked: false };
+      });
+      for (const s of slots) {
+        const stays = next.some(
+          (n) => n.pos !== 0 && n.spec.a === s.spec.a && n.spec.b === s.spec.b,
+        );
+        if (s.pos !== 0 && !stays) trades += 1;
+      }
+      slots = next;
+      if (stats) {
+        stats.formations += 1;
+        stats.selected += specs.length;
+      }
+    }
+    for (const s of slots) {
+      const z = zScore(s.spec, d);
+      if (z == null) continue;
+      if (s.pos !== 0) {
+        const stop =
+          Math.abs(z) > PAIRS_STOP_Z || s.held >= PAIRS_MAX_HOLD_HL * s.spec.hl;
+        if (stop || s.pos * z > -PAIRS_EXIT_Z) {
+          s.pos = 0;
+          s.held = 0;
+          trades += 1;
+          if (stop) {
+            s.blocked = true;
+            if (stats) stats.stops += 1;
+          }
+          if (s.pending) {
+            s.spec = s.pending;
+            s.pending = undefined;
+          }
+        }
+      } else if (
+        !s.blocked &&
+        Math.abs(z) > PAIRS_ENTRY_Z &&
+        Math.abs(z) <= PAIRS_STOP_Z
+      ) {
+        s.pos = z > 0 ? -1 : 1;
+        s.held = 0;
+        trades += 1;
+      }
+    }
+    let r = 0;
+    let open = 0;
+    for (const s of slots) {
+      if (s.pos === 0) continue;
+      open += 1;
+      s.held += 1;
+      const { a, b, beta } = s.spec;
+      const a0 = logP[a][d];
+      const a1 = logP[a][d + 1];
+      const b0 = logP[b][d];
+      const b1 = logP[b][d + 1];
+      if (![a0, a1, b0, b1].every(Number.isFinite)) continue;
+      const wA = 1 / (1 + Math.abs(beta));
+      const wB = Math.abs(beta) / (1 + Math.abs(beta));
+      r +=
+        s.pos *
+        (wA * Math.expm1(a1 - a0) - Math.sign(beta) * wB * Math.expm1(b1 - b0));
+    }
+    if (stats) {
+      stats.days += 1;
+      stats.openPairDays += open;
+      if (open > 0) stats.daysWithOpen += 1;
+      stats.trades += trades;
+    }
+    out.push({ t: dates[d + 1], r: (r - trades * cost) / PAIRS_MAX });
+  }
+  return out;
+}
+
 async function main(): Promise<void> {
   console.log(
     `Кандидаты на замену/дополнение momentum: universe=${UNIVERSE.length} символов, ` +
@@ -471,6 +733,15 @@ async function main(): Promise<void> {
     return Math.sqrt(xs.reduce((s, x) => s + (x - mean) ** 2, 0) / xs.length);
   })();
 
+  const pairsStats: PairsStats = {
+    days: 0,
+    openPairDays: 0,
+    daysWithOpen: 0,
+    trades: 0,
+    stops: 0,
+    formations: 0,
+    selected: 0,
+  };
   const candidates: Array<{ name: string; rets: DailyRet[] }> = [
     {
       name: 'XS momentum (оракул, бейзлайн)',
@@ -525,13 +796,17 @@ async function main(): Promise<void> {
       name: 'XS+TS combined (фильтр по знаку абс. momentum)',
       rets: simulateXsPlusTs(series, dates, cfg, COST),
     },
+    {
+      name: 'Pairs (cointegration)',
+      rets: simulatePairs(series, dates, COST, 0, pairsStats),
+    },
   ];
 
-  console.log('='.repeat(100));
+  console.log('='.repeat(130));
   console.log(
-    `${'вариант'.padEnd(46)} ${'FULL: год%  Sharpe  maxDD'.padEnd(26)} OOS(${OOS_DAYS}д): год%  Sharpe  maxDD   вердикт`,
+    `${'вариант'.padEnd(46)} ${'FULL: год%  Sharpe  maxDD'.padEnd(26)} OOS(${OOS_DAYS}д): год%  Sharpe  maxDD   ${'мес+ FULL / OOS'.padEnd(30)} вердикт`,
   );
-  console.log('-'.repeat(100));
+  console.log('-'.repeat(130));
 
   const fmt = (m: Metrics) =>
     `${(m.annPct >= 0 ? '+' : '') + m.annPct.toFixed(1)}%`.padStart(7) +
@@ -556,10 +831,24 @@ async function main(): Promise<void> {
         : mOos.sharpe <= 0.5
           ? '❌ OOS Sharpe≤0.5'
           : '❌ хуже бейзлайна';
+    const pmFull = positiveMonths(full);
+    const pmOos = positiveMonths(oos);
+    const months =
+      `${pmFull.pos}/${pmFull.total} (${((pmFull.pos / pmFull.total) * 100).toFixed(0)}%)` +
+      ` / ${pmOos.pos}/${pmOos.total}` +
+      (pmFull.flat > 0 ? ` пустых ${pmFull.flat}` : '');
     console.log(
-      `${name.padEnd(46)} ${fmt(mFull).padEnd(26)} ${fmt(mOos)}   ${verdict}`,
+      `${name.padEnd(46)} ${fmt(mFull).padEnd(26)} ${fmt(mOos)}   ${months.padEnd(30)} ${verdict}`,
     );
   }
+  const activeDays = pairsStats.days - (PAIRS_FORMATION_DAYS - 1);
+  console.log(
+    `\nПары, санити (offset 0): формирований ${pairsStats.formations}, ` +
+      `в среднем отобрано ${(pairsStats.selected / Math.max(1, pairsStats.formations)).toFixed(1)} пар, ` +
+      `открыто в среднем ${(pairsStats.openPairDays / Math.max(1, activeDays)).toFixed(2)} пар/день, ` +
+      `дней с ≥1 открытой парой ${pairsStats.daysWithOpen}/${activeDays} ` +
+      `(после прогрева ${PAIRS_FORMATION_DAYS}д), сделок (входы+выходы) ${pairsStats.trades}, стопов ${pairsStats.stops}`,
+  );
   console.log(
     '\nБейзлайн = crash-filtered XS momentum на ВАЛИДИРОВАННЫХ параметрах ' +
       '(lb21/rebal14/q0.33/MA30), тот же оракул, что в проде. ✅ значит кандидат ' +
@@ -579,6 +868,11 @@ async function main(): Promise<void> {
   );
   console.log('-'.repeat(100));
   for (const cand of [
+    {
+      name: 'XS momentum',
+      run: (o: number) =>
+        simulateXsBy(series, dates, cfg, COST, momentumScore, o),
+    },
     {
       name: 'TS momentum',
       run: (o: number) => simulateTS(series, dates, COST, o),
@@ -640,10 +934,21 @@ async function main(): Promise<void> {
       run: (o: number) =>
         simulateFundingCarry(series, dates, fundingBySym, cfg, COST, o),
     },
+    {
+      name: 'Pairs',
+      run: (o: number) => simulatePairs(series, dates, COST, o),
+    },
   ]) {
-    const perPhase = Array.from({ length: REBAL_DAYS }, (_, o) =>
-      metrics(equityFilterCore(cand.run(o), MA_DAYS, FLOOR)),
+    const filteredPhases = Array.from({ length: REBAL_DAYS }, (_, o) =>
+      equityFilterCore(cand.run(o), MA_DAYS, FLOOR),
     );
+    const perPhase = filteredPhases.map(metrics);
+    const monthShares = filteredPhases
+      .map((r) => {
+        const pm = positiveMonths(r);
+        return (pm.pos / pm.total) * 100;
+      })
+      .sort((a, b) => a - b);
     const anns = perPhase.map((m) => m.annPct).sort((a, b) => a - b);
     const dds = perPhase.map((m) => m.maxDdPct).sort((a, b) => a - b);
     const median = (arr: number[]) => arr[Math.floor(arr.length / 2)];
@@ -651,7 +956,8 @@ async function main(): Promise<void> {
     console.log(
       `${cand.name.padEnd(20)} год%: мин ${anns[0].toFixed(1).padStart(6)}  медиана ${median(anns).toFixed(1).padStart(6)}  макс ${anns[anns.length - 1].toFixed(1).padStart(6)}  |  ` +
         `maxDD%: мин ${dds[0].toFixed(0).padStart(3)}  медиана ${median(dds).toFixed(0).padStart(3)}  макс ${dds[dds.length - 1].toFixed(0).padStart(3)}  |  ` +
-        `фаз в плюсе: ${positivePhases}/${REBAL_DAYS}`,
+        `фаз в плюсе: ${positivePhases}/${REBAL_DAYS}  |  ` +
+        `мес+ %: мин ${monthShares[0].toFixed(0)}  медиана ${median(monthShares).toFixed(0)}`,
     );
   }
   console.log(
