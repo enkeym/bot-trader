@@ -453,6 +453,35 @@ describe('evaluateDiagnostics', () => {
     expect(ids(s)).toContain('portfolio_topped_up');
   });
 
+  it('ноги ниже минимума биржи зовут пополнить банк', () => {
+    const s = healthy();
+    s.audit = [
+      event('leg_below_min', NOW - 2 * DAY, {
+        skipReason: 'net_dust',
+        notionalUsdt: 3.2,
+      }),
+      event('leg_below_min', NOW - DAY, { skipReason: 'below_min_vol' }),
+    ];
+
+    expect(ids(s)).toContain('leg_below_min');
+  });
+
+  it('полностью схлопнувшиеся встречные ноги траншей пополнения банка не требуют', () => {
+    const s = healthy();
+    s.audit = [
+      event('leg_below_min', NOW - 2 * DAY, {
+        skipReason: 'net_dust',
+        notionalUsdt: 0,
+      }),
+      event('leg_below_min', NOW - DAY, {
+        skipReason: 'net_dust',
+        notionalUsdt: 0,
+      }),
+    ];
+
+    expect(ids(s)).not.toContain('leg_below_min');
+  });
+
   it('единичная доводка нормой считается и не показывается', () => {
     const s = healthy();
     s.audit = [event('portfolio_topped_up', NOW - DAY)];
