@@ -203,13 +203,21 @@ export class MomentumAutoTradeService implements OnModuleInit {
     ledgerEntryId: string,
   ): Promise<CapitalChangeOutcome> {
     const none = { applied: false, orders: 0, grossUsdt: 0 };
-    if (this.tickRunning) return { ...none, reason: 'tick_running' };
+    // Причина отказа идёт и в аудит: иначе по выгрузке не понять, почему
+    // пополнение не пересобрало портфель. Отказы самого `resizeToEquity`
+    // он аудитит сам — здесь только гейты.
+    const skip = async (
+      reason: CapitalChangeSkipReason,
+    ): Promise<CapitalChangeOutcome> => {
+      await this.audit.log('info', 'resize_skipped', { reason, ledgerEntryId });
+      return { ...none, reason };
+    };
+    if (this.tickRunning) return skip('tick_running');
     const state = await this.readState();
-    if (!state?.autoTradeEnabled) return { ...none, reason: 'autotrade_off' };
-    if (state.blockedReason) return { ...none, reason: 'blocked' };
-    if (this.isRebalanceDue(state.nextRebalanceAt)) {
-      return { ...none, reason: 'rebalance_due' };
-    }
+    if (!state?.autoTradeEnabled) return skip('autotrade_off');
+    if (state.blockedReason) return skip('blocked');
+    if (this.isRebalanceDue(state.nextRebalanceAt))
+      return skip('rebalance_due');
 
     this.tickRunning = true;
     try {

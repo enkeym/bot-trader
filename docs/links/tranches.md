@@ -66,7 +66,10 @@ breaker на 3 фазах из 14; пять с фильтром на транш 
    `rebal:resize:{ledgerEntryId}:…`. Гейты в
    `MomentumAutoTradeService.applyCapitalChange`: OFF, BLOCKED, `tickRunning`
    (на время пересайза флаг поднят — тик и пересайз пишут одни позиции),
-   `rebalance_due` (ребаланс на ближайшем тике учтёт банк сам). Решение
+   `rebalance_due` (ребаланс на ближайшем тике учтёт банк сам). Каждый отказ
+   гейта — `resize_skipped{reason, ledgerEntryId}` в аудите (2026-10-05: по
+   выгрузке причину было не установить); отказы самого `resizeToEquity` он
+   аудитит сам, `applyCapitalChange` их не дублирует. Решение
    «запускать ли» — в ОДНОМ месте, `bankDialogResizesPortfolio(intent, kind)`:
    только `reconcile` + `deposit|withdrawal`. При `start` не пересайзим —
    состав строит первый тик, а буфер выключенного бота не ротировался.

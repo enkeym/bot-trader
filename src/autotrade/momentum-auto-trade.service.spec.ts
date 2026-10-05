@@ -690,14 +690,21 @@ describe('MomentumAutoTradeService — пересайз под новый бан
       state({ nextRebalanceAt: null }),
       'rebalance_due',
     ],
-  ])('бот %s — ордеров нет, причина %s', async (_label, st, reason) => {
-    const { svc, rebalance } = build({ state: st });
+  ])(
+    'бот %s — ордеров нет, причина %s в ответе и в аудите',
+    async (_label, st, reason) => {
+      const { svc, rebalance, auditLog } = build({ state: st });
 
-    const out = await svc.applyCapitalChange(LEDGER_ID);
+      const out = await svc.applyCapitalChange(LEDGER_ID);
 
-    expect(rebalance.resizeToEquity).not.toHaveBeenCalled();
-    expect(out).toMatchObject({ applied: false, reason });
-  });
+      expect(rebalance.resizeToEquity).not.toHaveBeenCalled();
+      expect(out).toMatchObject({ applied: false, reason });
+      expect(auditLog).toHaveBeenCalledWith('info', 'resize_skipped', {
+        reason,
+        ledgerEntryId: LEDGER_ID,
+      });
+    },
+  );
 
   it('пока идёт дневной тик — пересайз не запускается', async () => {
     let release!: () => void;
@@ -713,7 +720,7 @@ describe('MomentumAutoTradeService — пересайз под новый бан
         flippedToCash: false,
       };
     });
-    const { svc } = build(
+    const { svc, auditLog } = build(
       { state: state({ nextRebalanceAt: inFiveDays() }) },
       rebalance,
     );
@@ -725,6 +732,10 @@ describe('MomentumAutoTradeService — пересайз под новый бан
 
     expect(out).toMatchObject({ applied: false, reason: 'tick_running' });
     expect(rebalance.resizeToEquity).not.toHaveBeenCalled();
+    expect(auditLog).toHaveBeenCalledWith('info', 'resize_skipped', {
+      reason: 'tick_running',
+      ledgerEntryId: LEDGER_ID,
+    });
   });
 
   it('пересайз пропущен самим сервисом (в кэше) — причина пробрасывается', async () => {
@@ -735,7 +746,7 @@ describe('MomentumAutoTradeService — пересайз под новый бан
       plans: [],
       grossUsdt: 0,
     });
-    const { svc } = build(
+    const { svc, auditLog } = build(
       { state: state({ nextRebalanceAt: inFiveDays() }) },
       rebalance,
     );
@@ -743,6 +754,12 @@ describe('MomentumAutoTradeService — пересайз под новый бан
     const out = await svc.applyCapitalChange(LEDGER_ID);
 
     expect(out).toMatchObject({ applied: false, reason: 'in_cash', orders: 0 });
+    // Свой отказ resizeToEquity аудитит сам — второе событие задвоило бы его.
+    expect(auditLog).not.toHaveBeenCalledWith(
+      expect.anything(),
+      'resize_skipped',
+      expect.anything(),
+    );
   });
 
   it('исключение в пересайзе не роняет запись банка: failed + аудит, тик не заперт', async () => {
