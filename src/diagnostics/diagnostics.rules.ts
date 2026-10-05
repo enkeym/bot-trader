@@ -976,7 +976,15 @@ const liquidationWarning: Rule = (s) => {
 };
 
 const legsSkipped: Rule = (s) => {
-  const events = eventsOf(s, 'leg_below_min', RARE_EVENT_WINDOW_DAYS);
+  // `net_dust` с нулевым нотионалом — встречные ноги траншей, схлопнувшиеся
+  // полностью: перекоса нет, банк ни при чём. Такие события писались до
+  // фикса `buildFromBaskets` и ещё месяц лежат в окне — не считаем их.
+  const events = eventsOf(s, 'leg_below_min', RARE_EVENT_WINDOW_DAYS).filter(
+    (e) =>
+      !(
+        metaString(e, 'skipReason') === 'net_dust' && e.meta?.notionalUsdt === 0
+      ),
+  );
   if (events.length < LEG_SKIP_WARN_COUNT) return null;
   return {
     id: 'leg_below_min',

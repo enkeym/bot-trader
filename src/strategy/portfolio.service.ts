@@ -1,6 +1,9 @@
 import { Injectable } from '@nestjs/common';
 import type { RankedSymbol } from './momentum-signal.service';
 
+/** Доля гросса корзины, ниже которой нетто-нога считается схлопнувшейся в ноль. */
+const NETTED_OUT_EPS = 1e-9;
+
 /** Целевая нога портфеля (одна позиция). */
 export interface TargetLeg {
   symbol: string;
@@ -136,9 +139,13 @@ export class PortfolioService {
       // Порог применяем к НЕТТО-ноге: именно она уходит ордером на биржу.
       // Ниже порога нога либо не пройдёт minVol, либо округлится в контрактах
       // так грубо, что перекосит нейтральность сильнее, чем её отсутствие.
-      // Нулевой нотионал отбрасываем ВСЕГДА, даже при пороге 0: встречные ноги
-      // траншей схлопнулись полностью, и позиции по символу просто нет.
-      if (notionalUsdt <= 0 || notionalUsdt < cfg.minLegNotionalUsdt) {
+      // Полностью схлопнувшиеся встречные ноги — не пыль: позиции по символу
+      // просто нет, оба плеча уменьшились поровну, перекоса это не даёт и
+      // пополнение банка его не «вылечит». В droppedDust им не место, иначе
+      // диагностика зовёт пополнить банк при любом размере банка.
+      // Сравнение с допуском: при разных k и экспозициях float оставляет хвост.
+      if (notionalUsdt <= NETTED_OUT_EPS * basketGross) continue;
+      if (notionalUsdt < cfg.minLegNotionalUsdt) {
         droppedDust.push(leg);
       } else {
         legs.push(leg);

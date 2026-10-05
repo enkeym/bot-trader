@@ -69,7 +69,36 @@ describe('PortfolioService — перекрывающиеся корзины', (
     const t = svc.buildFromBaskets(baskets, 800, [1, 1], CFG);
     // X: +200/2 в одной корзине и −200/2 в другой → ровно ноль.
     expect(t.legs.find((l) => l.symbol === 'X')).toBeUndefined();
-    expect(t.droppedDust?.map((d) => d.symbol)).toContain('X');
+    // Полное схлопывание — не пыль: иначе диагностика зовёт пополнить банк,
+    // хотя перекоса нет и размер банка на ноль не влияет.
+    expect(t.droppedDust).toEqual([]);
+  });
+
+  it('встречные ноги с float-хвостом тоже не считаются пылью', () => {
+    const baskets: Basket[] = [
+      { longs: ['X', 'A', 'B'], shorts: ['E', 'F', 'G'] },
+      { longs: ['C', 'D', 'H'], shorts: ['X', 'F', 'G'] },
+    ];
+    // 0.1 + 0.2 ≠ 0.3 во float: нетто X — не ровный ноль, а хвост ~1e-17.
+    const t = svc.buildFromBaskets(baskets, 1000, [0.1 + 0.2, 0.3], CFG);
+
+    expect(t.legs.find((l) => l.symbol === 'X')).toBeUndefined();
+    expect(t.droppedDust).toEqual([]);
+  });
+
+  it('нетто ниже порога по-прежнему уходит в пыль', () => {
+    const baskets: Basket[] = [
+      { longs: ['X', 'A'], shorts: ['E', 'F'] },
+      { longs: ['X', 'C'], shorts: ['B', 'F'] },
+    ];
+    // Нога корзины = 0.5·400/2 = 100. X и F — по 200 (в обеих корзинах),
+    // A, C, E, B — по 100: ниже порога 150 → пыль.
+    const t = svc.buildFromBaskets(baskets, 800, [1, 1], {
+      ...CFG,
+      minLegNotionalUsdt: 150,
+    });
+
+    expect(t.droppedDust?.map((d) => d.symbol)).toContain('A');
   });
 
   it('долларная нейтральность сохраняется при неттинге (HR-M3)', () => {
