@@ -18,4 +18,5 @@
 | Транши | `tranches.md` | `botState.baskets`, `executeRebalance`, `buildFromBaskets`, `scheduleNextRebalance`, `resizeToEquity` |
 | Данные | `data.md` | загрузка цен, `getTickers`/`getTicker`, пропуски, `null` в кривой, `getUnrealizedPnlUsdt` |
 | Универсум и история | `universe.md` | источник истории, `MEXC_HISTORY_SYMBOL`, `historySourceTag`, кэш-файлы и фикстуры `backtest/fixtures/`, `UNIVERSE`/`MOM_UNIVERSE`, сверка форварда |
+| Деплой | `deploy.md` | `Makefile` (`up`), job `deploy` в `.github/workflows/ci.yml`, ветка `main`, `/usr/local/bin/deploy-dispatch` на VPS |
 | Исполнение | `execution.md` | сайзинг, нотионал, контракты, нейтральность лонг/шорт, минимальный депозит, `FUTURES_EXECUTION_MODE`, проверка PAPER/TESTNET/LIVE |
