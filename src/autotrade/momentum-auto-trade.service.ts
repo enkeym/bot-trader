@@ -13,6 +13,7 @@ import {
 import {
   RebalanceService,
   asFlagVector,
+  lastCompletedUtcDay,
   type ResizeSkipReason,
 } from '../order/rebalance.service';
 import { mainKeyboardLayout } from '../telegram/telegram-buttons.const';
@@ -139,6 +140,35 @@ export class MomentumAutoTradeService implements OnModuleInit {
       this.tickRunning = false;
       this.lastTickAt = Date.now();
     }
+  }
+
+  /**
+   * Повтор дневного тика, если плановый не записал точку за вчера (rate-limit
+   * или сеть в 00:05 — 15.10.2026 так пропали и точка кривой, и ребаланс).
+   * Без повтора день добирался только следующим плановым тиком: ребаланс
+   * сдвигался на сутки, и корзина транша собиралась по чужому дню, расходясь
+   * с оракулом составом. Повтор в тот же день оставляет дату корзины прежней.
+   * Минуты 20 и 50 — после планового тика, не вперёд него; окно до 06:00 UTC —
+   * чтобы постоянная поломка (нет банка в PAPER, мёртвые ключи) давала не
+   * 48 повторов в сутки, а 12, и дальше её ловил watchdog.
+   */
+  @Cron('20,50 0-5 * * *', {
+    name: 'momentum-daily-tick-retry',
+    timeZone: 'UTC',
+  })
+  async retryDailyTick(): Promise<void> {
+    if (this.tickRunning) return;
+    if (await this.rebalance.hasEquityPointForLastDay()) return;
+    // Те же условия, что у самого тика: иначе выключенный бот без позиций
+    // повторял бы его каждые полчаса впустую.
+    const state = await this.readState();
+    if (!state?.autoTradeEnabled && (await this.countOpenPositions()) === 0) {
+      return;
+    }
+    await this.audit.log('warn', 'momentum_tick_retry', {
+      date: new Date(lastCompletedUtcDay()).toISOString().slice(0, 10),
+    });
+    await this.dailyTick();
   }
 
   /** Ручной запуск того же тика (кнопка в Telegram, отладка). */

@@ -8,9 +8,10 @@ import {
   futuresPosition,
   strategyEquityDaily,
 } from '../drizzle/schema';
-import type {
-  EquityUpdateOutcome,
-  RebalanceService,
+import {
+  lastCompletedUtcDay,
+  type EquityUpdateOutcome,
+  type RebalanceService,
 } from '../order/rebalance.service';
 
 jest.mock('axios', () => ({ post: jest.fn().mockResolvedValue({}) }));
@@ -121,9 +122,11 @@ function makeRebalance(
     | 'closeAllPositions'
     | 'topUpPortfolio'
     | 'resizeToEquity'
+    | 'hasEquityPointForLastDay'
   >
 > {
   return {
+    hasEquityPointForLastDay: jest.fn().mockResolvedValue(true),
     dailyEquityUpdate: jest.fn().mockResolvedValue({
       equityUsdt: 1000,
       exposureMult: 1,
@@ -213,6 +216,43 @@ describe('MomentumAutoTradeService — инициализация состоян
     expect(inserts).toHaveLength(1);
     const status = await svc.getRuntimeStatus();
     expect(status.state).toBe('ON');
+  });
+});
+
+describe('MomentumAutoTradeService — повтор дневного тика', () => {
+  it('точки за вчера нет — тик повторяется и пишет momentum_tick_retry', async () => {
+    const rebalance = makeRebalance();
+    rebalance.hasEquityPointForLastDay.mockResolvedValue(false);
+    const { svc, auditLog } = build({}, rebalance);
+
+    await svc.retryDailyTick();
+
+    expect(auditLog).toHaveBeenCalledWith('warn', 'momentum_tick_retry', {
+      date: new Date(lastCompletedUtcDay()).toISOString().slice(0, 10),
+    });
+    expect(rebalance.dailyEquityUpdate).toHaveBeenCalledTimes(1);
+  });
+
+  it('точка за вчера есть — повтора нет', async () => {
+    const { svc, rebalance, auditLog } = build({});
+
+    await svc.retryDailyTick();
+
+    expect(rebalance.dailyEquityUpdate).not.toHaveBeenCalled();
+    expect(auditLog).not.toHaveBeenCalled();
+  });
+
+  it('автоторговля выключена и позиций нет — повтор не тратит запросы', async () => {
+    const rebalance = makeRebalance();
+    rebalance.hasEquityPointForLastDay.mockResolvedValue(false);
+    const { svc } = build(
+      { state: state({ autoTradeEnabled: false }), openPositions: 0 },
+      rebalance,
+    );
+
+    await svc.retryDailyTick();
+
+    expect(rebalance.dailyEquityUpdate).not.toHaveBeenCalled();
   });
 });
 

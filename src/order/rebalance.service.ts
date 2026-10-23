@@ -1106,12 +1106,13 @@ export class RebalanceService {
       .orderBy(desc(strategyEquityDaily.date))
       .limit(SHADOW_BACKFILL_MAX_ROWS);
 
-    const gaps: Array<{ id: string; dayMs: number }> = [];
+    const gapRows = new Map<number, string>();
     // Лейн мог пропустить день, когда остальные его не пропускали (у каждого
     // свои символы), поэтому последнее известное значение ищется ПО КАЖДОМУ
     // лейну отдельно, а не по одной общей строке.
     const lanes = new Array<number | null>(Math.max(0, tranches)).fill(null);
     let index: number | null = null;
+    let knownDayMs = todayMs;
     for (const r of rows) {
       const dayMs = utcDayStart(r.date.getTime());
       if (dayMs >= todayMs) continue;
@@ -1121,13 +1122,24 @@ export class RebalanceService {
       }
       if (r.strategyIndex != null) {
         index = r.strategyIndex;
+        knownDayMs = dayMs;
         break;
       }
-      gaps.push({ id: r.id, dayMs });
+      gapRows.set(dayMs, r.id);
     }
     if (index == null) return { index: null, lanes };
 
-    for (const gap of gaps.reverse()) {
+    // Дыра — это КАЖДЫЙ календарный день между последним известным индексом и
+    // сегодняшним, а не только строка с пустым индексом: тик, не узнавший
+    // эквити (rate-limit биржи), строку не пишет вовсе (HR-M8). Пропусти такой
+    // день — и его ретёрн навсегда выпадет из кривой фильтра (15.10.2026:
+    // теневой индекс завышен на 1.2% относительно оракула).
+    const gaps: Array<{ id: string | null; dayMs: number }> = [];
+    for (let d = knownDayMs + DAY_MS; d < todayMs; d += DAY_MS) {
+      gaps.push({ id: gapRows.get(d) ?? null, dayMs: d });
+    }
+
+    for (const gap of gaps) {
       const held = baskets.filter((b) => utcDayStart(b.atMs) < gap.dayMs);
       const ret =
         held.length > 0
@@ -1147,12 +1159,17 @@ export class RebalanceService {
         gapLanes[b.lane] = base * (1 + laneRet);
         lanes[b.lane] = gapLanes[b.lane];
       }
-      await this.drizzle.db
-        .update(strategyEquityDaily)
-        .set({ strategyIndex: index, laneIndexes: gapLanes })
-        .where(eq(strategyEquityDaily.id, gap.id));
+      // Строки нет — ретёрн дня входит в цепочку, но точку не создаём: эквити
+      // счёта за тот день неизвестна, а выдумать её — нарушить HR-M8.
+      if (gap.id != null) {
+        await this.drizzle.db
+          .update(strategyEquityDaily)
+          .set({ strategyIndex: index, laneIndexes: gapLanes })
+          .where(eq(strategyEquityDaily.id, gap.id));
+      }
       await this.audit.log('info', 'shadow_return_backfilled', {
         date: new Date(gap.dayMs).toISOString().slice(0, 10),
+        persisted: gap.id != null,
         dailyRet: ret,
         basketCount: held.length,
         strategyIndex: index,
@@ -1912,6 +1929,11 @@ export class RebalanceService {
   }
 
   /** Есть ли уже точка кривой за эту дату (F6: признак повторного тика). */
+  /** Записал ли дневной тик точку кривой за последний завершённый день UTC. */
+  async hasEquityPointForLastDay(): Promise<boolean> {
+    return this.hasEquityPointFor(new Date(lastCompletedUtcDay()));
+  }
+
   private async hasEquityPointFor(date: Date): Promise<boolean> {
     const row = await this.drizzle.db
       .select({ id: strategyEquityDaily.id })
