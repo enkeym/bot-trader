@@ -619,6 +619,67 @@ describe('Пропавшие цены не выдаются за нулевой 
       }),
     );
   }, 20_000);
+
+  it('день без строки (тик не узнал эквити) тоже дозаполняется, ретёрн не теряется', async () => {
+    // Регресс 15.10.2026: rate-limit в 00:05 → equity_snapshot unavailable →
+    // строки за 14.10 нет вовсе. Дозаполнение видело только строки с пустым
+    // индексом, и движение 14.10 выпало из кривой фильтра навсегда.
+    const today = utcDayStart(Date.now());
+    const tables = new Map<unknown, Row[]>([
+      [
+        botState,
+        [
+          state({
+            shadowLongs: ['A_USDT'],
+            shadowShorts: ['F_USDT'],
+            shadowBasketAt: new Date(today - 10 * DAY),
+          }),
+        ],
+      ],
+      [
+        strategyEquityDaily,
+        [
+          {
+            id: 'known',
+            date: new Date(today - 3 * DAY),
+            equityUsdt: 1000,
+            strategyIndex: 1,
+            twrIndex: 1,
+            netContributedUsdt: 1000,
+          },
+        ],
+      ],
+      [futuresPosition, []],
+    ]);
+    const futures = makeFutures({
+      getKlines: jest.fn().mockImplementation((symbol: string) =>
+        Promise.resolve({
+          ok: true,
+          candles: klinesFor(symbol, symbol === 'A_USDT' ? 0.01 : -0.01),
+        }),
+      ),
+    });
+    const { svc, auditLog, inserted, tables: t } = build({ tables, futures });
+
+    await svc.dailyEquityUpdate();
+
+    const point = inserted.find((i) => i.table === strategyEquityDaily);
+    expect(point?.values.strategyIndex).toBeCloseTo(1.01 * 1.01, 9);
+    // Точку за пропущенный день не выдумываем: эквити счёта за него неизвестна.
+    expect(
+      t
+        .get(strategyEquityDaily)!
+        .some((r) => (r.date as Date).getTime() === today - 2 * DAY),
+    ).toBe(false);
+    expect(auditLog).toHaveBeenCalledWith(
+      'info',
+      'shadow_return_backfilled',
+      expect.objectContaining({
+        date: new Date(today - 2 * DAY).toISOString().slice(0, 10),
+        persisted: false,
+      }),
+    );
+  }, 20_000);
 });
 
 describe('HR-M8 — эквити без цен по ногам не становится точкой кривой', () => {
